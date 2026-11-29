@@ -587,6 +587,151 @@ def _stage_approver_ids(row, stage):
     return []
 
 
+def _material_approval_stages_for_user(user):
+    """Return the persisted stage values currently assigned to ``user``."""
+    if _is_system_admin(user):
+        return None
+
+    try:
+        user_id = int(getattr(user, "id", 0) or 0)
+    except (TypeError, ValueError):
+        return set()
+    if user_id <= 0:
+        return set()
+
+    stages = set()
+    if user_id in _warehouse_approver_ids():
+        stages.update({"WAREHOUSE", "MANAGER"})
+    if user_id in _hr_fallback_approver_ids():
+        stages.update({"HR", "MANAGER"})
+    for stage in STAGE_APPROVAL_PERMISSIONS:
+        if user_id in _special_stage_approver_ids(stage):
+            stages.add(stage)
+    return stages
+
+
+def _material_request_can_manage_for_user(user):
+    """Resolve materials-request management without relying on current_user."""
+    configured_ids = {
+        _setting("INVENTORY_WAREHOUSE_MANAGER_USER_ID"),
+        *(_setting(setting_key) for setting_key in STAGE_ASSIGNMENT_SETTINGS.values()),
+    }
+    special_permissions = tuple(STAGE_APPROVAL_PERMISSIONS.values())
+    try:
+        user_id = int(getattr(user, "id", 0) or 0)
+    except (TypeError, ValueError):
+        user_id = 0
+    return (
+        _is_system_admin(user)
+        or user_id in configured_ids
+        or user_id in _hr_fallback_approver_ids()
+        or user.has_perm("INVENTORY_REQUEST_APPROVE")
+        or any(user.has_perm(permission) for permission in special_permissions)
+        or user_id in _special_stage_approver_ids(STAGE_SECRETARY_GENERAL)
+        or user.has_perm("STORE_MANAGE")
+    )
+
+
+def _material_request_approval_query(status, user, *, can_view_all=False):
+    """Build the materials rows visible in the unified approvals report."""
+    normalized_status = (status or "SUBMITTED").strip().upper()
+    if normalized_status not in {*STATUS_LABELS, "ALL"}:
+        normalized_status = "SUBMITTED"
+
+    query = InvEmployeeRequest.query
+    if normalized_status != "ALL":
+        query = query.filter(InvEmployeeRequest.status == normalized_status)
+
+    # The default approvals tab is an actionable inbox.  A user with the
+    # global HR report permission can see all pending material requests, while
+    # an ordinary materials approver sees only requests assigned to them.
+    if normalized_status == "SUBMITTED" and not can_view_all:
+        allowed_stages = _material_approval_stages_for_user(user)
+        if allowed_stages is not None:
+            try:
+                user_id = int(getattr(user, "id", 0) or 0)
+            except (TypeError, ValueError):
+                user_id = 0
+            if not allowed_stages or user_id <= 0:
+                return query.filter(InvEmployeeRequest.id == -1)
+            query = query.filter(
+                InvEmployeeRequest.requester_user_id != user_id,
+                InvEmployeeRequest.approval_stage.in_(sorted(allowed_stages)),
+            )
+    elif normalized_status != "SUBMITTED" and not can_view_all:
+        # Historical material approvals are visible to the material managers;
+        # ordinary employees keep the unified approval inbox focused on work
+        # they can actually review.
+        if not _material_request_can_manage_for_user(user):
+            return query.filter(InvEmployeeRequest.id == -1)
+
+    return query
+
+
+def _material_request_approval_rows(status="SUBMITTED", user=None, *, can_view_all=False, limit=200):
+    """Return material requests for the unified approvals report.
+
+    Each row is annotated with the full name of the current assignee.  The
+    annotation intentionally contains no role or job title so the report can
+    say who has not acted yet without exposing a stage label.
+    """
+    selected_user = user or current_user
+    query = _material_request_approval_query(
+        status,
+        selected_user,
+        can_view_all=can_view_all,
+    ).order_by(InvEmployeeRequest.created_at.desc(), InvEmployeeRequest.id.desc())
+    rows = query.limit(limit).all()
+
+    approver_ids_by_row = {}
+    all_approver_ids = set()
+    for row in rows:
+        if (getattr(row, "status", "") or "").upper() != "SUBMITTED":
+            continue
+        stage = _effective_approval_stage(row)
+        approver_ids = _stage_approver_ids(row, stage)
+        approver_ids_by_row[row.id] = approver_ids
+        all_approver_ids.update(approver_ids)
+
+    users_by_id = {
+        person.id: person
+        for person in User.query.filter(User.id.in_(all_approver_ids)).all()
+    } if all_approver_ids else {}
+
+    try:
+        selected_user_id = int(getattr(selected_user, "id", 0) or 0)
+    except (TypeError, ValueError):
+        selected_user_id = 0
+    for row in rows:
+        status_value = (getattr(row, "status", "") or "").upper()
+        approver_ids = approver_ids_by_row.get(row.id, [])
+        names = [
+            str(users_by_id[user_id].full_name).strip()
+            for user_id in approver_ids
+            if user_id in users_by_id and str(users_by_id[user_id].full_name).strip()
+        ]
+        row.pending_with_name = "، ".join(names) if names else None
+        row.can_material_process = bool(
+            status_value == "SUBMITTED"
+            and (
+                _is_system_admin(selected_user)
+                or selected_user_id in approver_ids
+            )
+        )
+
+    return rows
+
+
+def material_request_pending_count(user=None):
+    """Count actionable material requests for one user."""
+    selected_user = user or current_user
+    return _material_request_approval_query(
+        "SUBMITTED",
+        selected_user,
+        can_view_all=False,
+    ).count()
+
+
 def _stage_responsible_labels(row):
     """Build role-to-person labels for the request's action history."""
     approver_ids_by_stage = {
@@ -659,20 +804,7 @@ def _processable_request_query():
 
 
 def _can_manage():
-    configured_ids = {
-        _setting("INVENTORY_WAREHOUSE_MANAGER_USER_ID"),
-        *(_setting(setting_key) for setting_key in STAGE_ASSIGNMENT_SETTINGS.values()),
-    }
-    special_permissions = tuple(STAGE_APPROVAL_PERMISSIONS.values())
-    return (
-        _is_system_admin(current_user)
-        or current_user.id in configured_ids
-        or current_user.id in _hr_fallback_approver_ids()
-        or current_user.has_perm("INVENTORY_REQUEST_APPROVE")
-        or any(current_user.has_perm(permission) for permission in special_permissions)
-        or current_user.id in _special_stage_approver_ids(STAGE_SECRETARY_GENERAL)
-        or current_user.has_perm("STORE_MANAGE")
-    )
+    return _material_request_can_manage_for_user(current_user)
 
 
 def _can_manage_catalog():

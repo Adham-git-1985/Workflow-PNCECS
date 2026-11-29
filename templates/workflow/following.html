@@ -223,7 +223,12 @@
         <tr>
           <td class="fw-semibold">{{ req.id }}</td>
           <td>
-            <div class="fw-semibold">{{ req.title }}</div>
+            <div class="fw-semibold">
+              {{ req.title }}
+              {% if req.id in (delay_request_ids|default([])) %}
+                <span class="badge text-bg-warning ms-1">????? ????? ?? ?????</span>
+              {% endif %}
+            </div>
             {% if req.description %}
               <div class="text-muted small text-truncate" style="max-width: 360px;">{{ req.description }}</div>
             {% endif %}

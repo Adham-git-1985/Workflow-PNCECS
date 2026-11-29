@@ -705,6 +705,7 @@ def notify_delay_participants(
     user_ids: Iterable[int] | None = None,
     notification_type: str = "WORKFLOW",
     actor_id: int | None = None,
+    email_delivery_mode: str | None = None,
 ) -> None:
     """Add workflow notifications without importing the workflow engine."""
     if not req:
@@ -715,29 +716,49 @@ def notify_delay_participants(
     now = datetime.utcnow()
     link_url = notification_target_path("WorkflowRequest", req.id)
     event_key = uuid.uuid4().hex
+    created_notifications = []
+    delivery_mode = (email_delivery_mode or "GENERAL").strip().upper()
     for user_id in sorted(recipients):
-        db.session.add(
-            Notification(
-                user_id=user_id,
-                type=notification_type,
-                message=(message or "")[:255],
-                is_read=False,
-                created_at=now,
-                actor_id=actor_id,
-                event_key=event_key,
-                is_mirror=False,
-                source="workflow",
-                link_url=link_url,
-                email_delivery_mode="GENERAL",
-            )
+        notification = Notification(
+            user_id=user_id,
+            type=notification_type,
+            message=(message or "")[:255],
+            is_read=False,
+            created_at=now,
+            actor_id=actor_id,
+            event_key=event_key,
+            is_mirror=False,
+            source="workflow",
+            link_url=link_url,
+            email_delivery_mode=delivery_mode,
+            target_type="WorkflowRequest",
+            target_id=req.id,
         )
+        db.session.add(notification)
+        created_notifications.append(notification)
+
+    # Notification emails are explicitly opted into.  Queue the delay notice
+    # in the same transaction as the workflow so the worker cannot observe a
+    # mail row for a request that failed to commit.
+    if delivery_mode == ATTENDANCE_DELAY_EMAIL_MODE and created_notifications:
+        db.session.flush()
+        for notification in created_notifications:
+            enqueue_notification_email(notification)
 
 
 def notify_delay_final_decision(req: WorkflowRequest, status: str, actor_id: int | None) -> None:
     case = get_delay_case_for_request(req.id)
     if not case:
         return
-    recipients = _as_ids((case.employee_id, case.initiated_by_id))
+    notify_delay_participants(
+        req,
+        f"تم اتخاذ قرار {status} بشأن تبرير التأخير عن العمل #{req.id}.",
+        user_ids={int(case.employee_id)},
+        notification_type="ATTENDANCE_DELAY_FINAL_DECISION",
+        actor_id=actor_id,
+        email_delivery_mode=ATTENDANCE_DELAY_EMAIL_MODE,
+    )
+    recipients = _as_ids((case.initiated_by_id,))
     recipients.update(hr_notification_user_ids())
     status_label = "اعتماد نهائي" if status == "APPROVED" else "رفض نهائي"
     notify_delay_participants(

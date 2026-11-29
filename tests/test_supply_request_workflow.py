@@ -28,7 +28,11 @@ from models import (
 )
 from portal import portal_bp
 from portal.routes import _inv_build_balances
-from portal.supply_requests import _stage_responsible_labels
+from portal.supply_requests import (
+    _material_request_approval_rows,
+    _stage_responsible_labels,
+    material_request_pending_count,
+)
 
 
 class SupplyRequestWorkflowTests(unittest.TestCase):
@@ -190,6 +194,30 @@ class SupplyRequestWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 302)
         return InvEmployeeRequest.query.order_by(InvEmployeeRequest.id.desc()).first()
+
+    def test_material_approval_report_shows_full_name_of_pending_approver(self):
+        self.warehouse_manager.job_title = "مدير المستودع"
+        db.session.commit()
+
+        rows = _material_request_approval_rows(
+            "SUBMITTED",
+            self.warehouse_manager,
+        )
+
+        self.assertEqual([row.id for row in rows], [self.request.id])
+        self.assertEqual(rows[0].pending_with_name, "Warehouse Manager")
+        self.assertNotIn("مدير المستودع", rows[0].pending_with_name)
+        self.assertTrue(rows[0].can_material_process)
+        self.assertEqual(
+            material_request_pending_count(self.warehouse_manager),
+            1,
+        )
+
+        employee_rows = _material_request_approval_rows(
+            "SUBMITTED",
+            self.employee,
+        )
+        self.assertEqual(employee_rows, [])
 
     def _special_route_item(self, *, category_name, item_name, item_code):
         category = InvItemCategory(name=category_name, is_active=True)

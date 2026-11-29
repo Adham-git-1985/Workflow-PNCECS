@@ -63,6 +63,8 @@
           {% if s.get('approval_permissions', 0)|int > 0 %}<span class="badge text-bg-secondary">مغادرات: {{ s.get('approval_permissions') }}</span>{% endif %}
           {% if s.get('approval_schedule_changes', 0)|int > 0 %}<span class="badge text-bg-warning">تغيير جدول الدوام: {{ s.get('approval_schedule_changes') }}</span>{% endif %}
           {% if s.get('approval_attendance_corrections', 0)|int > 0 %}<span class="badge text-bg-info">تعديلات دوام يومية: {{ s.get('approval_attendance_corrections') }}</span>{% endif %}
+          {% if s.get('approval_attendance_delays', 0)|int > 0 %}<span class="badge text-bg-danger">تبريرات التأخير: {{ s.get('approval_attendance_delays') }}</span>{% endif %}
+          {% if s.get('approval_material_requests', 0)|int > 0 %}<span class="badge text-bg-primary">طلبات المواد: {{ s.get('approval_material_requests') }}</span>{% endif %}
           {% if s.get('approval_maternity', 0)|int > 0 %}<span class="badge text-bg-danger">مغادرات أمومة: {{ s.get('approval_maternity') }}</span>{% endif %}
         </div>
       </div>

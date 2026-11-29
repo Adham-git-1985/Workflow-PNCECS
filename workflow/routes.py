@@ -7006,10 +7006,12 @@ def _following_page(
         .outerjoin(User, User.id == WorkflowRequest.requester_id)
     )
 
-    # The main Masar screen and the administrative-portal screen are
-    # intentionally disjoint for attendance-delay paths.
+    # The portal tracking view remains dedicated to attendance-delay paths.
+    # The main Masar tracking view also includes them so employees and
+    # workflow participants can follow the same request from either report.
     portal_scope_clause = _portal_workflow_scope_clause()
-    q = q.filter(portal_scope_clause if portal_only else ~portal_scope_clause)
+    if portal_only:
+        q = q.filter(portal_scope_clause)
 
     # Visibility filter
     if not _is_admin(_workflow_actor()):
@@ -7258,6 +7260,21 @@ def _following_page(
     page = min(page, pages)
     page_start = (page - 1) * per_page
     rows = rows[page_start:page_start + per_page]
+    page_request_ids = {
+        int(req.id)
+        for req, _inst, _tpl in rows
+        if getattr(req, "id", None)
+    }
+    delay_request_ids = set()
+    if page_request_ids:
+        delay_request_ids = {
+            int(request_id)
+            for (request_id,) in (
+                db.session.query(HRAttendanceDelayRequest.workflow_request_id)
+                .filter(HRAttendanceDelayRequest.workflow_request_id.in_(page_request_ids))
+                .all()
+            )
+        }
     pagination_args = request.args.to_dict(flat=True)
     pagination_args.pop("page", None)
     previous_page_url = (
@@ -7413,6 +7430,7 @@ def _following_page(
         current_step_map=current_step_map,
         current_target_map=current_target_map,
         current_committee_summaries=current_committee_summaries,
+        delay_request_ids=delay_request_ids,
         portal_mode=portal_only,
         following_endpoint=following_endpoint,
     )
