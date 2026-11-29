@@ -3489,6 +3489,29 @@ def mark_all_notifications_read():
     return redirect(url_for("workflow.notifications"))
 
 
+def _mark_notification_read_on_open(notification: Notification) -> None:
+    """Best-effort read receipt for notification navigation links.
+
+    Opening a notification must not fail just because another request or a
+    background worker temporarily owns SQLite's write lock. The destination
+    is still safe to open when the read receipt has to be retried later.
+    """
+    if getattr(notification, "is_mirror", False) or getattr(notification, "is_read", False):
+        return
+
+    try:
+        notification.is_read = True
+        if getattr(notification, "event_key", None):
+            _sync_mirror_for_event(notification.event_key)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        logger.exception(
+            "Unable to mark workflow notification %s as read while opening; continuing to target",
+            getattr(notification, "id", None),
+        )
+
+
 @workflow_bp.route("/notifications/<int:notif_id>/read", methods=["POST"])
 @login_required
 def mark_notification_read(notif_id):
@@ -3522,17 +3545,28 @@ def open_notification(notif_id):
         .filter(Notification.is_visible.is_(True))
         .first_or_404()
     )
-    if not getattr(notification, "is_mirror", False) and not notification.is_read:
-        notification.is_read = True
-        if getattr(notification, "event_key", None):
-            _sync_mirror_for_event(notification.event_key)
-        db.session.commit()
 
-    target_url = _notification_target_url(notification)
+    source = (getattr(notification, "source", None) or "workflow").strip().lower()
+
+    # Resolve the destination before the best-effort write. If SQLite is
+    # locked, rollback expires ORM attributes; keeping the URL in a local
+    # value lets navigation continue without another database read.
+    try:
+        target_url = _notification_target_url(notification)
+    except Exception:
+        db.session.rollback()
+        logger.exception(
+            "Unable to resolve target for workflow notification %s; returning to inbox",
+            notif_id,
+        )
+        target_url = None
+
+    _mark_notification_read_on_open(notification)
+
     if not target_url:
         fallback_endpoint = (
             "portal.portal_notifications"
-            if (getattr(notification, "source", None) or "workflow").strip().lower() == "portal"
+            if source == "portal"
             else "workflow.notifications"
         )
         return redirect(url_for(fallback_endpoint))

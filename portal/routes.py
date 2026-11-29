@@ -8422,10 +8422,8 @@ def portal_open_notification(notif_id):
         .first_or_404()
     )
 
-    if not notification.is_read:
-        notification.is_read = True
-        db.session.commit()
-
+    # Resolve the target before the read-receipt write. A temporary SQLite
+    # write lock must not turn a navigation click into a 500 response.
     target_url = safe_local_notification_url(getattr(notification, "link_url", None))
     if not target_url:
         ticket_match = _PORTAL_NOTIFICATION_TICKET_NUMBER_RE.search(
@@ -8435,6 +8433,17 @@ def portal_open_notification(notif_id):
             target_url = notification_target_path("TROUBLE_TICKET", ticket_match.group(1))
 
     target_url = _admin_notification_feedback_open_url(notification, target_url)
+
+    if not notification.is_read:
+        try:
+            notification.is_read = True
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception(
+                "Unable to mark portal notification %s as read while opening; continuing to target",
+                notif_id,
+            )
 
     return redirect(target_url or url_for("portal.portal_notifications"))
 

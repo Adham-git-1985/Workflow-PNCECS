@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from flask import Flask, g
 from flask_login import LoginManager
@@ -265,6 +266,30 @@ class UnifiedNotificationRouteTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/portal/trouble-tickets/19")
+
+    def test_workflow_open_continues_when_read_receipt_commit_fails(self):
+        notification = Notification(
+            user_id=self.user.id,
+            message="ØªØ­Ø¯ÙŠØ« Ù…Ø³Ø§Ø±",
+            source="workflow",
+            link_url="/workflow/request/81",
+            is_read=False,
+        )
+        db.session.add(notification)
+        db.session.commit()
+        notification_id = notification.id
+
+        with self.app.test_client() as client:
+            self._login(client, self.user.id)
+            with patch(
+                "workflow.routes.db.session.commit",
+                side_effect=RuntimeError("simulated SQLite write failure"),
+            ):
+                response = client.get(f"/workflow/notifications/{notification_id}/open")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/workflow/request/81")
+        self.assertFalse(db.session.get(Notification, notification_id).is_read)
 
     def test_mark_all_read_is_limited_to_workflow_notifications(self):
         db.session.add_all((
