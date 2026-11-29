@@ -479,6 +479,7 @@ from services.attendance_delay_workflow import (
     attendance_delay_hr_affairs_manager_user_ids,
     attendance_delay_hr_department_manager_user_ids,
     attendance_delay_hr_general_director_user_ids,
+    attendance_delay_participant_user_ids,
     employee_form_data,
     get_delay_case_for_request,
     json_payload,
@@ -1435,6 +1436,7 @@ def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
         "schedule_changes": 0,
         "attendance_corrections": 0,
         "maternity": 0,
+        "attendance_delays": 0,
     }
     try:
         breakdown["leaves"] = len(_hr_request_ids_for_user(selected_user, KIND_LEAVE))
@@ -1462,6 +1464,12 @@ def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
         pass
     try:
         breakdown["maternity"] = len(_visible_maternity_departures("PENDING", user=selected_user))
+    except Exception:
+        pass
+    try:
+        breakdown["attendance_delays"] = len(
+            _attendance_delay_approval_rows("SUBMITTED", selected_user)
+        )
     except Exception:
         pass
     breakdown["total"] = _approval_inbox_pending_count(selected_user)
@@ -1502,6 +1510,10 @@ def _approval_inbox_pending_count(user=None) -> int:
     total += _attendance_approval_pending_count(selected_user)
     try:
         total += len(_visible_maternity_departures("PENDING", user=selected_user))
+    except Exception:
+        pass
+    try:
+        total += len(_attendance_delay_approval_rows("SUBMITTED", selected_user))
     except Exception:
         pass
     try:
@@ -5107,6 +5119,7 @@ def index():
         'approval_schedule_changes': 0,
         'approval_attendance_corrections': 0,
         'approval_maternity': 0,
+        'approval_attendance_delays': 0,
         'transport_trips_month': 0,
         'transport_permits_pending': 0,
         'transport_vehicles': 0,
@@ -5162,6 +5175,7 @@ def index():
         stats['approval_schedule_changes'] = approval_breakdown['schedule_changes']
         stats['approval_attendance_corrections'] = approval_breakdown['attendance_corrections']
         stats['approval_maternity'] = approval_breakdown['maternity']
+        stats['approval_attendance_delays'] = approval_breakdown['attendance_delays']
 
 
     # --- Transport quick stats (this month + pending permits) ---
@@ -27371,6 +27385,184 @@ def _hr_approvals_can_open(user=None) -> bool:
         return False
 
 
+def _attendance_delay_can_view_all(user=None) -> bool:
+    selected_user = user or current_user
+    try:
+        return bool(selected_user.has_perm(HR_REQUESTS_VIEW_ALL))
+    except Exception:
+        return False
+
+
+def _attendance_delay_current_step(case):
+    """Return the active runtime step for workflow-backed delay requests."""
+    request_row = getattr(case, "workflow_request", None)
+    if not request_row or not getattr(request_row, "id", None):
+        return None, None
+    instance = WorkflowInstance.query.filter_by(request_id=request_row.id).first()
+    if not instance or getattr(instance, "is_completed", False):
+        return instance, None
+    try:
+        step_order = int(instance.current_step_order or 0)
+    except (TypeError, ValueError):
+        return instance, None
+    if step_order <= 0:
+        return instance, None
+    step = WorkflowInstanceStep.query.filter_by(
+        instance_id=instance.id,
+        step_order=step_order,
+        status="PENDING",
+    ).first()
+    return instance, step
+
+
+def _attendance_delay_standalone_can_act(case, user) -> bool:
+    try:
+        user_id = int(user.id)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    case_status = (getattr(case, "case_status", None) or "").strip().upper()
+    if case_status == ATTENDANCE_DELAY_CASE_PENDING_EMPLOYEE:
+        return int(getattr(case, "employee_id", 0) or 0) == user_id
+    if case_status in {
+        ATTENDANCE_DELAY_CASE_PENDING_SECRETARY,
+        ATTENDANCE_DELAY_CASE_RETURNED_SECRETARY,
+    }:
+        return user_id in set(attendance_delay_secretary_user_ids())
+    if case_status == ATTENDANCE_DELAY_CASE_ASSIGNED_ADMIN_FINANCE:
+        return int(getattr(case, "current_assignee_id", 0) or 0) == user_id
+    return False
+
+
+def _attendance_delay_user_can_act(case, user, instance=None, step=None) -> bool:
+    """Check either the standalone case stage or the legacy runtime route."""
+    if not instance and not step:
+        case_status = (getattr(case, "case_status", None) or "").strip().upper()
+        if case_status:
+            return _attendance_delay_standalone_can_act(case, user)
+    try:
+        user_id = int(user.id)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    if instance is None or step is None:
+        instance, step = _attendance_delay_current_step(case)
+    if not instance or not step:
+        return False
+    if (
+        int(getattr(case, "employee_id", 0) or 0) == user_id
+        and int(getattr(step, "step_order", 0) or 0) == 1
+    ):
+        return True
+    if int(getattr(step, "approver_user_id", 0) or 0) == user_id:
+        return True
+    if (getattr(step, "mode", "") or "").strip().upper() != "PARALLEL_SYNC":
+        return False
+    return bool(
+        WorkflowStepTask.query.filter_by(
+            instance_id=instance.id,
+            step_order=step.step_order,
+            assignee_user_id=user_id,
+            status="PENDING",
+        ).first()
+    )
+
+
+def _attendance_delay_case_visible_to_user(case, user, *, can_view_all=False) -> bool:
+    if can_view_all:
+        return True
+    try:
+        user_id = int(user.id)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    participant_ids = {
+        int(value)
+        for value in (
+            getattr(case, "employee_id", None),
+            getattr(case, "initiated_by_id", None),
+            getattr(case, "current_assignee_id", None),
+            getattr(case, "secretary_general_action_by_id", None),
+            getattr(case, "administrative_action_by_id", None),
+        )
+        if value
+    }
+    if user_id in participant_ids or user_id in set(attendance_delay_secretary_user_ids()):
+        return True
+    try:
+        return user_id in attendance_delay_participant_user_ids(
+            getattr(case, "workflow_request", None)
+        )
+    except Exception:
+        return False
+
+
+def _attendance_delay_approval_rows(status: str, user=None, *, can_view_all=None):
+    """Load standalone and legacy delay workflows for the unified inbox."""
+    selected_user = user or current_user
+    if can_view_all is None:
+        can_view_all = _attendance_delay_can_view_all(selected_user)
+    normalized_status = (status or "SUBMITTED").strip().upper()
+    if normalized_status not in {"SUBMITTED", "APPROVED", "REJECTED", "CANCELLED", "ALL"}:
+        return []
+
+    cases = (
+        HRAttendanceDelayRequest.query
+        .join(WorkflowRequest, WorkflowRequest.id == HRAttendanceDelayRequest.workflow_request_id)
+        .order_by(HRAttendanceDelayRequest.created_at.desc(), HRAttendanceDelayRequest.id.desc())
+        .limit(500)
+        .all()
+    )
+    visible = []
+    for case in cases:
+        request_row = getattr(case, "workflow_request", None)
+        request_status = (getattr(request_row, "status", None) or "").strip().upper()
+        case_status = (getattr(case, "case_status", None) or "").strip().upper()
+        instance, step = _attendance_delay_current_step(case)
+        standalone = bool(case_status and not instance)
+        can_act = _attendance_delay_user_can_act(
+            case,
+            selected_user,
+            instance=instance,
+            step=step,
+        )
+        if normalized_status == "SUBMITTED":
+            if standalone:
+                if case_status not in {
+                    ATTENDANCE_DELAY_CASE_PENDING_EMPLOYEE,
+                    ATTENDANCE_DELAY_CASE_PENDING_SECRETARY,
+                    ATTENDANCE_DELAY_CASE_ASSIGNED_ADMIN_FINANCE,
+                    ATTENDANCE_DELAY_CASE_RETURNED_SECRETARY,
+                }:
+                    continue
+            elif request_status != "IN_PROGRESS":
+                continue
+            if not can_view_all and not can_act:
+                continue
+        elif normalized_status == "APPROVED":
+            if case_status != ATTENDANCE_DELAY_CASE_CLOSED and request_status != "APPROVED":
+                continue
+        elif normalized_status == "REJECTED" and request_status != "REJECTED":
+            continue
+        elif normalized_status == "CANCELLED" and request_status != "CANCELLED":
+            continue
+
+        if not _attendance_delay_case_visible_to_user(
+            case,
+            selected_user,
+            can_view_all=can_view_all,
+        ):
+            continue
+        case.current_step = step
+        case.review_stage = (
+            attendance_delay_case_stage_label(case_status)
+            if standalone
+            else getattr(step, "routing_label", None)
+        )
+        case.can_review = bool(can_act)
+        case.is_delay_participant = True
+        case.is_standalone_delay = standalone
+        visible.append(case)
+    return visible
+
+
 def _inventory_approval_visible_to_user(report, user) -> bool:
     cycle = getattr(report, "cycle", None)
     try:
@@ -27769,6 +27961,11 @@ def hr_approvals():
         }
     maternity_reqs = _visible_maternity_departures(status)
     attendance_schedule_reqs, attendance_manual_reqs = _attendance_approval_inbox_rows(status)
+    attendance_delay_reqs = _attendance_delay_approval_rows(
+        status,
+        current_user,
+        can_view_all=can_view_all,
+    )
 
     def _visible_ids(kind: str) -> set[int]:
         if status == "SUBMITTED":
@@ -27865,6 +28062,7 @@ def hr_approvals():
         maternity_reqs=maternity_reqs,
         attendance_schedule_reqs=attendance_schedule_reqs,
         attendance_manual_reqs=attendance_manual_reqs,
+        attendance_delay_reqs=attendance_delay_reqs,
         attendance_schedule_status_meta=_ATTENDANCE_SCHEDULE_STATUS_META,
         deletable_leave_ids=deletable_leave_ids,
         view_only_leave_ids=view_only_leave_ids,
