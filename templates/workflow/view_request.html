@@ -33,13 +33,67 @@
   .workflow-story-stage .workflow-cycle-story-step { border-right: .28rem solid var(--cycle-color); background: linear-gradient(90deg, var(--cycle-soft), #fff); }
   .workflow-story-cycle-badge { display: none; }
   .workflow-story-stage .workflow-story-cycle-badge { display: inline-block; }
-  @media (max-width: 575.98px) { .workflow-story-modal .modal-dialog { margin: .35rem; } }
+  .workflow-request-header { gap: 1rem; }
+  .workflow-request-header > :first-child { min-width: 0; }
+  .workflow-request-actions {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: .5rem;
+    min-width: 0;
+  }
+  .workflow-request-actions > form { margin: 0; }
+  .workflow-request-actions > a,
+  .workflow-request-actions > button,
+  .workflow-request-actions > form { min-width: 0; }
+
+  .workflow-attachment-item { min-width: 0; gap: .5rem; }
+  .workflow-attachment-name { min-width: 0; overflow-wrap: anywhere; }
+  .workflow-attachment-actions {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+  }
+  .workflow-attachment-actions form { margin: 0; }
+
+  @media (max-width: 991.98px) {
+    .workflow-request-header {
+      flex-direction: column;
+      align-items: stretch !important;
+      margin-bottom: 1rem !important;
+    }
+    .workflow-request-header > :first-child,
+    .workflow-request-actions { width: 100%; }
+  }
+
+  @media (max-width: 575.98px) {
+    .workflow-story-modal .modal-dialog { margin: .35rem; }
+    .workflow-request-actions {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .workflow-request-actions > a,
+    .workflow-request-actions > button,
+    .workflow-request-actions > form,
+    .workflow-request-actions > form > .btn { width: 100%; }
+    .workflow-attachment-item {
+      align-items: stretch !important;
+      flex-direction: column;
+    }
+    .workflow-attachment-actions { width: 100%; }
+    .workflow-attachment-actions > *,
+    .workflow-attachment-actions .btn { flex: 1 1 auto; width: 100%; }
+  }
 </style>
 {% endblock %}
 {% block content %}
 {% from "workflow/_committee_people_summary.html" import committee_people_summary %}
 
-<div class="d-flex justify-content-between align-items-center mb-4">
+<div class="d-flex justify-content-between align-items-center workflow-request-header mb-4">
   <div>
     <h3 class="mb-1">📄 الطلب #{{ req.id }}</h3>
     <small class="text-muted">
@@ -51,7 +105,7 @@
     </small>
   </div>
 
-  <div class="d-flex gap-2">
+  <div class="workflow-request-actions">
     {% if current_user.has_perm('CHAT_ACCESS') %}
     <form method="post" action="{{ url_for('chats.open_workflow_chat', request_id=req.id) }}">
       <button type="submit" class="btn btn-sm btn-outline-primary"><i class="bi bi-chat-dots"></i> محادثة المعاملة</button>
@@ -472,8 +526,8 @@
           <ul class="list-group">
             {% for a in attachments %}
               {% set f = files_map.get(a.archived_file_id) %}
-              <li class="list-group-item d-flex justify-content-between align-items-center">
-                <div>
+              <li class="list-group-item d-flex justify-content-between align-items-center workflow-attachment-item">
+                <div class="workflow-attachment-name">
                   <strong>{{ f.original_name if f else ("File #" ~ a.archived_file_id) }}</strong>
                   {% if f and f.file_type == 'EML' %}
                     <span class="badge rounded-pill text-bg-warning ms-1">الإيميل الأصلي</span>
@@ -485,7 +539,7 @@
                   {% endif %}
                 </div>
                 {% if f %}
-                  <div class="d-flex gap-2">
+                  <div class="workflow-attachment-actions">
                     <a class="btn btn-sm btn-outline-primary"
                        href="{{ url_for('workflow.download_workflow_attachment', file_id=f.id) }}">
                       تنزيل
@@ -642,14 +696,14 @@
               <ul class="list-unstyled small mb-0">
                 {% for it in pre_att_items %}
                   <li class="mb-2">
-                    <div class="d-flex justify-content-between align-items-center">
-                      <div class="text-truncate">
+                    <div class="d-flex justify-content-between align-items-center workflow-attachment-item">
+                      <div class="text-truncate workflow-attachment-name">
                         <i class="bi bi-paperclip"></i>
                         <a class="text-decoration-none" target="_blank" href="{{ url_for('workflow.preview_workflow_attachment', file_id=it.file_id) }}">{{ it.name }}</a>
                         {% if it.file_type == 'EML' %}<span class="badge rounded-pill text-bg-warning ms-1">الإيميل الأصلي</span>{% endif %}
                         <span class="text-muted">· {{ it.size_human }}</span>
                       </div>
-                      <div class="text-nowrap ms-2">
+                      <div class="text-nowrap ms-2 workflow-attachment-actions">
                         <a class="btn btn-sm btn-outline-secondary py-0 px-2" target="_blank" href="{{ url_for('workflow.preview_workflow_attachment', file_id=it.file_id) }}">عرض</a>
                         <a class="btn btn-sm btn-outline-primary py-0 px-2" href="{{ url_for('workflow.download_workflow_attachment', file_id=it.file_id) }}">تنزيل</a>
                         {% if it.attachment_id in can_delete_workflow_attachment_ids %}
@@ -886,14 +940,14 @@
                     <ul class="list-unstyled small mb-0">
                       {% for it in items %}
                         <li class="mb-2">
-                          <div class="d-flex justify-content-between align-items-center">
-                            <div class="text-truncate">
+                          <div class="d-flex justify-content-between align-items-center workflow-attachment-item">
+                            <div class="text-truncate workflow-attachment-name">
                               <i class="bi bi-paperclip"></i>
                               <a class="text-decoration-none" target="_blank" href="{{ url_for('workflow.preview_workflow_attachment', file_id=it.file_id) }}">{{ it.name }}</a>
                               {% if it.file_type == 'EML' %}<span class="badge rounded-pill text-bg-warning ms-1">الإيميل الأصلي</span>{% endif %}
                               <span class="text-muted">· {{ it.size_human }}</span>
                             </div>
-                            <div class="text-nowrap ms-2">
+                            <div class="text-nowrap ms-2 workflow-attachment-actions">
                               <a class="btn btn-sm btn-outline-secondary py-0 px-2" target="_blank" href="{{ url_for('workflow.preview_workflow_attachment', file_id=it.file_id) }}">عرض</a>
                               <a class="btn btn-sm btn-outline-primary py-0 px-2" href="{{ url_for('workflow.download_workflow_attachment', file_id=it.file_id) }}">تنزيل</a>
                               {% if it.attachment_id in can_delete_workflow_attachment_ids %}
