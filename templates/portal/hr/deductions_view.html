@@ -114,7 +114,18 @@
           {% if late_consumed_minutes is none %}{% set late_consumed_minutes = late_source.get('consumed_minutes', 0) %}{% endif %}
           {% set early_consumed_minutes = early_source.get('current_consumed_minutes') %}
           {% if early_consumed_minutes is none %}{% set early_consumed_minutes = early_source.get('consumed_minutes', 0) %}{% endif %}
-          {% set departure_deduction_days = (departure_consumed_minutes // minutes_per_day) if source_summary else 0 %}
+          {% set departure_consumed_total = departure_source.get('consumed_minutes') %}
+          {% if departure_consumed_total is none %}{% set departure_consumed_total = departure_consumed_minutes %}{% endif %}
+          {% set late_consumed_total = late_source.get('consumed_minutes') %}
+          {% if late_consumed_total is none %}{% set late_consumed_total = late_consumed_minutes %}{% endif %}
+          {% set early_consumed_total = early_source.get('consumed_minutes') %}
+          {% if early_consumed_total is none %}{% set early_consumed_total = early_consumed_minutes %}{% endif %}
+          {% set carried_consumed = namespace(minutes=0) %}
+          {% for source in (departure_source, late_source, early_source) %}
+            {% set carried_consumed.minutes = carried_consumed.minutes + ((source.get('carried_consumed_minutes', 0) or 0)|int) %}
+          {% endfor %}
+          {% set schedule_absence_days = ((details.get('summary') or {}).get('schedule_absence_deduction_days', 0) or 0)|int %}
+          {% set departure_deduction_days = (departure_consumed_total // minutes_per_day) if source_summary else 0 %}
           {% set total_deduction_days = full_day_minutes // minutes_per_day %}
           <tr>
             <td style="min-width:170px"><div class="fw-bold">{{ item.user.full_name or item.user.name or '—' }}</div><div class="text-muted small">{{ item.user.email or '' }}</div></td>
@@ -129,13 +140,34 @@
             <td>{{ duration_pair(minutes_per_day) }}</td>
             <td>
               <div>{{ duration_pair(item.late_minutes) }}</div>
-              {% if source_summary %}<div class="small text-danger">داخل الخصم: {{ duration_pair(late_consumed_minutes) }}</div>{% endif %}
+              {% if source_summary %}
+                <div class="small text-danger">من هذا الشهر داخل الخصم: {{ duration_pair(late_consumed_minutes) }}</div>
+                <div class="small text-info">من الشهر الماضي: {{ duration_pair(late_source.get('carry_in_minutes', 0)) }}</div>
+              {% endif %}
             </td>
             <td>
               <div>{{ duration_pair(item.early_leave_minutes) }}</div>
-              {% if source_summary %}<div class="small text-danger">داخل الخصم: {{ duration_pair(early_consumed_minutes) }}</div>{% endif %}
+              {% if source_summary %}
+                <div class="small text-danger">من هذا الشهر داخل الخصم: {{ duration_pair(early_consumed_minutes) }}</div>
+                <div class="small text-info">من الشهر الماضي: {{ duration_pair(early_source.get('carry_in_minutes', 0)) }}</div>
+              {% endif %}
             </td>
-            <td><div class="text-danger fw-bold fs-5">{{ total_deduction_days }} يوم</div><div class="small text-muted">{{ duration_pair(full_day_minutes) }}</div>{% if details.get('schedule_absence_review') %}<div class="small text-warning-emphasis">أيام دوام مختارة: {{ (details.get('selected_schedule_absence_days') or [])|length }} / مرشحة: {{ (details.get('schedule_absences') or [])|length }}</div>{% endif %}</td>
+            <td style="min-width:250px">
+              <div class="text-danger fw-bold fs-5">{{ total_deduction_days }} يوم</div>
+              <div class="small text-muted">{{ duration_pair(full_day_minutes) }} = {{ total_deduction_days }} × {{ duration_pair(minutes_per_day) }}</div>
+              {% if source_summary %}
+                {% set reason_parts = namespace(has_value=false) %}
+                <div class="small text-muted mt-1"><span class="fw-semibold">التفصيل:</span>
+                  {% if departure_consumed_total|int > 0 %}مغادرات {{ duration_pair(departure_consumed_total) }}{% set reason_parts.has_value = true %}{% endif %}
+                  {% if late_consumed_total|int > 0 %}{% if reason_parts.has_value %} + {% endif %}تأخير صباحي {{ duration_pair(late_consumed_total) }}{% set reason_parts.has_value = true %}{% endif %}
+                  {% if early_consumed_total|int > 0 %}{% if reason_parts.has_value %} + {% endif %}خروج مبكر {{ duration_pair(early_consumed_total) }}{% set reason_parts.has_value = true %}{% endif %}
+                  {% if not reason_parts.has_value %}لا توجد ساعات مصدر محتسبة{% endif %}
+                </div>
+                {% if carried_consumed.minutes > 0 %}<div class="small text-info">منها مرحّل من الشهر الماضي: {{ duration_pair(carried_consumed.minutes) }}</div>{% endif %}
+                {% if schedule_absence_days > 0 %}<div class="small text-warning-emphasis">+ {{ schedule_absence_days }} يوم دوام غير محضور</div>{% endif %}
+              {% endif %}
+              {% if details.get('schedule_absence_review') %}<div class="small text-warning-emphasis">أيام دوام مختارة: {{ (details.get('selected_schedule_absence_days') or [])|length }} / مرشحة: {{ (details.get('schedule_absences') or [])|length }}</div>{% endif %}
+            </td>
           </tr>
           {% if pending.get('permission_count', 0) or pending.get('leave_count', 0) %}
             <tr>

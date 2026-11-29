@@ -61,6 +61,8 @@ class HRAttendancePolicyCenterTests(unittest.TestCase):
             "الخروج المبكر",
             "إجمالي أيام الخصم",
             "الساعات المرحلة للدورة القادمة",
+            "من الشهر الماضي:",
+            "التفصيل:",
             "مراجعة أيام الدوام المجدولة غير المحضورة",
             "duration_pair",
         ):
@@ -68,6 +70,8 @@ class HRAttendancePolicyCenterTests(unittest.TestCase):
                 self.assertIn(label, self.deduction_view)
         self.assertNotIn('colspan="14"', self.deduction_view)
         self.assertIn("carry_out_minutes", self.deduction_view)
+        self.assertIn("carry_in_minutes", self.deduction_view)
+        self.assertIn("carried_consumed_minutes", self.deduction_view)
         self.assertIn("selected_schedule_absence_days", self.deduction_view)
 
     def test_only_final_deductions_affect_balances_and_salary_report(self):
