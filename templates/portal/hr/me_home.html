@@ -29,6 +29,7 @@
         {% if approval_breakdown.get('permissions', 0) %}<span class="badge text-bg-secondary">مغادرات: {{ approval_breakdown.get('permissions') }}</span>{% endif %}
         {% if approval_breakdown.get('schedule_changes', 0) %}<span class="badge text-bg-warning">تغيير جدول الدوام: {{ approval_breakdown.get('schedule_changes') }}</span>{% endif %}
         {% if approval_breakdown.get('attendance_delays', 0) %}<span class="badge text-bg-danger">تبريرات التأخير: {{ approval_breakdown.get('attendance_delays') }}</span>{% endif %}
+        {% if approval_breakdown.get('material_requests', 0) %}<span class="badge text-bg-primary">طلبات المواد: {{ approval_breakdown.get('material_requests') }}</span>{% endif %}
       </div>
       {% endif %}
       <a class="btn btn-warning w-100 fw-bold" href="{{ url_for('portal.hr_approvals') }}">فتح صندوق الموافقات</a>

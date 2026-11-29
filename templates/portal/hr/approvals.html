@@ -6,7 +6,7 @@
   <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
     <div>
       <h4 class="mb-1"><i class="bi bi-check2-square"></i> الموافقات</h4>
-      <div class="text-muted">طلبات الإجازات والمغادرات وتغييرات جدول الدوام وتعديلات الدوام اليومية المرسلة إليك للمراجعة.</div>
+      <div class="text-muted">طلبات الإجازات والمغادرات وتغييرات جدول الدوام وتعديلات الدوام اليومية وطلبات المواد المرسلة إليك للمراجعة.</div>
     </div>
     <div class="d-flex align-items-center gap-2">
       <form method="get" class="d-flex gap-2">
@@ -418,6 +418,72 @@
         </tbody>
       </table></div>
       {% else %}<div class="text-muted">لا توجد جوائز أو إنجازات ضمن هذه الحالة.</div>{% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="row g-3 mt-1">
+  <div class="col-12">
+    <div class="bg-white rounded-3 shadow-sm p-3 border border-primary-subtle">
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <div>
+          <div class="fw-semibold"><i class="bi bi-box-seam"></i> طلبات المواد</div>
+          <div class="small text-muted">طلبات المواد مع إظهار الاسم الكامل للشخص الذي لم يتخذ الإجراء بعد، دون عرض المسمى.</div>
+        </div>
+        <span class="badge text-bg-light">{{ material_reqs|length }}</span>
+      </div>
+      {% if material_reqs %}
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>الموظف</th>
+              <th>تاريخ الطلب</th>
+              <th>المواد والغرض</th>
+              <th>الإجراء المتوقف عند</th>
+              <th>الحالة</th>
+              <th>الإجراء</th>
+            </tr>
+          </thead>
+          <tbody>
+          {% for r in material_reqs %}
+            {% set material_status = (r.status or '')|upper %}
+            {% set material_badge = 'warning' if material_status == 'SUBMITTED' else ('success' if material_status == 'APPROVED' else ('danger' if material_status == 'REJECTED' else 'secondary')) %}
+            <tr>
+              <td class="text-muted">{{ r.id }}</td>
+              <td class="fw-semibold">
+                {{ r.requester.full_name if r.requester else r.requester_user_id }}
+                <div class="small text-muted fw-normal">{{ r.created_at|local_datetime if r.created_at else '—' }}</div>
+              </td>
+              <td class="small">{{ r.created_at.strftime('%Y-%m-%d') if r.created_at else '—' }}</td>
+              <td class="small">
+                {{ r.items_text or '—' }}
+                <div class="text-muted mt-1">{{ r.purpose or '—' }}</div>
+              </td>
+              <td class="small">
+                {% if material_status == 'SUBMITTED' %}
+                  <span class="text-warning-emphasis">بانتظار الإجراء ولم يُتخذ إجراء لدى {{ r.pending_with_name or 'اسم غير محدد' }}</span>
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+              <td>
+                <span class="badge text-bg-{{ material_badge }}">{{ {'SUBMITTED':'قيد الاعتماد','APPROVED':'معتمد ومصروف','REJECTED':'مرفوض','CANCELLED':'ملغى','PARTIALLY_RETURNED':'معاد جزئياً','RETURNED':'معاد بالكامل'}.get(material_status, material_status) }}</span>
+              </td>
+              <td>
+                <a class="btn btn-sm {{ 'btn-warning' if r.can_material_process else 'btn-outline-primary' }}" href="{{ url_for('portal.inventory_employee_request_view', request_id=r.id) }}">
+                  {{ 'فتح للإجراء' if r.can_material_process else 'فتح الطلب' }}
+                </a>
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+        <div class="text-muted">لا توجد طلبات مواد ضمن هذا التبويب.</div>
+      {% endif %}
     </div>
   </div>
 </div>

@@ -1437,6 +1437,7 @@ def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
         "attendance_corrections": 0,
         "maternity": 0,
         "attendance_delays": 0,
+        "material_requests": 0,
     }
     try:
         breakdown["leaves"] = len(_hr_request_ids_for_user(selected_user, KIND_LEAVE))
@@ -1470,6 +1471,12 @@ def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
         breakdown["attendance_delays"] = len(
             _attendance_delay_approval_rows("SUBMITTED", selected_user)
         )
+    except Exception:
+        pass
+    try:
+        from .supply_requests import material_request_pending_count
+
+        breakdown["material_requests"] = material_request_pending_count(selected_user)
     except Exception:
         pass
     breakdown["total"] = _approval_inbox_pending_count(selected_user)
@@ -1514,6 +1521,12 @@ def _approval_inbox_pending_count(user=None) -> int:
         pass
     try:
         total += len(_attendance_delay_approval_rows("SUBMITTED", selected_user))
+    except Exception:
+        pass
+    try:
+        from .supply_requests import material_request_pending_count
+
+        total += material_request_pending_count(selected_user)
     except Exception:
         pass
     try:
@@ -5120,6 +5133,7 @@ def index():
         'approval_attendance_corrections': 0,
         'approval_maternity': 0,
         'approval_attendance_delays': 0,
+        'approval_material_requests': 0,
         'transport_trips_month': 0,
         'transport_permits_pending': 0,
         'transport_vehicles': 0,
@@ -5176,6 +5190,7 @@ def index():
         stats['approval_attendance_corrections'] = approval_breakdown['attendance_corrections']
         stats['approval_maternity'] = approval_breakdown['maternity']
         stats['approval_attendance_delays'] = approval_breakdown['attendance_delays']
+        stats['approval_material_requests'] = approval_breakdown['material_requests']
 
 
     # --- Transport quick stats (this month + pending permits) ---
@@ -27894,7 +27909,7 @@ def _attendance_approval_inbox_rows(
 @login_required
 @_perm(PORTAL_READ)
 def hr_approvals():
-    """Unified approvals inbox for HR requests and attendance changes."""
+    """Unified approvals inbox for HR, attendance, and material requests."""
     if not _hr_approvals_can_open(current_user):
         abort(403)
 
@@ -27962,6 +27977,13 @@ def hr_approvals():
     maternity_reqs = _visible_maternity_departures(status)
     attendance_schedule_reqs, attendance_manual_reqs = _attendance_approval_inbox_rows(status)
     attendance_delay_reqs = _attendance_delay_approval_rows(
+        status,
+        current_user,
+        can_view_all=can_view_all,
+    )
+    from .supply_requests import _material_request_approval_rows
+
+    material_reqs = _material_request_approval_rows(
         status,
         current_user,
         can_view_all=can_view_all,
@@ -28063,6 +28085,7 @@ def hr_approvals():
         attendance_schedule_reqs=attendance_schedule_reqs,
         attendance_manual_reqs=attendance_manual_reqs,
         attendance_delay_reqs=attendance_delay_reqs,
+        material_reqs=material_reqs,
         attendance_schedule_status_meta=_ATTENDANCE_SCHEDULE_STATUS_META,
         deletable_leave_ids=deletable_leave_ids,
         view_only_leave_ids=view_only_leave_ids,
