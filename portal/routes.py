@@ -15100,12 +15100,27 @@ def _attendance_analysis_hours_text(work_minutes) -> str:
     return f"{minutes // 60}:{minutes % 60:02d}"
 
 
+def _attendance_analysis_duration_text(minutes) -> str:
+    """Render minutes with an explicit hours/minutes equivalent.
+
+    The report keeps minutes as the authoritative value, while showing the
+    equivalent in hours so totals can be read without doing a manual
+    conversion.
+    """
+    total = max(0, int(minutes or 0))
+    hours, remainder = divmod(total, 60)
+    return f"{total} دقيقة ({hours} ساعة و{remainder:02d} دقيقة)"
+
+
 def _attendance_analysis_view_row(row: dict, out_map: dict) -> dict:
     user_id = int(row.get("user_id") or 0)
     day = row.get("day") or ""
     category = (row.get("category") or "ABSENT").upper()
+    late_minutes = int(row.get("late_minutes") or 0)
+    early_minutes = int(row.get("early_leave_minutes") or 0)
     private_minutes = int(row.get("private_departure_display_minutes") or 0)
     official_minutes = int(row.get("official_departure_display_minutes") or 0)
+    departure_total_minutes = private_minutes + official_minutes
     first_out = out_map.get((user_id, day)) or row.get("last_out")
     status_label = _ATTENDANCE_ANALYSIS_STATUS_LABELS.get(
         category,
@@ -15121,10 +15136,16 @@ def _attendance_analysis_view_row(row: dict, out_map: dict) -> dict:
         "first_in_text": _attendance_analysis_time_text(row.get("first_in")),
         "first_out_text": _attendance_analysis_time_text(first_out),
         "work_hours_text": _attendance_analysis_hours_text(row.get("work_minutes")),
-        "late_minutes": int(row.get("late_minutes") or 0),
-        "early_minutes": int(row.get("early_leave_minutes") or 0),
+        "late_minutes": late_minutes,
+        "late_duration_text": _attendance_analysis_duration_text(late_minutes),
+        "early_minutes": early_minutes,
+        "early_duration_text": _attendance_analysis_duration_text(early_minutes),
         "private_departure_minutes": private_minutes,
+        "private_departure_duration_text": _attendance_analysis_duration_text(private_minutes),
         "official_departure_minutes": official_minutes,
+        "official_departure_duration_text": _attendance_analysis_duration_text(official_minutes),
+        "departure_total_minutes": departure_total_minutes,
+        "departure_total_duration_text": _attendance_analysis_duration_text(departure_total_minutes),
         "chargeable_private_minutes": int(row.get("private_departure_minutes") or 0),
         "private_departure_count": len(row.get("private_departure_details") or []),
         "official_departure_count": len(row.get("official_departure_details") or []),
@@ -15135,15 +15156,28 @@ def _attendance_analysis_view_row(row: dict, out_map: dict) -> dict:
 
 
 def _attendance_analysis_totals(rows: list[dict]) -> dict:
+    late_minutes = sum(int(row.get("late_minutes") or 0) for row in rows)
+    early_minutes = sum(int(row.get("early_minutes") or 0) for row in rows)
     private_minutes = sum(int(row.get("private_departure_minutes") or 0) for row in rows)
     official_minutes = sum(int(row.get("official_departure_minutes") or 0) for row in rows)
+    departure_total_minutes = private_minutes + official_minutes
     return {
-        "late_minutes": sum(int(row.get("late_minutes") or 0) for row in rows),
-        "early_minutes": sum(int(row.get("early_minutes") or 0) for row in rows),
+        "late_minutes": late_minutes,
+        "late_duration_text": _attendance_analysis_duration_text(late_minutes),
+        "early_minutes": early_minutes,
+        "early_duration_text": _attendance_analysis_duration_text(early_minutes),
         "private_departure_minutes": private_minutes,
+        "private_departure_duration_text": _attendance_analysis_duration_text(private_minutes),
         "official_departure_minutes": official_minutes,
+        "official_departure_duration_text": _attendance_analysis_duration_text(official_minutes),
+        "departure_total_minutes": departure_total_minutes,
+        "departure_total_duration_text": _attendance_analysis_duration_text(departure_total_minutes),
         "chargeable_private_minutes": sum(
             int(row.get("chargeable_private_minutes") or 0) for row in rows
+        ),
+        "chargeable_minutes": late_minutes + early_minutes + private_minutes,
+        "chargeable_duration_text": _attendance_analysis_duration_text(
+            late_minutes + early_minutes + private_minutes
         ),
         "departure_text": _attendance_analysis_departure_text(private_minutes, official_minutes),
     }
@@ -15187,8 +15221,7 @@ def _attendance_analysis_employee_summary(
     workday_total = present = leave = absent = remote = official_duty = pending_leave = 0
     late_occurrences = early_occurrences = private_count = official_count = 0
     late_total = early_total = private_minutes = official_minutes = 0
-    chargeable_private_minutes = 0
-    justified_late = justified_early = above_limit_count = above_limit_minutes = 0
+    justified_late = justified_early = 0
     for row in rows:
         category = (row.get("category") or "").upper()
         if category == "OFF":
@@ -15215,7 +15248,6 @@ def _attendance_analysis_employee_summary(
         early_total += early
         private_minutes += private
         official_minutes += official
-        chargeable_private_minutes += int(row.get("chargeable_private_minutes") or 0)
         if late > 0:
             late_occurrences += 1
         if early > 0:
@@ -15227,17 +15259,9 @@ def _attendance_analysis_employee_summary(
         if official and not row.get("official_departure_count"):
             official_count += 1
 
-        in_minutes = _parse_hhmm_minutes(_attendance_analysis_time_text(row.get("first_in_value")))
-        out_minutes = _parse_hhmm_minutes(_attendance_analysis_time_text(row.get("last_out_value")))
-        if late > 0 and in_minutes is not None and in_minutes <= 8 * 60 + 15:
-            justified_late += late
-        if early > 0 and out_minutes is not None and out_minutes >= 14 * 60 + 45:
-            justified_early += early
-        if late > 30:
-            above_limit_count += 1
-            above_limit_minutes += late
-
-    approved_justified_count = approved_justified_minutes = 0
+    approved_justified_count = 0
+    approved_late_by_day = {}
+    approved_early_by_day = {}
     try:
         cases = (
             HRAttendanceDelayRequest.query
@@ -15255,14 +15279,50 @@ def _attendance_analysis_employee_summary(
             )
             if approved:
                 approved_justified_count += 1
-                approved_justified_minutes += int(getattr(case, "late_minutes", 0) or 0)
+                case_day = str(getattr(case, "delay_day", "") or "")
+                approved_late_by_day[case_day] = approved_late_by_day.get(case_day, 0) + int(
+                    getattr(case, "late_minutes", 0) or 0
+                )
+                approved_early_by_day[case_day] = approved_early_by_day.get(case_day, 0) + int(
+                    getattr(case, "early_leave_minutes", 0) or 0
+                )
     except Exception:
         pass
 
+    # A delay is justified only when an approved delay/early-leave case exists;
+    # the clock time by itself is not an administrative justification.
+    for row in rows:
+        day = str(row.get("day") or "")
+        late = int(row.get("late_minutes") or 0)
+        early = int(row.get("early_minutes") or 0)
+        justified_late += min(late, max(0, approved_late_by_day.get(day, 0)))
+        justified_early += min(early, max(0, approved_early_by_day.get(day, 0)))
+
+    justified_late = min(late_total, justified_late)
+    justified_early = min(early_total, justified_early)
+    unjustified_late = max(0, late_total - justified_late)
+    unjustified_under_half_minutes = 0
+    unjustified_over_half_minutes = 0
+    above_limit_count = 0
+    for row in rows:
+        day = str(row.get("day") or "")
+        late = int(row.get("late_minutes") or 0)
+        justified_for_day = min(late, max(0, approved_late_by_day.get(day, 0)))
+        remaining = max(0, late - justified_for_day)
+        if remaining > 30:
+            above_limit_count += 1
+            unjustified_over_half_minutes += remaining
+        else:
+            unjustified_under_half_minutes += remaining
+    above_limit_minutes = unjustified_over_half_minutes
+    approved_justified_minutes = justified_late
+
+    chargeable_minutes_before_deduction = late_total + early_total + private_minutes
     deduction = {
         "status": "",
         "leave_days": 0.0,
-        "chargeable_minutes": chargeable_private_minutes + late_total + early_total,
+        "absent_days": absent,
+        "chargeable_minutes": chargeable_minutes_before_deduction,
         "carry_departure": 0,
         "carry_late": 0,
         "carry_early": 0,
@@ -15287,6 +15347,7 @@ def _attendance_analysis_employee_summary(
                 deduction = {
                     "status": run.status,
                     "leave_days": float(item.leave_deduction_days or 0),
+                    "absent_days": int(item.absent_days or 0),
                     "chargeable_minutes": int(item.chargeable_minutes or 0),
                     "carry_departure": int(item.carry_departure_minutes or 0),
                     "carry_late": int(item.carry_late_minutes or 0),
@@ -15295,27 +15356,35 @@ def _attendance_analysis_employee_summary(
     except Exception:
         pass
 
+    chargeable_duration_text = _attendance_analysis_duration_text(deduction["chargeable_minutes"])
     if deduction["status"] == "FINAL":
         recommendation = (
             f"التوصية: تم خصم {deduction['leave_days']:.2f} يوم "
-            f"({deduction['chargeable_minutes']} دقيقة)، مع ترحيل "
-            f"{deduction['carry_departure']} دقيقة للمغادرات، و"
-            f"{deduction['carry_late']} دقيقة للتأخير، و"
-            f"{deduction['carry_early']} دقيقة للخروج المبكر."
+            f"({chargeable_duration_text})، مع ترحيل "
+            f"{_attendance_analysis_duration_text(deduction['carry_departure'])} للمغادرات، و"
+            f"{_attendance_analysis_duration_text(deduction['carry_late'])} للتأخير، و"
+            f"{_attendance_analysis_duration_text(deduction['carry_early'])} للخروج المبكر."
         )
     elif deduction["status"] == "DRAFT":
         recommendation = (
             f"التوصية: الخصم المعدّ غير نهائي: {deduction['leave_days']:.2f} يوم "
-            f"({deduction['chargeable_minutes']} دقيقة)، مع ترحيل "
-            f"{deduction['carry_departure']} دقيقة للمغادرات، و"
-            f"{deduction['carry_late']} دقيقة للتأخير، و"
-            f"{deduction['carry_early']} دقيقة للخروج المبكر."
+            f"({chargeable_duration_text})، مع ترحيل "
+            f"{_attendance_analysis_duration_text(deduction['carry_departure'])} للمغادرات، و"
+            f"{_attendance_analysis_duration_text(deduction['carry_late'])} للتأخير، و"
+            f"{_attendance_analysis_duration_text(deduction['carry_early'])} للخروج المبكر."
         )
     else:
         recommendation = (
             f"التوصية: لم يتم تنفيذ خصم نهائي لهذا الشهر. المستحق الحالي "
-            f"{deduction['chargeable_minutes']} دقيقة، ويُرحّل بعد اعتماد كشف الخصم."
+            f"{chargeable_duration_text}، ويُرحّل بعد اعتماد كشف الخصم."
         )
+
+    if deduction["status"] == "FINAL":
+        leave_balance_verification = "تم التحقق من الخصم ضمن كشف رصيد الإجازات المعتمد."
+    elif deduction["status"] == "DRAFT":
+        leave_balance_verification = "كشف الخصم مُعدّ وقيد الاعتماد، ولم يُثبت الخصم نهائياً بعد."
+    else:
+        leave_balance_verification = "لم يتم اعتماد كشف الخصم لهذا الشهر بعد."
 
     note = (
         f"ملاحظة: إجمالي عدد أيام دوام الموظف خلال شهر {month_label} هو {workday_total} يوم، "
@@ -15340,7 +15409,9 @@ def _attendance_analysis_employee_summary(
     final_numbers_text = (
         f"تأخير إجمالي: {late_total} دقيقة\n"
         f"تأخير مبرر: {justified_late} دقيقة — خروج مبكر مبرر: {justified_early} دقيقة\n"
-        f"تأخير غير مبرر: {max(0, late_total - justified_late)} دقيقة\n"
+        f"تأخير غير مبرر: {unjustified_late} دقيقة\n"
+        f"توزيع التأخير غير المبرر: تحت 1/2: {unjustified_under_half_minutes} دقيقة، "
+        f"فوق 1/2: {unjustified_over_half_minutes} دقيقة\n"
         f"تأخير أعلى من الحد المسموح به: {above_limit_minutes} دقيقة ({above_limit_count} مرة)\n"
         f"تأخير مبرر معتمد: {approved_justified_minutes} دقيقة ({approved_justified_count} مرة)\n"
         f"مغادرات شخصية: {private_minutes} دقيقة، مغادرات رسمية: {official_minutes} دقيقة\n"
@@ -15363,12 +15434,41 @@ def _attendance_analysis_employee_summary(
         "early_total": early_total,
         "private_minutes": private_minutes,
         "official_minutes": official_minutes,
+        "chargeable_minutes": chargeable_minutes_before_deduction,
+        "chargeable_duration_text": _attendance_analysis_duration_text(chargeable_minutes_before_deduction),
+        "late_duration_text": _attendance_analysis_duration_text(late_total),
+        "early_duration_text": _attendance_analysis_duration_text(early_total),
+        "private_duration_text": _attendance_analysis_duration_text(private_minutes),
+        "official_duration_text": _attendance_analysis_duration_text(official_minutes),
         "justified_late": justified_late,
         "justified_early": justified_early,
+        "justified_late_duration_text": _attendance_analysis_duration_text(justified_late),
+        "justified_early_duration_text": _attendance_analysis_duration_text(justified_early),
+        "unjustified_late": unjustified_late,
+        "unjustified_late_duration_text": _attendance_analysis_duration_text(unjustified_late),
+        "unjustified_under_half_minutes": unjustified_under_half_minutes,
+        "unjustified_under_half_duration_text": _attendance_analysis_duration_text(
+            unjustified_under_half_minutes
+        ),
+        "unjustified_over_half_minutes": unjustified_over_half_minutes,
+        "unjustified_over_half_duration_text": _attendance_analysis_duration_text(
+            unjustified_over_half_minutes
+        ),
         "above_limit_count": above_limit_count,
         "above_limit_minutes": above_limit_minutes,
+        "above_limit_duration_text": _attendance_analysis_duration_text(above_limit_minutes),
         "approved_justified_count": approved_justified_count,
         "approved_justified_minutes": approved_justified_minutes,
+        "approved_justified_duration_text": _attendance_analysis_duration_text(approved_justified_minutes),
+        "deduction_status": deduction["status"] or "NONE",
+        "deduction_leave_days": deduction["leave_days"],
+        "deduction_absent_days": deduction["absent_days"],
+        "deduction_chargeable_minutes": deduction["chargeable_minutes"],
+        "deduction_chargeable_duration_text": chargeable_duration_text,
+        "deduction_carry_departure": deduction["carry_departure"],
+        "deduction_carry_late": deduction["carry_late"],
+        "deduction_carry_early": deduction["carry_early"],
+        "leave_balance_verification": leave_balance_verification,
         "note": note,
         "values_text": values_text,
         "recommendation": recommendation,
@@ -15548,7 +15648,8 @@ def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
 def _attendance_analysis_excel_response(payload: dict):
     headers = [
         "التاريخ", "الرقم", "الموظف", "الحالة", "أول دخول", "أول خروج",
-        "ساعات العمل", "تأخير دقيقة", "خروج مبكر", "مغادرة بالدقيقة",
+        "ساعات العمل", "التأخير الصباحي", "الخروج المبكر",
+        "المغادرة الشخصية", "المغادرة الرسمية",
     ]
     rows = [[
         row["day"],
@@ -15560,8 +15661,18 @@ def _attendance_analysis_excel_response(payload: dict):
         row["work_hours_text"],
         row["late_minutes"],
         row["early_minutes"],
-        row["departure_text"],
+        row["private_departure_minutes"],
+        row["official_departure_minutes"],
     ] for row in payload["flat_rows"]]
+    if payload.get("flat_rows"):
+        totals = payload["totals"]
+        rows.append([
+            "الإجمالي", "", "", "", "", "", "",
+            totals["late_duration_text"],
+            totals["early_duration_text"],
+            totals["private_departure_duration_text"],
+            totals["official_departure_duration_text"],
+        ])
     extra_sheets = []
     if payload.get("analysis"):
         analysis = payload["analysis"]
@@ -15574,10 +15685,16 @@ def _attendance_analysis_excel_response(payload: dict):
                 ["حاضر", analysis["present"]],
                 ["مجاز", analysis["leave"]],
                 ["غائب بدون عذر", analysis["absent"]],
-                ["التأخير الصباحي", analysis["late_total"]],
-                ["الخروج المبكر", analysis["early_total"]],
-                ["المغادرات الشخصية", analysis["private_minutes"]],
-                ["المغادرات الرسمية", analysis["official_minutes"]],
+                ["التأخير الصباحي", analysis["late_duration_text"]],
+                ["الخروج المبكر", analysis["early_duration_text"]],
+                ["المغادرات الشخصية", analysis["private_duration_text"]],
+                ["المغادرات الرسمية", analysis["official_duration_text"]],
+                ["بند الغياب للخصم الآلي", analysis["deduction_absent_days"]],
+                ["إجمالي دقائق الخصم الآلي", analysis["deduction_chargeable_duration_text"]],
+                ["التأخير غير المبرر", analysis["unjustified_late_duration_text"]],
+                ["تحت 1/2", analysis["unjustified_under_half_duration_text"]],
+                ["فوق 1/2", analysis["unjustified_over_half_duration_text"]],
+                ["التحقق الإداري", analysis["leave_balance_verification"]],
             ],
         ))
     return _export_xlsx(

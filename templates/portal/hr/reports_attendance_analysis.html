@@ -6,12 +6,16 @@
 <style>
   .attendance-analysis-table th,
   .attendance-analysis-table td { white-space: nowrap; vertical-align: middle; }
-  .attendance-analysis-table .departure-value,
-  .analysis-lines { white-space: pre-line; }
   .attendance-analysis-table .group-heading td { background: #eeeafa; color: #3d2a70; font-weight: 700; }
   .attendance-analysis-table .subtotal td { background: #f0fdf4; font-weight: 700; }
   .attendance-analysis-table .grand-total td { background: #3d2a70; color: #fff; font-weight: 700; }
   .analysis-box { border: 1px solid #d9d2eb; background: #fbfaff; }
+  .analysis-section { border-top: 1px solid #e4def0; padding-top: .8rem; margin-top: .8rem; }
+  .analysis-section:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+  .analysis-section h6 { color: #3d2a70; font-weight: 700; }
+  .analysis-line { line-height: 1.9; }
+  .analysis-number { font-weight: 800; color: #1f2937; }
+  .analysis-placeholder { letter-spacing: .04em; }
 </style>
 
 <div class="bg-white rounded-3 shadow-sm p-4">
@@ -64,6 +68,19 @@
           {% for user in users %}
           <option value="{{ user.id }}" {% if selected_user_id == user.id %}selected{% endif %}>{{ user.full_name or user.name or user.email }}</option>
           {% endfor %}
+        </select>
+      </div>
+      <div class="col-12 col-md-3">
+        <label class="form-label">الحالة</label>
+        <select class="form-select" name="status">
+          <option value="">— جميع الحالات —</option>
+          <option value="PRESENT" {% if selected_status == 'PRESENT' %}selected{% endif %}>حاضر</option>
+          <option value="LEAVE" {% if selected_status == 'LEAVE' %}selected{% endif %}>مجاز</option>
+          <option value="ABSENT" {% if selected_status == 'ABSENT' %}selected{% endif %}>غائب</option>
+          <option value="REMOTE" {% if selected_status == 'REMOTE' %}selected{% endif %}>عن بُعد</option>
+          <option value="OFFICIAL_DUTY" {% if selected_status == 'OFFICIAL_DUTY' %}selected{% endif %}>مهمة رسمية</option>
+          <option value="LEAVE_PENDING" {% if selected_status == 'LEAVE_PENDING' %}selected{% endif %}>إجازة قيد الاعتماد</option>
+          <option value="OFF" {% if selected_status == 'OFF' %}selected{% endif %}>راحة / عطلة</option>
         </select>
       </div>
       <div class="col-12 col-md-3">
@@ -126,15 +143,6 @@
             <option value="">— الجميع —</option>
             {% for item in divs %}
             <option value="{{ item.id }}" {% if selected_division_id == item.id %}selected{% endif %}>{{ item.name_ar }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label">الحالة</label>
-          <select class="form-select" name="status">
-            <option value="">— جميع الحالات —</option>
-            {% for code, label in [('PRESENT', 'حاضر'), ('LEAVE', 'مجاز'), ('ABSENT', 'غائب بدون عذر'), ('REMOTE', 'عن بُعد'), ('OFFICIAL_DUTY', 'مهمة رسمية'), ('OFF', 'راحة / عطلة'), ('LEAVE_PENDING', 'إجازة قيد الاعتماد')] %}
-            <option value="{{ code }}" {% if selected_status == code %}selected{% endif %}>{{ label }}</option>
             {% endfor %}
           </select>
         </div>
@@ -212,15 +220,16 @@
           <th>أول دخول</th>
           <th>أول خروج</th>
           <th>ساعات العمل</th>
-          <th>تأخير دقيقة</th>
-          <th>خروج مبكر</th>
-          <th>مغادرة بالدقيقة</th>
+          <th>التأخير الصباحي</th>
+          <th>الخروج المبكر</th>
+          <th>المغادرة الشخصية</th>
+          <th>المغادرة الرسمية</th>
         </tr>
       </thead>
       <tbody>
         {% for group in groups %}
         <tr class="group-heading">
-          <td colspan="10">الموظف: {{ group.name }} | الرقم: {{ group.employee_no or '—' }}</td>
+          <td colspan="11">الموظف: {{ group.name }} | الرقم: {{ group.employee_no or '—' }}</td>
         </tr>
         {% for row in group.rows %}
         <tr>
@@ -231,26 +240,29 @@
           <td>{{ row.first_in_text or '—' }}</td>
           <td>{{ row.first_out_text or '—' }}</td>
           <td>{{ row.work_hours_text }}</td>
-          <td>{{ row.late_minutes }}</td>
-          <td>{{ row.early_minutes }}</td>
-          <td class="departure-value">{{ row.departure_text }}</td>
+          <td>{{ row.late_minutes }} دقيقة</td>
+          <td>{{ row.early_minutes }} دقيقة</td>
+          <td>{{ row.private_departure_minutes }} دقيقة</td>
+          <td>{{ row.official_departure_minutes }} دقيقة</td>
         </tr>
         {% endfor %}
         <tr class="subtotal">
           <td colspan="7" class="text-start">مجموع الموظف: {{ group.name }}</td>
-          <td>{{ group.totals.late_minutes }}</td>
-          <td>{{ group.totals.early_minutes }}</td>
-          <td class="departure-value">{{ group.totals.departure_text }}</td>
+          <td>{{ group.totals.late_duration_text }}</td>
+          <td>{{ group.totals.early_duration_text }}</td>
+          <td>{{ group.totals.private_departure_duration_text }}</td>
+          <td>{{ group.totals.official_departure_duration_text }}</td>
         </tr>
         {% else %}
-        <tr><td colspan="10" class="text-center text-muted py-4">لا توجد بيانات.</td></tr>
+        <tr><td colspan="11" class="text-center text-muted py-4">لا توجد بيانات.</td></tr>
         {% endfor %}
         {% if groups %}
         <tr class="grand-total">
           <td colspan="7" class="text-start">الإجمالي</td>
-          <td>{{ totals.late_minutes }}</td>
-          <td>{{ totals.early_minutes }}</td>
-          <td class="departure-value">{{ totals.departure_text }}</td>
+          <td>{{ totals.late_duration_text }}</td>
+          <td>{{ totals.early_duration_text }}</td>
+          <td>{{ totals.private_departure_duration_text }}</td>
+          <td>{{ totals.official_departure_duration_text }}</td>
         </tr>
         {% endif %}
       </tbody>
@@ -260,13 +272,50 @@
   {% if analysis %}
   <div class="analysis-box rounded-3 p-3 mt-4">
     <h5 class="mb-3">تحليل دوام الموظف ({{ analysis.employee_name }})</h5>
-    <div class="analysis-lines mb-3">{{ analysis.note }}</div>
-    <div class="analysis-lines mb-3">{{ analysis.values_text }}</div>
-    <div class="analysis-lines mb-3">{{ analysis.recommendation }}</div>
-    <div class="analysis-lines mb-3">{{ analysis.delay_text }}</div>
-    <div class="analysis-lines mb-3">{{ analysis.admin_recommendation }}</div>
-    <div class="analysis-lines mb-3">{{ analysis.absence_text }}</div>
-    <div class="analysis-lines">{{ analysis.final_numbers_text }}</div>
+
+    <section class="analysis-section">
+      <h6>أولاً: الخصم الآلي من رصيد إجازات الموظف</h6>
+      <div class="analysis-line">ملاحظة: إجمالي عدد أيام دوام الموظف خلال شهر {{ month_label }} هو <strong class="analysis-number">{{ analysis.workday_total }}</strong> يوم، منها <strong class="analysis-number">{{ analysis.present }}</strong> حاضر، <strong class="analysis-number">{{ analysis.leave }}</strong> مجاز، <strong class="analysis-number">{{ analysis.absent }}</strong> غائب بدون عذر، <strong class="analysis-number">{{ analysis.remote }}</strong> عن بُعد، و<strong class="analysis-number">{{ analysis.official_duty }}</strong> مهمة رسمية. عدد مرات التأخير الصباحي <strong class="analysis-number">{{ analysis.late_occurrences }}</strong>، وعدد مرات الخروج المبكر <strong class="analysis-number">{{ analysis.early_occurrences }}</strong>، وعدد المغادرات <strong class="analysis-number">{{ analysis.private_count }}</strong> شخصية و<strong class="analysis-number">{{ analysis.official_count }}</strong> رسمية.</div>
+      <div class="analysis-line">عدد الدقائق للتأخير الصباحي: <strong class="analysis-number">{{ analysis.late_duration_text }}</strong> — تأخير صباحي</div>
+      <div class="analysis-line">عدد الدقائق للخروج المبكر: <strong class="analysis-number">{{ analysis.early_duration_text }}</strong> — خروج مبكر</div>
+      <div class="analysis-line">عدد الدقائق للمغادرات الشخصية: <strong class="analysis-number">{{ analysis.private_duration_text }}</strong> — المغادرات الشخصية</div>
+      <div class="analysis-line">عدد الدقائق للمغادرات الرسمية: <strong class="analysis-number">{{ analysis.official_duration_text }}</strong> — المغادرات الرسمية</div>
+      <div class="analysis-line">بند الغياب (بدون إجازة أو دوام بدون بصمة أو دوام على خلاف جدول الدوام المعتمد): عدد الأيام <strong class="analysis-number">{{ analysis.deduction_absent_days }}</strong></div>
+      <div class="analysis-line">بند التأخير والخروج المبكر والمغادرة الشخصية: إجمالي دقائق <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong></div>
+      <div class="analysis-line">التوصية:
+        {% if analysis.deduction_status == 'FINAL' %}
+        تم تنفيذ الخصم النهائي بمقدار <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم، بإجمالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong>، ويُرحّل المتبقي بعد التسوية.
+        {% elif analysis.deduction_status == 'DRAFT' %}
+        الخصم المعدّ غير نهائي؛ المستحق الحالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong> ويُرحّل بعد اعتماد كشف الخصم.
+        {% else %}
+        لم يتم تنفيذ خصم نهائي لهذا الشهر. المستحق الحالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong>، ويُرحّل بعد اعتماد كشف الخصم.
+        {% endif %}
+      </div>
+    </section>
+
+    <section class="analysis-section">
+      <h6>ثانياً: بند توصية الشؤون الإدارية</h6>
+      <div class="analysis-line">التأخير الكلي <strong class="analysis-number">{{ analysis.late_duration_text }}</strong></div>
+      <div class="analysis-line">التأخير المبرر <strong class="analysis-number">{{ analysis.justified_late_duration_text }}</strong> — خروج مبكر مبرر <strong class="analysis-number">{{ analysis.justified_early_duration_text }}</strong></div>
+      <div class="analysis-line">التأخير غير المبرر <strong class="analysis-number">{{ analysis.unjustified_late_duration_text }}</strong> يوزع إلى تحت 1/2 <strong class="analysis-number">{{ analysis.unjustified_under_half_duration_text }}</strong>، فوق 1/2 <strong class="analysis-number">{{ analysis.unjustified_over_half_duration_text }}</strong></div>
+      <div class="analysis-line">التوصية: <span class="analysis-placeholder">........................................................</span></div>
+      <div class="analysis-line mt-2">التأخير:</div>
+      <div class="analysis-line">1- يوجد تأخير عن الدوام المعتمد (<strong class="analysis-number">{{ analysis.late_total }}</strong> دقيقة تأخير صباحي و<strong class="analysis-number">{{ analysis.early_total }}</strong> دقيقة خروج مبكر).</div>
+      <div class="analysis-line">2- يوجد تأخير عن الحد المسموح به: <strong class="analysis-number">{{ analysis.above_limit_count }}</strong> مرة بقيمة <strong class="analysis-number">{{ analysis.above_limit_minutes }}</strong> دقيقة.</div>
+      <div class="analysis-line">غياب بدون إجازة: يوجد <strong class="analysis-number">{{ analysis.absent }}</strong> يوم.</div>
+      <div class="analysis-line">تأخير إجمالي: <strong class="analysis-number">{{ analysis.late_duration_text }}</strong></div>
+      <div class="analysis-line">تأخير مبرر: <strong class="analysis-number">{{ analysis.justified_late_duration_text }}</strong> — خروج مبكر مبرر: <strong class="analysis-number">{{ analysis.justified_early_duration_text }}</strong></div>
+      <div class="analysis-line">تأخير غير مبرر: <strong class="analysis-number">{{ analysis.unjustified_late_duration_text }}</strong></div>
+      <div class="analysis-line">تأخير أعلى من الحد المسموح به: <strong class="analysis-number">{{ analysis.above_limit_duration_text }}</strong> (<strong class="analysis-number">{{ analysis.above_limit_count }}</strong> مرة)</div>
+      <div class="analysis-line">تأخير مبرر معتمد: <strong class="analysis-number">{{ analysis.approved_justified_duration_text }}</strong> (<strong class="analysis-number">{{ analysis.approved_justified_count }}</strong> مرة)</div>
+      <div class="analysis-line">مغادرات شخصية: <strong class="analysis-number">{{ analysis.private_duration_text }}</strong>، مغادرات رسمية: <strong class="analysis-number">{{ analysis.official_duration_text }}</strong></div>
+      <div class="analysis-line">إجازة قيد الاعتماد: <strong class="analysis-number">{{ analysis.pending_leave }}</strong> يوم</div>
+    </section>
+
+    <section class="analysis-section">
+      <h6>ثالثاً: خاص بالشؤون الإدارية</h6>
+      <div class="analysis-line">التحقق من الخصم من كشف رصيد إجازات الموظف: <strong class="analysis-number">{{ analysis.leave_balance_verification }}</strong></div>
+    </section>
   </div>
   {% endif %}
 </div>

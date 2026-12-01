@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from html import escape
 from pathlib import Path
+import re
 
 import arabic_reshaper
 from bidi.algorithm import get_display
@@ -51,6 +52,21 @@ def _shape(value) -> str:
 
 def _paragraph(value, style: ParagraphStyle) -> Paragraph:
     return Paragraph(_shape(value), style)
+
+
+def _rich_paragraph(parts, style: ParagraphStyle) -> Paragraph:
+    """Build a paragraph from (text, is_bold) parts.
+
+    Keeping the numeric parts separate lets the PDF highlight the values while
+    still applying the Arabic shaping used by the rest of the report.
+    """
+    # Shape the complete RTL sentence before adding markup.  Shaping each
+    # fragment separately can make adjacent Arabic and numeric fragments look
+    # reversed in the rendered PDF.  Numeric tokens are then bolded in the
+    # already-shaped text.
+    raw = "".join(str(value) for value, _is_bold in parts)
+    content = re.sub(r"(?<![A-Za-z0-9])([0-9]+(?:[.:][0-9]+)*)", r"<b>\1</b>", _shape(raw))
+    return Paragraph(content or " ", style)
 
 
 def build_attendance_analysis_pdf(payload: dict) -> bytes:
@@ -127,9 +143,10 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
         "أول دخول",
         "أول خروج",
         "ساعات العمل",
-        "تأخير دقيقة",
-        "خروج مبكر",
-        "مغادرة بالدقيقة",
+        "التأخير الصباحي",
+        "الخروج المبكر",
+        "المغادرة الشخصية",
+        "المغادرة الرسمية",
     ]
     table_rows = [[_paragraph(value, header) for value in headers]]
     style_commands = [
@@ -147,7 +164,7 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
     row_index = 1
     for group in payload.get("groups") or []:
         group_title = f"الموظف: {group.get('name') or '—'} | الرقم: {group.get('employee_no') or '—'}"
-        table_rows.append([_paragraph(group_title, small)] + [""] * 9)
+        table_rows.append([_paragraph(group_title, small)] + [""] * 10)
         style_commands.extend([
             ("SPAN", (0, row_index), (-1, row_index)),
             ("BACKGROUND", (0, row_index), (-1, row_index), colors.HexColor("#eeeafa")),
@@ -163,9 +180,10 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
                 _paragraph(row.get("first_in_text") or "—", small),
                 _paragraph(row.get("first_out_text") or "—", small),
                 _paragraph(row.get("work_hours_text") or "0", small),
-                _paragraph(row.get("late_minutes") or 0, small),
-                _paragraph(row.get("early_minutes") or 0, small),
-                _paragraph(row.get("departure_text") or "رسمية: 0 د\nشخصية: 0 د", small),
+                _paragraph(f"{row.get('late_minutes') or 0} د", small),
+                _paragraph(f"{row.get('early_minutes') or 0} د", small),
+                _paragraph(f"{row.get('private_departure_minutes') or 0} د", small),
+                _paragraph(f"{row.get('official_departure_minutes') or 0} د", small),
             ])
             if row_index % 2:
                 style_commands.append(("BACKGROUND", (0, row_index), (-1, row_index), colors.HexColor("#fafbfc")))
@@ -174,9 +192,10 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
         table_rows.append([
             _paragraph("مجموع الموظف", small),
             "", "", "", "", "", "",
-            _paragraph(subtotal.get("late_minutes") or 0, small),
-            _paragraph(subtotal.get("early_minutes") or 0, small),
-            _paragraph(subtotal.get("departure_text") or "رسمية: 0 د\nشخصية: 0 د", small),
+            _paragraph(subtotal.get("late_duration_text") or "0 دقيقة (0 ساعة و00 دقيقة)", small),
+            _paragraph(subtotal.get("early_duration_text") or "0 دقيقة (0 ساعة و00 دقيقة)", small),
+            _paragraph(subtotal.get("private_departure_duration_text") or "0 دقيقة (0 ساعة و00 دقيقة)", small),
+            _paragraph(subtotal.get("official_departure_duration_text") or "0 دقيقة (0 ساعة و00 دقيقة)", small),
         ])
         style_commands.extend([
             ("BACKGROUND", (0, row_index), (-1, row_index), colors.HexColor("#f0fdf4")),
@@ -187,9 +206,10 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
     totals = payload.get("totals") or {}
     table_rows.append([
         _paragraph("الإجمالي", header), "", "", "", "", "", "",
-        _paragraph(totals.get("late_minutes") or 0, header),
-        _paragraph(totals.get("early_minutes") or 0, header),
-        _paragraph(totals.get("departure_text") or "رسمية: 0 د\nشخصية: 0 د", header),
+        _paragraph(totals.get("late_duration_text") or "0 دقيقة (0 ساعة و00 دقيقة)", header),
+        _paragraph(totals.get("early_duration_text") or "0 دقيقة (0 ساعة و00 دقيقة)", header),
+        _paragraph(totals.get("private_departure_duration_text") or "0 دقيقة (0 ساعة و00 دقيقة)", header),
+        _paragraph(totals.get("official_departure_duration_text") or "0 دقيقة (0 ساعة و00 دقيقة)", header),
     ])
     style_commands.extend([
         ("BACKGROUND", (0, row_index), (-1, row_index), colors.HexColor("#3d2a70")),
@@ -199,7 +219,7 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
 
     table = Table(
         table_rows,
-        colWidths=[58, 42, 106, 65, 51, 51, 53, 48, 48, 100],
+        colWidths=[52, 38, 102, 56, 45, 45, 48, 67, 67, 67, 67],
         repeatRows=1,
         hAlign="RIGHT",
     )
@@ -209,17 +229,100 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
     analysis = payload.get("analysis")
     if analysis:
         story.append(_paragraph(f"تحليل دوام الموظف ({analysis.get('employee_name') or '—'})", section))
-        story.append(_paragraph(analysis.get("note") or "", body))
-        story.append(Spacer(1, 3))
-        story.append(_paragraph(analysis.get("values_text") or "", body))
-        story.append(Spacer(1, 3))
-        story.append(_paragraph(analysis.get("recommendation") or "", body))
-        story.append(Spacer(1, 3))
-        story.append(_paragraph(analysis.get("delay_text") or "", body))
-        story.append(_paragraph("توصية الشؤون الإدارية: ........................................................", body))
-        story.append(_paragraph(analysis.get("absence_text") or "", body))
-        story.append(Spacer(1, 3))
-        story.append(_paragraph(analysis.get("final_numbers_text") or "", body))
+
+        def add_line(*parts):
+            story.append(_rich_paragraph(parts, body))
+
+        story.append(_paragraph("أولاً: الخصم الآلي من رصيد إجازات الموظف", section))
+        add_line(
+            (f"ملاحظة: إجمالي عدد أيام دوام الموظف خلال شهر {payload.get('month_label') or '—'} هو ", False),
+            (analysis.get("workday_total") or 0, True),
+            (" يوم، منها ", False), (analysis.get("present") or 0, True), (" حاضر، ", False),
+            (analysis.get("leave") or 0, True), (" مجاز، ", False),
+            (analysis.get("absent") or 0, True), (" غائب بدون عذر، ", False),
+            (analysis.get("remote") or 0, True), (" عن بُعد، و", False),
+            (analysis.get("official_duty") or 0, True), (" مهمة رسمية. عدد مرات التأخير الصباحي ", False),
+            (analysis.get("late_occurrences") or 0, True), ("، وعدد مرات الخروج المبكر ", False),
+            (analysis.get("early_occurrences") or 0, True), ("، وعدد المغادرات ", False),
+            (analysis.get("private_count") or 0, True), (" شخصية و", False),
+            (analysis.get("official_count") or 0, True), (" رسمية.", False),
+        )
+        add_line(("عدد الدقائق للتأخير الصباحي: ", False), (analysis.get("late_duration_text") or "0", True), (" — تأخير صباحي", False))
+        add_line(("عدد الدقائق للخروج المبكر: ", False), (analysis.get("early_duration_text") or "0", True), (" — خروج مبكر", False))
+        add_line(("عدد الدقائق للمغادرات الشخصية: ", False), (analysis.get("private_duration_text") or "0", True), (" — المغادرات الشخصية", False))
+        add_line(("عدد الدقائق للمغادرات الرسمية: ", False), (analysis.get("official_duration_text") or "0", True), (" — المغادرات الرسمية", False))
+        add_line(("بند الغياب (بدون إجازة أو دوام بدون بصمة أو دوام على خلاف جدول الدوام المعتمد): عدد الأيام ", False), (analysis.get("deduction_absent_days") or 0, True))
+        add_line(("بند التأخير والخروج المبكر والمغادرة الشخصية: إجمالي دقائق ", False), (analysis.get("deduction_chargeable_duration_text") or "0", True))
+
+        status = analysis.get("deduction_status") or "NONE"
+        if status == "FINAL":
+            add_line(
+                ("التوصية: تم تنفيذ الخصم النهائي بمقدار ", False),
+                (f"{float(analysis.get('deduction_leave_days') or 0):.2f}", True),
+                (" يوم، بإجمالي ", False),
+                (analysis.get("deduction_chargeable_duration_text") or "0", True),
+                ("، ويُرحّل المتبقي بعد التسوية.", False),
+            )
+        elif status == "DRAFT":
+            add_line(
+                ("التوصية: الخصم المعدّ غير نهائي؛ المستحق الحالي ", False),
+                (analysis.get("deduction_chargeable_duration_text") or "0", True),
+                (" ويُرحّل بعد اعتماد كشف الخصم.", False),
+            )
+        else:
+            add_line(
+                ("التوصية: لم يتم تنفيذ خصم نهائي لهذا الشهر. المستحق الحالي ", False),
+                (analysis.get("deduction_chargeable_duration_text") or "0", True),
+                ("، ويُرحّل بعد اعتماد كشف الخصم.", False),
+            )
+
+        story.append(_paragraph("ثانياً: بند توصية الشؤون الإدارية", section))
+        add_line(("التأخير الكلي ", False), (analysis.get("late_duration_text") or "0", True))
+        add_line(
+            ("التأخير المبرر ", False), (analysis.get("justified_late_duration_text") or "0", True),
+            (" — خروج مبكر مبرر ", False), (analysis.get("justified_early_duration_text") or "0", True),
+        )
+        add_line(
+            ("التأخير غير المبرر ", False), (analysis.get("unjustified_late_duration_text") or "0", True),
+            (" يوزع إلى تحت 1/2 ", False), (analysis.get("unjustified_under_half_duration_text") or "0", True),
+            ("، فوق 1/2 ", False), (analysis.get("unjustified_over_half_duration_text") or "0", True),
+        )
+        add_line(("التوصية: ........................................................", False))
+        add_line(("التأخير:", False))
+        add_line(
+            ("1- يوجد تأخير عن الدوام المعتمد (", False), (analysis.get("late_total") or 0, True),
+            (" دقيقة تأخير صباحي و", False), (analysis.get("early_total") or 0, True), (" دقيقة خروج مبكر).", False),
+        )
+        add_line(
+            ("2- يوجد تأخير عن الحد المسموح به: ", False), (analysis.get("above_limit_count") or 0, True),
+            (" مرة بقيمة ", False), (analysis.get("above_limit_minutes") or 0, True), (" دقيقة.", False),
+        )
+        add_line(("غياب بدون إجازة: يوجد ", False), (analysis.get("absent") or 0, True), (" يوم.", False))
+        add_line(("تأخير إجمالي: ", False), (analysis.get("late_duration_text") or "0", True))
+        add_line(
+            ("تأخير مبرر: ", False), (analysis.get("justified_late_duration_text") or "0", True),
+            (" — خروج مبكر مبرر: ", False), (analysis.get("justified_early_duration_text") or "0", True),
+        )
+        add_line(("تأخير غير مبرر: ", False), (analysis.get("unjustified_late_duration_text") or "0", True))
+        add_line(
+            ("تأخير أعلى من الحد المسموح به: ", False), (analysis.get("above_limit_duration_text") or "0", True),
+            (" (", False), (analysis.get("above_limit_count") or 0, True), (" مرة)", False),
+        )
+        add_line(
+            ("تأخير مبرر معتمد: ", False), (analysis.get("approved_justified_duration_text") or "0", True),
+            (" (", False), (analysis.get("approved_justified_count") or 0, True), (" مرة)", False),
+        )
+        add_line(
+            ("مغادرات شخصية: ", False), (analysis.get("private_duration_text") or "0", True),
+            ("، مغادرات رسمية: ", False), (analysis.get("official_duration_text") or "0", True),
+        )
+        add_line(("إجازة قيد الاعتماد: ", False), (analysis.get("pending_leave") or 0, True), (" يوم", False))
+
+        story.append(_paragraph("ثالثاً: خاص بالشؤون الإدارية", section))
+        add_line(
+            ("التحقق من الخصم من كشف رصيد إجازات الموظف: ", False),
+            (analysis.get("leave_balance_verification") or "—", True),
+        )
 
     doc.build(story)
     return buffer.getvalue()
