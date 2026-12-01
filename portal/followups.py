@@ -1138,12 +1138,23 @@ def _decode_followup_attachment_link(token: str) -> dict | None:
 
 
 def _followup_public_base_url() -> str:
-    """Resolve a browser-reachable base URL for links embedded in documents."""
+    """Resolve a browser-reachable base URL for links embedded in documents.
+
+    The same installation is reachable through the private server address and
+    through the public DNS name.  Prefer the host visible to the browser so a
+    link created inside the committee does not send the browser back through
+    the public name.  Forwarded headers are checked first because a reverse
+    proxy may receive the request on the private listener while exposing the
+    public host to the browser.
+    """
     configured = (current_app.config.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
-    if configured:
-        parsed = urlsplit(configured)
-        if parsed.scheme in {"http", "https"} and parsed.netloc:
-            return configured
+    configured_parts = urlsplit(configured) if configured else None
+    if not (
+        configured_parts
+        and configured_parts.scheme in {"http", "https"}
+        and configured_parts.netloc
+    ):
+        configured = ""
 
     forwarded_host = (
         request.headers.get("X-Forwarded-Host")
@@ -1174,9 +1185,23 @@ def _followup_public_base_url() -> str:
     request_root = request.url_root.rstrip("/")
     parsed = urlsplit(request_root)
     hostname = (parsed.hostname or "").lower()
-    if hostname not in {"127.0.0.1", "localhost", "::1"}:
+
+    internal_base = (
+        current_app.config.get("INTERNAL_BASE_URL")
+        or "http://10.10.10.204"
+    ).strip().rstrip("/")
+    internal_parts = urlsplit(internal_base)
+    internal_hostname = (internal_parts.hostname or "").lower()
+    if internal_hostname and hostname == internal_hostname:
         return request_root
+
     if current_app.debug or current_app.testing:
+        return request_root
+
+    if configured:
+        return configured
+
+    if hostname not in {"127.0.0.1", "localhost", "::1"}:
         return request_root
 
     fallback = (

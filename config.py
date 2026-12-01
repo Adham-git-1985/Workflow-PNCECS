@@ -52,9 +52,13 @@ class BaseConfig:
 
     # Public links embedded in generated Word/PDF reports must point to the
     # address reachable by the user, not the private WSGI listener address.
-    # Deployments can set PUBLIC_BASE_URL explicitly (for example,
-    # https://masar.plo.ps).  The follow-up link helper also falls back to the
-    # configured public host when a reverse proxy exposes 127.0.0.1.
+    # When the application is opened through the internal address, that
+    # request host takes precedence so links remain reachable inside the
+    # committee headquarters.  PUBLIC_BASE_URL is still available for
+    # requests that arrive through a public/reverse-proxy host.
+    INTERNAL_BASE_URL = os.getenv(
+        "INTERNAL_BASE_URL", "http://10.10.10.204"
+    ).strip().rstrip("/")
     PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
     PUBLIC_FALLBACK_BASE_URL = os.getenv(
         "PUBLIC_FALLBACK_BASE_URL", "http://masar.plo.ps"

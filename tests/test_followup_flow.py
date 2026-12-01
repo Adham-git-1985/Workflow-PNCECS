@@ -40,6 +40,7 @@ from portal.followups import (
     _extract_completed_meeting_tasks,
     _extract_workflow_accomplishments,
     _followup_attachment_link_token,
+    _followup_public_base_url,
     _report_docx_filename,
     send_followup_reminders,
 )
@@ -887,6 +888,37 @@ class FollowupFlowTests(unittest.TestCase):
         self.assertEqual(direct.status_code, 200)
         self.assertEqual(direct.data, b"direct attachment bytes")
         self.assertIn("inline", direct.headers.get("Content-Disposition", "").lower())
+
+    def test_followup_links_use_internal_host_inside_and_public_host_outside(self):
+        old_config = {
+            key: self.app.config.get(key)
+            for key in ("PUBLIC_BASE_URL", "TESTING", "DEBUG")
+        }
+        self.app.config.update(
+            PUBLIC_BASE_URL="http://masar.plo.ps",
+            TESTING=False,
+            DEBUG=False,
+        )
+        try:
+            with self.app.test_request_context(
+                "/portal/followups/1",
+                base_url="http://10.10.10.204",
+            ):
+                self.assertEqual(
+                    _followup_public_base_url(),
+                    "http://10.10.10.204",
+                )
+
+            with self.app.test_request_context(
+                "/portal/followups/1",
+                base_url="http://masar.plo.ps",
+            ):
+                self.assertEqual(
+                    _followup_public_base_url(),
+                    "http://masar.plo.ps",
+                )
+        finally:
+            self.app.config.update(old_config)
 
     def test_uploading_report_docx_replaces_the_previous_version(self):
         with self.app.app_context():
