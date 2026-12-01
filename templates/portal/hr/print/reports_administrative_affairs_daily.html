@@ -1,0 +1,113 @@
+{% extends "portal/hr/print/base.html" %}
+{% set print_title = "كشف الدوام اليومي" %}
+{% set print_orientation = "landscape" %}
+{% set print_status_classes = {
+  'PRESENT': 'success',
+  'LEAVE': 'info',
+  'REMOTE': 'info',
+  'LEAVE_PENDING': 'warning',
+  'MISSING_PUNCH': 'danger'
+} %}
+{% block report %}
+<style>
+  .attendance-summary {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 3mm;
+    margin-bottom: 4mm;
+  }
+  .attendance-summary-card {
+    padding: 2mm 3mm;
+    border: 1px solid #d9dfe8;
+    border-radius: 6px;
+    background: #f8fafc;
+  }
+  .attendance-summary-card span {
+    display: block;
+    color: #667085;
+    font-size: 8pt;
+  }
+  .attendance-summary-card strong {
+    display: block;
+    margin-top: .5mm;
+    color: #3d2a70;
+    font-size: 14pt;
+  }
+  .attendance-print-table {
+    table-layout: fixed;
+  }
+  .attendance-print-table th,
+  .attendance-print-table td {
+    overflow-wrap: anywhere;
+  }
+  .attendance-print-table th:nth-child(1) { width: 10%; }
+  .attendance-print-table th:nth-child(2) { width: 7%; }
+  .attendance-print-table th:nth-child(3) { width: 18%; }
+  .attendance-print-table th:nth-child(4) { width: 11%; }
+  .attendance-print-table th:nth-child(5) { width: 16%; }
+  .attendance-print-table th:nth-child(6) { width: 10%; }
+  .attendance-print-table th:nth-child(7),
+  .attendance-print-table th:nth-child(8),
+  .attendance-print-table th:nth-child(9),
+  .attendance-print-table th:nth-child(10) { width: 7%; }
+  .attendance-print-table .time,
+  .attendance-print-table .number { text-align: center; }
+  @media (max-width: 700px) {
+    .attendance-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+
+<header class="report-header">
+  <div>
+    <h1>{{ print_title }}</h1>
+    <div class="report-subtitle">
+      الفترة: <span class="ltr">{{ from_date }}</span> — <span class="ltr">{{ to_date }}</span>
+      · {% if selected_user_id %}موظف محدد{% else %}جميع الموظفين{% endif %}
+      {% if selected_category %} · الحالة المفلترة{% endif %}
+    </div>
+  </div>
+  <div class="report-count"><strong>{{ rows|length }}</strong><span>سجل دوام</span></div>
+</header>
+
+<div class="attendance-summary">
+  <div class="attendance-summary-card"><span>الحاضرون</span><strong>{{ counts.get('PRESENT', 0) }}</strong></div>
+  <div class="attendance-summary-card"><span>المجازون</span><strong>{{ counts.get('LEAVE', 0) }}</strong></div>
+  <div class="attendance-summary-card"><span>عن بُعد / مناوب</span><strong>{{ counts.get('REMOTE', 0) }}</strong></div>
+  <div class="attendance-summary-card"><span>دوام بلا بصمة</span><strong>{{ counts.get('MISSING_PUNCH', 0) }}</strong></div>
+</div>
+
+<table class="compact attendance-print-table">
+  <thead>
+    <tr>
+      <th>التاريخ</th>
+      <th>الرقم</th>
+      <th>الموظف</th>
+      <th>الحالة</th>
+      <th>التفصيل</th>
+      <th>المصدر</th>
+      <th>الدخول</th>
+      <th>الخروج</th>
+      <th>الساعات</th>
+      <th>الجدول</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td class="ltr number">{{ row.day }}</td>
+      <td class="number">{{ row.employee_no or '—' }}</td>
+      <td><strong>{{ row.name }}</strong></td>
+      <td class="number"><span class="badge {{ print_status_classes.get(row.category, '') }}">{{ row.category_label }}</span></td>
+      <td>{{ row.detail or '—' }}</td>
+      <td>{{ 'إدخال يدوي' if row.is_manual else (row.source or '—') }}</td>
+      <td class="ltr time">{{ row.first_in.strftime('%H:%M') if row.first_in else '—' }}</td>
+      <td class="ltr time">{{ row.last_out.strftime('%H:%M') if row.last_out else '—' }}</td>
+      <td class="number">{{ '%.2f'|format((row.work_minutes or 0) / 60) }}</td>
+      <td>{{ row.schedule or '—' }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="10" class="center muted">لا توجد سجلات دوام مطابقة للفلاتر.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

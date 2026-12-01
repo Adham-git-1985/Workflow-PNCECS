@@ -14852,6 +14852,7 @@ def _process_unrecorded_office_attendance(
 @login_required
 @_perm_any(HR_REPORTS_VIEW, HR_ATT_CREATE, HR_MASTERDATA_MANAGE, HR_REQUESTS_VIEW_ALL, HR_REQUESTS_APPROVE)
 def hr_report_administrative_affairs_daily():
+    print_view = (request.args.get("print") or "").strip().lower() in {"1", "true", "yes"}
     today = date.today()
     start_day = _parse_yyyy_mm_dd((request.args.get("from_date") or "").strip()) or today
     end_day = _parse_yyyy_mm_dd((request.args.get("to_date") or "").strip()) or start_day
@@ -14941,6 +14942,19 @@ def hr_report_administrative_affairs_daily():
             ],
         )
 
+    if print_view:
+        return render_template(
+            "portal/hr/print/reports_administrative_affairs_daily.html",
+            rows=rows,
+            counts=counts,
+            from_date=start_day.isoformat(),
+            to_date=end_day.isoformat(),
+            selected_user_id=employee_id,
+            selected_work_location_id=location_id,
+            selected_appointment_type_id=appointment_id,
+            selected_category=category,
+        )
+
     return render_template(
         "portal/hr/reports_administrative_affairs_daily.html",
         rows=rows,
@@ -14961,6 +14975,7 @@ def hr_report_administrative_affairs_daily():
         reconciliation_leave_types=reconciliation_leave_types,
         selected_reconciliation_leave_type_id=selected_reconciliation_leave_type_id,
         can_export=current_user.has_perm(HR_REPORTS_EXPORT),
+        can_import=current_user.has_perm(HR_ATT_CREATE),
         can_reconcile=_hr_can_manage_attendance(),
     )
 

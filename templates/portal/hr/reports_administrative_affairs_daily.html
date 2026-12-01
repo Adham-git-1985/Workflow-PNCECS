@@ -22,6 +22,14 @@
       <a class="btn btn-outline-secondary" href="{{ url_for('portal.hr_reports_home') }}"><i class="bi bi-arrow-right"></i> رجوع</a>
       <a class="btn btn-outline-primary" href="{{ url_for('portal.hr_report_attendance_delay_workflow') }}"><i class="bi bi-file-earmark-bar-graph"></i> ملخص التأخير والتبرير</a>
       <a class="btn btn-outline-secondary" target="_blank" rel="noopener" href="{{ url_for('portal.hr_report_attendance_delay_workflow_summary_pdf') }}"><i class="bi bi-file-earmark-pdf"></i> PDF المختصر</a>
+      {% if can_import %}
+      <a class="btn btn-outline-primary" href="{{ url_for('portal.hr_attendance_import') }}">
+        <i class="bi bi-upload"></i> استيراد الدوام
+      </a>
+      {% endif %}
+      <a class="btn btn-outline-dark" target="_blank" rel="noopener" href="{{ url_for('portal.hr_report_administrative_affairs_daily', from_date=from_date, to_date=to_date, user_id=selected_user_id or '', work_location_id=selected_work_location_id or '', appointment_type_id=selected_appointment_type_id or '', category=selected_category or '', print=1) }}">
+        <i class="bi bi-printer"></i> طباعة قسم الدوام
+      </a>
       {% if can_export %}
       <a class="btn btn-outline-success" href="{{ url_for('portal.hr_report_administrative_affairs_daily', from_date=from_date, to_date=to_date, user_id=selected_user_id or '', work_location_id=selected_work_location_id or '', appointment_type_id=selected_appointment_type_id or '', category=selected_category or '', export='xlsx') }}">
         <i class="bi bi-file-earmark-excel"></i> تصدير Excel

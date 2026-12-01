@@ -1787,6 +1787,7 @@ class AdministrativeAffairsAttendanceTests(unittest.TestCase):
     def test_changed_templates_compile(self):
         for template_name in (
             "portal/hr/reports_administrative_affairs_daily.html",
+            "portal/hr/print/reports_administrative_affairs_daily.html",
             "portal/hr/attendance_daily.html",
             "portal/hr/print/attendance_daily.html",
             "portal/hr/attendance_events.html",
@@ -1796,6 +1797,30 @@ class AdministrativeAffairsAttendanceTests(unittest.TestCase):
         ):
             with self.subTest(template=template_name):
                 self.app.jinja_env.get_template(template_name)
+
+    def test_administrative_report_exposes_import_and_attendance_print_actions(self):
+        report = (
+            PROJECT_ROOT
+            / "templates"
+            / "portal"
+            / "hr"
+            / "reports_administrative_affairs_daily.html"
+        ).read_text(encoding="utf-8")
+        print_view = (
+            PROJECT_ROOT
+            / "templates"
+            / "portal"
+            / "hr"
+            / "print"
+            / "reports_administrative_affairs_daily.html"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("portal.hr_attendance_import", report)
+        self.assertIn("print=1", report)
+        self.assertIn("طباعة قسم الدوام", report)
+        self.assertIn("كشف الدوام اليومي", print_view)
+        for column in ("التاريخ", "الموظف", "الحالة", "الدخول", "الخروج", "الساعات"):
+            self.assertIn(column, print_view)
 
 if __name__ == "__main__":
     unittest.main()
