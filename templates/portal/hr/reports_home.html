@@ -104,6 +104,17 @@
   </div>
 
   <div class="col-12 col-md-6 col-lg-4">
+    <div class="p-3 bg-white rounded-3 shadow-sm h-100 border border-success">
+      <div class="d-flex align-items-center gap-2 mb-2">
+        <i class="bi bi-bar-chart-line fs-4 text-success"></i>
+        <div class="fw-bold">تقرير تحليل الدوام</div>
+      </div>
+      <div class="text-muted small mb-3">تحليل يومي متقدم للتأخير والخروج المبكر والمغادرات مع الإجماليات.</div>
+      <a class="btn btn-success w-100" href="{{ url_for('portal.hr_report_attendance_analysis') }}">فتح التقرير</a>
+    </div>
+  </div>
+
+  <div class="col-12 col-md-6 col-lg-4">
     <div class="p-3 bg-white rounded-3 shadow-sm h-100 border border-danger">
       <div class="d-flex align-items-center gap-2 mb-2">
         <i class="bi bi-file-earmark-bar-graph fs-4 text-danger"></i>

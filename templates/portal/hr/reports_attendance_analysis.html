@@ -1,0 +1,273 @@
+{% extends "portal/hr/base.html" %}
+{% block title %}{{ 'تحليل دوام الموظف' if employee_analysis else 'تقرير تحليل الدوام' }}{% endblock %}
+{% block hr_content %}
+{% set current_print_url = employee_print_url if employee_analysis else print_url %}
+{% set current_pdf_url = employee_pdf_url if employee_analysis else pdf_url %}
+<style>
+  .attendance-analysis-table th,
+  .attendance-analysis-table td { white-space: nowrap; vertical-align: middle; }
+  .attendance-analysis-table .departure-value,
+  .analysis-lines { white-space: pre-line; }
+  .attendance-analysis-table .group-heading td { background: #eeeafa; color: #3d2a70; font-weight: 700; }
+  .attendance-analysis-table .subtotal td { background: #f0fdf4; font-weight: 700; }
+  .attendance-analysis-table .grand-total td { background: #3d2a70; color: #fff; font-weight: 700; }
+  .analysis-box { border: 1px solid #d9d2eb; background: #fbfaff; }
+</style>
+
+<div class="bg-white rounded-3 shadow-sm p-4">
+  <div class="d-flex justify-content-between align-items-start flex-wrap gap-3">
+    <div>
+      <h4 class="mb-1"><i class="bi bi-bar-chart-line"></i> {{ 'تحليل دوام الموظف' if employee_analysis else 'تقرير تحليل الدوام' }}</h4>
+      <div class="text-muted small">{{ month_label }} — {{ from_date }} إلى {{ to_date }}</div>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+      <a class="btn btn-outline-secondary" href="{{ url_for('portal.hr_reports_home') }}"><i class="bi bi-arrow-right"></i> رجوع</a>
+      {% if employee_analysis %}
+      <a class="btn btn-outline-primary" href="{{ report_url }}"><i class="bi bi-table"></i> التقرير العام</a>
+      {% endif %}
+      {% if can_import and not employee_analysis %}
+      <a class="btn btn-outline-primary" href="{{ url_for('portal.hr_attendance_import') }}"><i class="bi bi-upload"></i> استيراد الدوام</a>
+      {% endif %}
+      <a class="btn btn-outline-dark" target="_blank" rel="noopener" href="{{ current_print_url }}"><i class="bi bi-printer"></i> طباعة</a>
+      <a class="btn btn-outline-danger" target="_blank" rel="noopener" href="{{ current_pdf_url }}"><i class="bi bi-file-earmark-pdf"></i> PDF</a>
+      {% if can_export %}
+      <a class="btn btn-outline-success" href="{{ xlsx_url }}"><i class="bi bi-file-earmark-excel"></i> تصدير Excel</a>
+      {% endif %}
+      {% if selected_user_id and not employee_analysis %}
+      <a class="btn btn-primary" href="{{ employee_analysis_url }}"><i class="bi bi-person-lines-fill"></i> تحليل دوام الموظف</a>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if range_capped %}
+  <div class="alert alert-warning mt-3 mb-0">الحد الأقصى للفترة 31 يوماً.</div>
+  {% endif %}
+
+  <form method="get" action="{{ url_for('portal.hr_report_attendance_analysis') }}" class="mt-4">
+    <div class="row g-2 align-items-end">
+      <div class="col-12 col-md-2">
+        <label class="form-label">الشهر</label>
+        <input class="form-control" type="month" name="month" value="{{ month }}">
+      </div>
+      <div class="col-12 col-md-2">
+        <label class="form-label">من تاريخ</label>
+        <input class="form-control" type="date" name="from_date" value="{{ from_date }}">
+      </div>
+      <div class="col-12 col-md-2">
+        <label class="form-label">إلى تاريخ</label>
+        <input class="form-control" type="date" name="to_date" value="{{ to_date }}">
+      </div>
+      <div class="col-12 col-md-3">
+        <label class="form-label">الموظف</label>
+        <select class="form-select" name="user_id">
+          <option value="">— جميع الموظفين —</option>
+          {% for user in users %}
+          <option value="{{ user.id }}" {% if selected_user_id == user.id %}selected{% endif %}>{{ user.full_name or user.name or user.email }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-12 col-md-3">
+        <label class="form-label">بحث بالاسم أو الرقم</label>
+        <input class="form-control" type="search" name="q" value="{{ q }}" placeholder="بحث">
+      </div>
+    </div>
+
+    <details class="mt-3" open>
+      <summary class="fw-semibold text-primary">فلاتر متقدمة</summary>
+      <div class="row g-2 mt-1">
+        <div class="col-12 col-md-3">
+          <label class="form-label">موقع العمل</label>
+          <select class="form-select" name="work_location_id">
+            <option value="">— الجميع —</option>
+            {% for item in work_locations %}
+            <option value="{{ item.id }}" {% if selected_work_location_id == item.id %}selected{% endif %}>{{ item.label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">نوع التعيين</label>
+          <select class="form-select" name="appointment_type_id">
+            <option value="">— الجميع —</option>
+            {% for item in appointment_types %}
+            <option value="{{ item.id }}" {% if selected_appointment_type_id == item.id %}selected{% endif %}>{{ item.label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">المنظمة</label>
+          <select class="form-select" name="organization_id">
+            <option value="">— الجميع —</option>
+            {% for item in orgs %}
+            <option value="{{ item.id }}" {% if selected_organization_id == item.id %}selected{% endif %}>{{ item.name_ar }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">المديرية</label>
+          <select class="form-select" name="directorate_id">
+            <option value="">— الجميع —</option>
+            {% for item in dirs %}
+            <option value="{{ item.id }}" {% if selected_directorate_id == item.id %}selected{% endif %}>{{ item.name_ar }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">الدائرة</label>
+          <select class="form-select" name="department_id">
+            <option value="">— الجميع —</option>
+            {% for item in depts %}
+            <option value="{{ item.id }}" {% if selected_department_id == item.id %}selected{% endif %}>{{ item.name_ar }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">القسم / الشعبة</label>
+          <select class="form-select" name="division_id">
+            <option value="">— الجميع —</option>
+            {% for item in divs %}
+            <option value="{{ item.id }}" {% if selected_division_id == item.id %}selected{% endif %}>{{ item.name_ar }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">الحالة</label>
+          <select class="form-select" name="status">
+            <option value="">— جميع الحالات —</option>
+            {% for code, label in [('PRESENT', 'حاضر'), ('LEAVE', 'مجاز'), ('ABSENT', 'غائب بدون عذر'), ('REMOTE', 'عن بُعد'), ('OFFICIAL_DUTY', 'مهمة رسمية'), ('OFF', 'راحة / عطلة'), ('LEAVE_PENDING', 'إجازة قيد الاعتماد')] %}
+            <option value="{{ code }}" {% if selected_status == code %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">التأخير</label>
+          <select class="form-select" name="late_state">
+            <option value="">— الكل —</option>
+            <option value="yes" {% if selected_late_state == 'yes' %}selected{% endif %}>يوجد تأخير</option>
+            <option value="no" {% if selected_late_state == 'no' %}selected{% endif %}>بدون تأخير</option>
+          </select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">الخروج المبكر</label>
+          <select class="form-select" name="early_state">
+            <option value="">— الكل —</option>
+            <option value="yes" {% if selected_early_state == 'yes' %}selected{% endif %}>يوجد خروج مبكر</option>
+            <option value="no" {% if selected_early_state == 'no' %}selected{% endif %}>بدون خروج مبكر</option>
+          </select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">نوع المغادرة</label>
+          <select class="form-select" name="departure_kind">
+            <option value="">— الكل —</option>
+            <option value="PRIVATE" {% if selected_departure_kind == 'PRIVATE' %}selected{% endif %}>شخصية</option>
+            <option value="OFFICIAL" {% if selected_departure_kind == 'OFFICIAL' %}selected{% endif %}>رسمية</option>
+          </select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">أقل تأخير بالدقيقة</label>
+          <input class="form-control" type="number" min="0" name="min_late" value="{{ min_late }}">
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">أقل خروج مبكر بالدقيقة</label>
+          <input class="form-control" type="number" min="0" name="min_early" value="{{ min_early }}">
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label">أقل مغادرة بالدقيقة</label>
+          <input class="form-control" type="number" min="0" name="min_departure" value="{{ min_departure }}">
+        </div>
+      </div>
+    </details>
+
+    <div class="d-flex flex-wrap gap-2 mt-3">
+      <button class="btn btn-primary" type="submit"><i class="bi bi-funnel"></i> عرض التقرير</button>
+      <a class="btn btn-outline-secondary" href="{{ url_for('portal.hr_report_attendance_analysis') }}">مسح الفلاتر</a>
+    </div>
+  </form>
+
+  {% if employee_overview %}
+  <div class="border rounded-3 p-3 mt-4">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <h5 class="mb-0">ملخص دوام {{ employee_overview.employee_name }}</h5>
+      {% if not employee_analysis %}
+      <a class="btn btn-sm btn-primary" href="{{ employee_analysis_url }}">تحليل دوام الموظف</a>
+      {% endif %}
+    </div>
+    <div class="row g-2 mt-2">
+      <div class="col-6 col-md"><div class="border rounded-3 p-2"><div class="small text-muted">أيام الدوام</div><div class="fs-5 fw-bold">{{ employee_overview.workday_total }}</div></div></div>
+      <div class="col-6 col-md"><div class="border rounded-3 p-2"><div class="small text-muted">حاضر</div><div class="fs-5 fw-bold text-success">{{ employee_overview.present }}</div></div></div>
+      <div class="col-6 col-md"><div class="border rounded-3 p-2"><div class="small text-muted">مجاز</div><div class="fs-5 fw-bold text-primary">{{ employee_overview.leave }}</div></div></div>
+      <div class="col-6 col-md"><div class="border rounded-3 p-2"><div class="small text-muted">غائب بدون عذر</div><div class="fs-5 fw-bold text-danger">{{ employee_overview.absent }}</div></div></div>
+      <div class="col-6 col-md"><div class="border rounded-3 p-2"><div class="small text-muted">عن بُعد</div><div class="fs-5 fw-bold text-info">{{ employee_overview.remote }}</div></div></div>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="table-responsive mt-4">
+    <table class="table table-sm table-bordered align-middle text-center attendance-analysis-table">
+      <thead class="table-light">
+        <tr>
+          <th>التاريخ</th>
+          <th>الرقم</th>
+          <th>الموظف</th>
+          <th>الحالة</th>
+          <th>أول دخول</th>
+          <th>أول خروج</th>
+          <th>ساعات العمل</th>
+          <th>تأخير دقيقة</th>
+          <th>خروج مبكر</th>
+          <th>مغادرة بالدقيقة</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for group in groups %}
+        <tr class="group-heading">
+          <td colspan="10">الموظف: {{ group.name }} | الرقم: {{ group.employee_no or '—' }}</td>
+        </tr>
+        {% for row in group.rows %}
+        <tr>
+          <td>{{ row.day }}</td>
+          <td>{{ row.employee_no or '—' }}</td>
+          <td class="text-start">{{ row.name }}</td>
+          <td>{{ row.status_label }}</td>
+          <td>{{ row.first_in_text or '—' }}</td>
+          <td>{{ row.first_out_text or '—' }}</td>
+          <td>{{ row.work_hours_text }}</td>
+          <td>{{ row.late_minutes }}</td>
+          <td>{{ row.early_minutes }}</td>
+          <td class="departure-value">{{ row.departure_text }}</td>
+        </tr>
+        {% endfor %}
+        <tr class="subtotal">
+          <td colspan="7" class="text-start">مجموع الموظف: {{ group.name }}</td>
+          <td>{{ group.totals.late_minutes }}</td>
+          <td>{{ group.totals.early_minutes }}</td>
+          <td class="departure-value">{{ group.totals.departure_text }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="10" class="text-center text-muted py-4">لا توجد بيانات.</td></tr>
+        {% endfor %}
+        {% if groups %}
+        <tr class="grand-total">
+          <td colspan="7" class="text-start">الإجمالي</td>
+          <td>{{ totals.late_minutes }}</td>
+          <td>{{ totals.early_minutes }}</td>
+          <td class="departure-value">{{ totals.departure_text }}</td>
+        </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if analysis %}
+  <div class="analysis-box rounded-3 p-3 mt-4">
+    <h5 class="mb-3">تحليل دوام الموظف ({{ analysis.employee_name }})</h5>
+    <div class="analysis-lines mb-3">{{ analysis.note }}</div>
+    <div class="analysis-lines mb-3">{{ analysis.values_text }}</div>
+    <div class="analysis-lines mb-3">{{ analysis.recommendation }}</div>
+    <div class="analysis-lines mb-3">{{ analysis.delay_text }}</div>
+    <div class="analysis-lines mb-3">{{ analysis.admin_recommendation }}</div>
+    <div class="analysis-lines mb-3">{{ analysis.absence_text }}</div>
+    <div class="analysis-lines">{{ analysis.final_numbers_text }}</div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -493,6 +493,7 @@ from services.attendance_delay_report import (
     build_attendance_delay_summary_pdf,
     build_attendance_delay_tracking_pdf,
 )
+from services.attendance_analysis_report import build_attendance_analysis_pdf
 
 HR_ESCALATION_UNIT_OPTIONS = (
     (ESCALATION_UNIT_MINUTES, "دقيقة"),
@@ -14977,6 +14978,749 @@ def hr_report_administrative_affairs_daily():
         can_export=current_user.has_perm(HR_REPORTS_EXPORT),
         can_import=current_user.has_perm(HR_ATT_CREATE),
         can_reconcile=_hr_can_manage_attendance(),
+    )
+
+
+_ATTENDANCE_ANALYSIS_MONTH_NAMES = [
+    "كانون الثاني",
+    "شباط",
+    "آذار",
+    "نيسان",
+    "أيار",
+    "حزيران",
+    "تموز",
+    "آب",
+    "أيلول",
+    "تشرين الأول",
+    "تشرين الثاني",
+    "كانون الأول",
+]
+_ATTENDANCE_ANALYSIS_STATUS_LABELS = {
+    "PRESENT": "حاضر",
+    "LEAVE": "مجاز",
+    "ABSENT": "غائب بدون عذر",
+    "REMOTE": "عن بُعد",
+    "OFFICIAL_DUTY": "مهمة رسمية",
+    "OFF": "راحة / عطلة",
+    "LEAVE_PENDING": "إجازة قيد الاعتماد",
+}
+
+
+def _attendance_analysis_int_arg(name: str) -> int | None:
+    raw = (request.args.get(name) or "").strip()
+    return int(raw) if raw.isdigit() else None
+
+
+def _attendance_analysis_date_range():
+    today = date.today()
+    month_raw = (request.args.get("month") or "").strip()
+    month_start, month_end = None, None
+    if re.fullmatch(r"\d{4}-\d{2}", month_raw):
+        try:
+            year, month = (int(value) for value in month_raw.split("-", 1))
+            month_start, month_end = _ym_to_range(year, month)
+        except Exception:
+            month_start, month_end = None, None
+
+    from_day = _parse_yyyy_mm_dd((request.args.get("from_date") or "").strip())
+    to_day = _parse_yyyy_mm_dd((request.args.get("to_date") or "").strip())
+    if month_start and month_end:
+        start_day, end_day = month_start, month_end
+        if month_start.year == today.year and month_start.month == today.month:
+            end_day = min(end_day, today)
+    elif from_day or to_day:
+        start_day = from_day or to_day or today
+        end_day = to_day or from_day or today
+    else:
+        start_day = today.replace(day=1)
+        end_day = today
+
+    if end_day < start_day:
+        start_day, end_day = end_day, start_day
+    capped = False
+    if (end_day - start_day).days > 30:
+        end_day = start_day + timedelta(days=30)
+        capped = True
+    return start_day, end_day, month_raw, capped
+
+
+def _attendance_analysis_time_text(value) -> str:
+    if not value:
+        return ""
+    if hasattr(value, "strftime"):
+        try:
+            return value.strftime("%H:%M")
+        except Exception:
+            pass
+    raw = str(value).strip()
+    if "T" in raw:
+        raw = raw.split("T", 1)[1]
+    if " " in raw:
+        raw = raw.rsplit(" ", 1)[-1]
+    return raw[:5] if len(raw) >= 5 and raw[2:3] == ":" else raw
+
+
+def _attendance_analysis_out_map(user_ids, start_day: date, end_day: date) -> dict:
+    if not user_ids:
+        return {}
+    try:
+        events = (
+            AttendanceEvent.query
+            .filter(AttendanceEvent.user_id.in_(user_ids))
+            .filter(AttendanceEvent.event_dt >= datetime.combine(start_day, datetime.min.time()))
+            .filter(AttendanceEvent.event_dt < datetime.combine(end_day + timedelta(days=1), datetime.min.time()))
+            .order_by(AttendanceEvent.event_dt.asc())
+            .all()
+        )
+    except Exception:
+        return {}
+    result = {}
+    normal_out_codes = {"B", "O", "OUT", "CHECKOUT", "EXIT"}
+    for event in events:
+        if not event.event_dt:
+            continue
+        try:
+            code = _attendance_event_code(event)
+        except Exception:
+            code = (getattr(event, "event_type", None) or "").strip().upper()
+        if code not in normal_out_codes:
+            continue
+        key = (int(event.user_id), event.event_dt.date().isoformat())
+        if key not in result:
+            result[key] = event.event_dt
+    return result
+
+
+def _attendance_analysis_departure_text(private_minutes, official_minutes) -> str:
+    return f"رسمية: {int(official_minutes or 0)} د\nشخصية: {int(private_minutes or 0)} د"
+
+
+def _attendance_analysis_hours_text(work_minutes) -> str:
+    minutes = max(0, int(work_minutes or 0))
+    return f"{minutes // 60}:{minutes % 60:02d}"
+
+
+def _attendance_analysis_view_row(row: dict, out_map: dict) -> dict:
+    user_id = int(row.get("user_id") or 0)
+    day = row.get("day") or ""
+    category = (row.get("category") or "ABSENT").upper()
+    private_minutes = int(row.get("private_departure_display_minutes") or 0)
+    official_minutes = int(row.get("official_departure_display_minutes") or 0)
+    first_out = out_map.get((user_id, day)) or row.get("last_out")
+    status_label = _ATTENDANCE_ANALYSIS_STATUS_LABELS.get(
+        category,
+        row.get("category_label") or "غير محدد",
+    )
+    return {
+        "day": day,
+        "user_id": user_id,
+        "employee_no": row.get("employee_no") or "",
+        "name": row.get("name") or "—",
+        "status_label": status_label,
+        "category": category,
+        "first_in_text": _attendance_analysis_time_text(row.get("first_in")),
+        "first_out_text": _attendance_analysis_time_text(first_out),
+        "work_hours_text": _attendance_analysis_hours_text(row.get("work_minutes")),
+        "late_minutes": int(row.get("late_minutes") or 0),
+        "early_minutes": int(row.get("early_leave_minutes") or 0),
+        "private_departure_minutes": private_minutes,
+        "official_departure_minutes": official_minutes,
+        "chargeable_private_minutes": int(row.get("private_departure_minutes") or 0),
+        "private_departure_count": len(row.get("private_departure_details") or []),
+        "official_departure_count": len(row.get("official_departure_details") or []),
+        "departure_text": _attendance_analysis_departure_text(private_minutes, official_minutes),
+        "first_in_value": row.get("first_in"),
+        "last_out_value": row.get("last_out"),
+    }
+
+
+def _attendance_analysis_totals(rows: list[dict]) -> dict:
+    private_minutes = sum(int(row.get("private_departure_minutes") or 0) for row in rows)
+    official_minutes = sum(int(row.get("official_departure_minutes") or 0) for row in rows)
+    return {
+        "late_minutes": sum(int(row.get("late_minutes") or 0) for row in rows),
+        "early_minutes": sum(int(row.get("early_minutes") or 0) for row in rows),
+        "private_departure_minutes": private_minutes,
+        "official_departure_minutes": official_minutes,
+        "chargeable_private_minutes": sum(
+            int(row.get("chargeable_private_minutes") or 0) for row in rows
+        ),
+        "departure_text": _attendance_analysis_departure_text(private_minutes, official_minutes),
+    }
+
+
+def _attendance_analysis_groups(rows: list[dict]) -> list[dict]:
+    grouped = {}
+    for row in sorted(rows, key=lambda item: ((item.get("name") or "").casefold(), item.get("day") or "")):
+        key = int(row.get("user_id") or 0)
+        group = grouped.setdefault(
+            key,
+            {
+                "user_id": key,
+                "name": row.get("name") or "—",
+                "employee_no": row.get("employee_no") or "",
+                "rows": [],
+            },
+        )
+        group["rows"].append(row)
+    result = []
+    for group in grouped.values():
+        group["totals"] = _attendance_analysis_totals(group["rows"])
+        result.append(group)
+    return result
+
+
+def _attendance_analysis_employee_summary(
+    user,
+    rows: list[dict],
+    start_day: date,
+    end_day: date,
+    month_label: str,
+) -> dict:
+    employee_name = (
+        getattr(getattr(user, "employee_file", None), "full_name_quad", None)
+        or getattr(user, "full_name", None)
+        or getattr(user, "name", None)
+        or getattr(user, "email", None)
+        or "—"
+    )
+    workday_total = present = leave = absent = remote = official_duty = pending_leave = 0
+    late_occurrences = early_occurrences = private_count = official_count = 0
+    late_total = early_total = private_minutes = official_minutes = 0
+    chargeable_private_minutes = 0
+    justified_late = justified_early = above_limit_count = above_limit_minutes = 0
+    for row in rows:
+        category = (row.get("category") or "").upper()
+        if category == "OFF":
+            continue
+        workday_total += 1
+        if category == "PRESENT":
+            present += 1
+        elif category == "LEAVE":
+            leave += 1
+        elif category == "ABSENT":
+            absent += 1
+        elif category == "REMOTE":
+            remote += 1
+        elif category == "OFFICIAL_DUTY":
+            official_duty += 1
+        elif category == "LEAVE_PENDING":
+            pending_leave += 1
+
+        late = int(row.get("late_minutes") or 0)
+        early = int(row.get("early_minutes") or 0)
+        private = int(row.get("private_departure_minutes") or 0)
+        official = int(row.get("official_departure_minutes") or 0)
+        late_total += late
+        early_total += early
+        private_minutes += private
+        official_minutes += official
+        chargeable_private_minutes += int(row.get("chargeable_private_minutes") or 0)
+        if late > 0:
+            late_occurrences += 1
+        if early > 0:
+            early_occurrences += 1
+        private_count += int(row.get("private_departure_count") or 0)
+        official_count += int(row.get("official_departure_count") or 0)
+        if private and not row.get("private_departure_count"):
+            private_count += 1
+        if official and not row.get("official_departure_count"):
+            official_count += 1
+
+        in_minutes = _parse_hhmm_minutes(_attendance_analysis_time_text(row.get("first_in_value")))
+        out_minutes = _parse_hhmm_minutes(_attendance_analysis_time_text(row.get("last_out_value")))
+        if late > 0 and in_minutes is not None and in_minutes <= 8 * 60 + 15:
+            justified_late += late
+        if early > 0 and out_minutes is not None and out_minutes >= 14 * 60 + 45:
+            justified_early += early
+        if late > 30:
+            above_limit_count += 1
+            above_limit_minutes += late
+
+    approved_justified_count = approved_justified_minutes = 0
+    try:
+        cases = (
+            HRAttendanceDelayRequest.query
+            .filter(HRAttendanceDelayRequest.employee_id == int(user.id))
+            .filter(HRAttendanceDelayRequest.delay_day >= start_day.isoformat())
+            .filter(HRAttendanceDelayRequest.delay_day <= end_day.isoformat())
+            .all()
+        )
+        for case in cases:
+            case_status = (getattr(case, "final_status", None) or getattr(case, "case_status", None) or "").upper()
+            workflow_status = (getattr(getattr(case, "workflow_request", None), "status", None) or "").upper()
+            approved = (
+                case_status in {"APPROVED", "CLOSED", "APPROVED_BY_SECRETARY_GENERAL"}
+                or workflow_status in {"APPROVED", "CLOSED"}
+            )
+            if approved:
+                approved_justified_count += 1
+                approved_justified_minutes += int(getattr(case, "late_minutes", 0) or 0)
+    except Exception:
+        pass
+
+    deduction = {
+        "status": "",
+        "leave_days": 0.0,
+        "chargeable_minutes": chargeable_private_minutes + late_total + early_total,
+        "carry_departure": 0,
+        "carry_late": 0,
+        "carry_early": 0,
+    }
+    try:
+        runs = (
+            HRAttendanceDeductionRun.query
+            .filter(HRAttendanceDeductionRun.year == start_day.year)
+            .filter(HRAttendanceDeductionRun.month == start_day.month)
+            .filter(HRAttendanceDeductionRun.status.in_(("FINAL", "DRAFT")))
+            .order_by(HRAttendanceDeductionRun.id.desc())
+            .all()
+        )
+        run = next((item for item in runs if item.status == "FINAL"), None) or (runs[0] if runs else None)
+        if run:
+            item = (
+                HRAttendanceDeductionItem.query
+                .filter_by(run_id=run.id, user_id=int(user.id))
+                .first()
+            )
+            if item:
+                deduction = {
+                    "status": run.status,
+                    "leave_days": float(item.leave_deduction_days or 0),
+                    "chargeable_minutes": int(item.chargeable_minutes or 0),
+                    "carry_departure": int(item.carry_departure_minutes or 0),
+                    "carry_late": int(item.carry_late_minutes or 0),
+                    "carry_early": int(item.carry_early_leave_minutes or 0),
+                }
+    except Exception:
+        pass
+
+    if deduction["status"] == "FINAL":
+        recommendation = (
+            f"التوصية: تم خصم {deduction['leave_days']:.2f} يوم "
+            f"({deduction['chargeable_minutes']} دقيقة)، مع ترحيل "
+            f"{deduction['carry_departure']} دقيقة للمغادرات، و"
+            f"{deduction['carry_late']} دقيقة للتأخير، و"
+            f"{deduction['carry_early']} دقيقة للخروج المبكر."
+        )
+    elif deduction["status"] == "DRAFT":
+        recommendation = (
+            f"التوصية: الخصم المعدّ غير نهائي: {deduction['leave_days']:.2f} يوم "
+            f"({deduction['chargeable_minutes']} دقيقة)، مع ترحيل "
+            f"{deduction['carry_departure']} دقيقة للمغادرات، و"
+            f"{deduction['carry_late']} دقيقة للتأخير، و"
+            f"{deduction['carry_early']} دقيقة للخروج المبكر."
+        )
+    else:
+        recommendation = (
+            f"التوصية: لم يتم تنفيذ خصم نهائي لهذا الشهر. المستحق الحالي "
+            f"{deduction['chargeable_minutes']} دقيقة، ويُرحّل بعد اعتماد كشف الخصم."
+        )
+
+    note = (
+        f"ملاحظة: إجمالي عدد أيام دوام الموظف خلال شهر {month_label} هو {workday_total} يوم، "
+        f"منها {present} حاضر، {leave} مجاز، {absent} غائب بدون عذر، "
+        f"{remote} عن بُعد، و{official_duty} مهمة رسمية. "
+        f"عدد مرات التأخير الصباحي {late_occurrences}، وعدد مرات الخروج المبكر "
+        f"{early_occurrences}، وعدد المغادرات {private_count} شخصية و{official_count} رسمية."
+    )
+    values_text = (
+        f"عدد الدقائق للتأخير الصباحي: {late_total} دقيقة — تأخير صباحي\n"
+        f"عدد الدقائق للخروج المبكر: {early_total} دقيقة — خروج مبكر\n"
+        f"عدد الدقائق للمغادرات الشخصية: {private_minutes} دقيقة — المغادرات الشخصية\n"
+        f"عدد الدقائق للمغادرات الرسمية: {official_minutes} دقيقة — المغادرات الرسمية"
+    )
+    delay_text = (
+        f"التأخير:\n"
+        f"1- يوجد تأخير عن الدوام المعتمد ({late_total} دقيقة تأخير صباحي و{early_total} دقيقة خروج مبكر).\n"
+        f"2- يوجد تأخير عن الحد المسموح به: {above_limit_count} مرة بقيمة {above_limit_minutes} دقيقة"
+        + ("، والذي يستوجب توصية الشؤون الإدارية." if above_limit_count else ".")
+    )
+    absence_text = f"غياب بدون إجازة: يوجد {absent} يوم."
+    final_numbers_text = (
+        f"تأخير إجمالي: {late_total} دقيقة\n"
+        f"تأخير مبرر: {justified_late} دقيقة — خروج مبكر مبرر: {justified_early} دقيقة\n"
+        f"تأخير غير مبرر: {max(0, late_total - justified_late)} دقيقة\n"
+        f"تأخير أعلى من الحد المسموح به: {above_limit_minutes} دقيقة ({above_limit_count} مرة)\n"
+        f"تأخير مبرر معتمد: {approved_justified_minutes} دقيقة ({approved_justified_count} مرة)\n"
+        f"مغادرات شخصية: {private_minutes} دقيقة، مغادرات رسمية: {official_minutes} دقيقة\n"
+        f"إجازة قيد الاعتماد: {pending_leave} يوم"
+    )
+    return {
+        "employee_name": employee_name,
+        "workday_total": workday_total,
+        "present": present,
+        "leave": leave,
+        "absent": absent,
+        "remote": remote,
+        "official_duty": official_duty,
+        "pending_leave": pending_leave,
+        "late_occurrences": late_occurrences,
+        "early_occurrences": early_occurrences,
+        "private_count": private_count,
+        "official_count": official_count,
+        "late_total": late_total,
+        "early_total": early_total,
+        "private_minutes": private_minutes,
+        "official_minutes": official_minutes,
+        "justified_late": justified_late,
+        "justified_early": justified_early,
+        "above_limit_count": above_limit_count,
+        "above_limit_minutes": above_limit_minutes,
+        "approved_justified_count": approved_justified_count,
+        "approved_justified_minutes": approved_justified_minutes,
+        "note": note,
+        "values_text": values_text,
+        "recommendation": recommendation,
+        "delay_text": delay_text,
+        "admin_recommendation": "توصية الشؤون الإدارية: ........................................................",
+        "absence_text": absence_text,
+        "final_numbers_text": final_numbers_text,
+    }
+
+
+def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
+    start_day, end_day, month_raw, range_capped = _attendance_analysis_date_range()
+    selected_user_id = _attendance_analysis_int_arg("user_id")
+    selected_work_location_id = _attendance_analysis_int_arg("work_location_id")
+    selected_appointment_type_id = _attendance_analysis_int_arg("appointment_type_id")
+    selected_organization_id = _attendance_analysis_int_arg("organization_id")
+    selected_directorate_id = _attendance_analysis_int_arg("directorate_id")
+    selected_department_id = _attendance_analysis_int_arg("department_id")
+    selected_division_id = _attendance_analysis_int_arg("division_id")
+    selected_status = (request.args.get("status") or "").strip().upper()
+    if selected_status not in _ATTENDANCE_ANALYSIS_STATUS_LABELS:
+        selected_status = ""
+    selected_late_state = (request.args.get("late_state") or "").strip().lower()
+    if selected_late_state not in {"yes", "no"}:
+        selected_late_state = ""
+    selected_early_state = (request.args.get("early_state") or "").strip().lower()
+    if selected_early_state not in {"yes", "no"}:
+        selected_early_state = ""
+    selected_departure_kind = (request.args.get("departure_kind") or "").strip().upper()
+    if selected_departure_kind not in {"PRIVATE", "OFFICIAL"}:
+        selected_departure_kind = ""
+    q_text = (request.args.get("q") or "").strip()
+    min_late_raw = (request.args.get("min_late") or "").strip()
+    min_early_raw = (request.args.get("min_early") or "").strip()
+    min_departure_raw = (request.args.get("min_departure") or "").strip()
+    min_late = int(min_late_raw) if min_late_raw.isdigit() else None
+    min_early = int(min_early_raw) if min_early_raw.isdigit() else None
+    min_departure = int(min_departure_raw) if min_departure_raw.isdigit() else None
+
+    selected_user_ids = _filtered_user_ids(
+        employee_id=selected_user_id,
+        work_location_id=selected_work_location_id,
+        appointment_type_id=selected_appointment_type_id,
+        organization_id=selected_organization_id,
+        directorate_id=selected_directorate_id,
+        department_id=selected_department_id,
+        division_id=selected_division_id,
+        exclude_attendance_exempt=True,
+    )
+    raw_rows = _attendance_daily_dashboard_rows(
+        start_day,
+        end_day,
+        user_ids=selected_user_ids,
+    )
+    out_map = _attendance_analysis_out_map(selected_user_ids, start_day, end_day)
+    all_view_rows = [_attendance_analysis_view_row(row, out_map) for row in raw_rows]
+
+    def matches(row):
+        if selected_status and row["category"] != selected_status:
+            return False
+        if selected_late_state == "yes" and row["late_minutes"] <= 0:
+            return False
+        if selected_late_state == "no" and row["late_minutes"] > 0:
+            return False
+        if selected_early_state == "yes" and row["early_minutes"] <= 0:
+            return False
+        if selected_early_state == "no" and row["early_minutes"] > 0:
+            return False
+        departure_total = row["private_departure_minutes"] + row["official_departure_minutes"]
+        if selected_departure_kind == "PRIVATE" and row["private_departure_minutes"] <= 0:
+            return False
+        if selected_departure_kind == "OFFICIAL" and row["official_departure_minutes"] <= 0:
+            return False
+        if min_late is not None and row["late_minutes"] < min_late:
+            return False
+        if min_early is not None and row["early_minutes"] < min_early:
+            return False
+        if min_departure is not None and departure_total < min_departure:
+            return False
+        if q_text:
+            needle = q_text.casefold()
+            if needle not in (row["name"] or "").casefold() and needle not in str(row["employee_no"] or "").casefold():
+                return False
+        return True
+
+    filtered_rows = [row for row in all_view_rows if matches(row)]
+    groups = _attendance_analysis_groups(filtered_rows)
+    totals = _attendance_analysis_totals(filtered_rows)
+    selected_user = None
+    if selected_user_id:
+        selected_user = User.query.filter_by(id=selected_user_id).first()
+    month_start, _month_end = _ym_to_range(start_day.year, start_day.month)
+    month_label = (
+        f"{_ATTENDANCE_ANALYSIS_MONTH_NAMES[start_day.month - 1]} {start_day.year}"
+        if month_start else start_day.strftime("%Y-%m")
+    )
+    employee_overview = None
+    if selected_user:
+        employee_overview = _attendance_analysis_employee_summary(
+            selected_user,
+            all_view_rows,
+            start_day,
+            end_day,
+            month_label,
+        )
+    if employee_analysis and not selected_user:
+        employee_analysis = False
+    analysis = employee_overview if employee_analysis else None
+
+    filter_args = {
+        "month": month_raw,
+        "from_date": start_day.isoformat(),
+        "to_date": end_day.isoformat(),
+        "user_id": selected_user_id,
+        "work_location_id": selected_work_location_id,
+        "appointment_type_id": selected_appointment_type_id,
+        "organization_id": selected_organization_id,
+        "directorate_id": selected_directorate_id,
+        "department_id": selected_department_id,
+        "division_id": selected_division_id,
+        "status": selected_status,
+        "late_state": selected_late_state,
+        "early_state": selected_early_state,
+        "departure_kind": selected_departure_kind,
+        "min_late": min_late,
+        "min_early": min_early,
+        "min_departure": min_departure,
+        "q": q_text,
+    }
+    filter_args = {key: value for key, value in filter_args.items() if value not in (None, "")}
+    employee_no = ""
+    if selected_user:
+        employee_no = getattr(getattr(selected_user, "employee_file", None), "employee_no", None) or ""
+    selected_scope = (
+        f"{employee_overview['employee_name']} | الرقم: {employee_no or '—'}"
+        if employee_overview else "جميع الموظفين"
+    )
+    return {
+        "from_date": start_day.isoformat(),
+        "to_date": end_day.isoformat(),
+        "month": month_raw,
+        "month_label": month_label,
+        "range_capped": range_capped,
+        "selected_user_id": selected_user_id,
+        "selected_work_location_id": selected_work_location_id,
+        "selected_appointment_type_id": selected_appointment_type_id,
+        "selected_organization_id": selected_organization_id,
+        "selected_directorate_id": selected_directorate_id,
+        "selected_department_id": selected_department_id,
+        "selected_division_id": selected_division_id,
+        "selected_status": selected_status,
+        "selected_late_state": selected_late_state,
+        "selected_early_state": selected_early_state,
+        "selected_departure_kind": selected_departure_kind,
+        "min_late": min_late_raw,
+        "min_early": min_early_raw,
+        "min_departure": min_departure_raw,
+        "q": q_text,
+        "groups": groups,
+        "flat_rows": filtered_rows,
+        "totals": totals,
+        "employee_overview": employee_overview,
+        "analysis": analysis,
+        "selected_scope": selected_scope,
+        "filter_args": filter_args,
+        "users": _list_hr_users(exclude_attendance_exempt=True),
+        "work_locations": _hr_lookup_options("WORK_LOCATION"),
+        "appointment_types": _hr_lookup_options("APPOINTMENT_TYPE"),
+        "orgs": Organization.query.filter(Organization.is_active.is_(True)).order_by(Organization.name_ar.asc()).all(),
+        "dirs": Directorate.query.filter(Directorate.is_active.is_(True)).order_by(Directorate.name_ar.asc()).all(),
+        "depts": Department.query.filter(Department.is_active.is_(True)).order_by(Department.name_ar.asc()).all(),
+        "divs": Division.query.filter(Division.is_active.is_(True)).order_by(Division.name_ar.asc()).all(),
+        "employee_analysis": employee_analysis,
+    }
+
+
+def _attendance_analysis_excel_response(payload: dict):
+    headers = [
+        "التاريخ", "الرقم", "الموظف", "الحالة", "أول دخول", "أول خروج",
+        "ساعات العمل", "تأخير دقيقة", "خروج مبكر", "مغادرة بالدقيقة",
+    ]
+    rows = [[
+        row["day"],
+        row["employee_no"],
+        row["name"],
+        row["status_label"],
+        row["first_in_text"],
+        row["first_out_text"],
+        row["work_hours_text"],
+        row["late_minutes"],
+        row["early_minutes"],
+        row["departure_text"],
+    ] for row in payload["flat_rows"]]
+    extra_sheets = []
+    if payload.get("analysis"):
+        analysis = payload["analysis"]
+        extra_sheets.append((
+            "تحليل الموظف",
+            ["البند", "القيمة"],
+            [
+                ["الموظف", analysis["employee_name"]],
+                ["أيام الدوام", analysis["workday_total"]],
+                ["حاضر", analysis["present"]],
+                ["مجاز", analysis["leave"]],
+                ["غائب بدون عذر", analysis["absent"]],
+                ["التأخير الصباحي", analysis["late_total"]],
+                ["الخروج المبكر", analysis["early_total"]],
+                ["المغادرات الشخصية", analysis["private_minutes"]],
+                ["المغادرات الرسمية", analysis["official_minutes"]],
+            ],
+        ))
+    return _export_xlsx(
+        "attendance_analysis_report.xlsx",
+        headers,
+        rows,
+        extra_sheets=extra_sheets,
+    )
+
+
+def _attendance_analysis_add_urls(payload: dict) -> dict:
+    args = dict(payload["filter_args"])
+    payload["report_url"] = url_for("portal.hr_report_attendance_analysis", **args)
+    payload["print_url"] = url_for(
+        "portal.hr_report_attendance_analysis",
+        **args,
+        print=1,
+    )
+    payload["pdf_url"] = url_for(
+        "portal.hr_report_attendance_analysis_pdf",
+        **args,
+    )
+    payload["xlsx_url"] = url_for(
+        "portal.hr_report_attendance_analysis",
+        **args,
+        export="xlsx",
+    )
+    if payload.get("selected_user_id"):
+        payload["employee_analysis_url"] = url_for(
+            "portal.hr_report_attendance_employee_analysis",
+            **args,
+        )
+        payload["employee_print_url"] = url_for(
+            "portal.hr_report_attendance_employee_analysis",
+            **args,
+            print=1,
+        )
+        payload["employee_pdf_url"] = url_for(
+            "portal.hr_report_attendance_employee_analysis_pdf",
+            **args,
+        )
+    else:
+        payload["employee_analysis_url"] = ""
+        payload["employee_print_url"] = ""
+        payload["employee_pdf_url"] = ""
+    return payload
+
+
+def _attendance_analysis_render(*, employee_analysis: bool = False):
+    payload = _attendance_analysis_add_urls(
+        _attendance_analysis_payload(employee_analysis=employee_analysis)
+    )
+    if payload["range_capped"]:
+        flash("تم تحديد التقرير بحد أقصى 31 يوماً في كل مرة.", "warning")
+    print_view = (request.args.get("print") or "").strip().lower() in {"1", "true", "yes"}
+    if print_view:
+        return render_template(
+            "portal/hr/print/reports_attendance_analysis.html",
+            **payload,
+            print_title=(
+                "تحليل دوام الموظف" if employee_analysis else "تقرير تحليل الدوام"
+            ),
+            print_orientation="landscape",
+        )
+    return render_template(
+        "portal/hr/reports_attendance_analysis.html",
+        **payload,
+        can_import=current_user.has_perm(HR_ATT_CREATE),
+        can_export=current_user.has_perm(HR_REPORTS_EXPORT),
+    )
+
+
+@portal_bp.route("/hr/reports/attendance/analysis", methods=["GET"])
+@login_required
+@_perm_any(HR_REPORTS_VIEW, HR_ATT_CREATE, HR_MASTERDATA_MANAGE, HR_REQUESTS_VIEW_ALL, HR_REQUESTS_APPROVE)
+def hr_report_attendance_analysis():
+    export_type = (request.args.get("export") or "").strip().lower()
+    payload = _attendance_analysis_add_urls(_attendance_analysis_payload())
+    if export_type == "xlsx":
+        if not current_user.has_perm(HR_REPORTS_EXPORT):
+            abort(403)
+        return _attendance_analysis_excel_response(payload)
+    if export_type == "pdf":
+        return send_file(
+            BytesIO(build_attendance_analysis_pdf(payload)),
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name="attendance_analysis_report.pdf",
+        )
+    return _attendance_analysis_render()
+
+
+@portal_bp.route("/hr/reports/attendance/analysis/employee", methods=["GET"])
+@login_required
+@_perm_any(HR_REPORTS_VIEW, HR_ATT_CREATE, HR_MASTERDATA_MANAGE, HR_REQUESTS_VIEW_ALL, HR_REQUESTS_APPROVE)
+def hr_report_attendance_employee_analysis():
+    if not _attendance_analysis_int_arg("user_id"):
+        return redirect(url_for("portal.hr_report_attendance_analysis"))
+    export_type = (request.args.get("export") or "").strip().lower()
+    payload = _attendance_analysis_add_urls(
+        _attendance_analysis_payload(employee_analysis=True)
+    )
+    if export_type == "xlsx":
+        if not current_user.has_perm(HR_REPORTS_EXPORT):
+            abort(403)
+        return _attendance_analysis_excel_response(payload)
+    if export_type == "pdf":
+        return send_file(
+            BytesIO(build_attendance_analysis_pdf(payload)),
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name="attendance_employee_analysis_report.pdf",
+        )
+    return _attendance_analysis_render(employee_analysis=True)
+
+
+@portal_bp.route("/hr/reports/attendance/analysis.pdf", methods=["GET"])
+@login_required
+@_perm_any(HR_REPORTS_VIEW, HR_ATT_CREATE, HR_MASTERDATA_MANAGE, HR_REQUESTS_VIEW_ALL, HR_REQUESTS_APPROVE)
+def hr_report_attendance_analysis_pdf():
+    payload = _attendance_analysis_add_urls(_attendance_analysis_payload())
+    return send_file(
+        BytesIO(build_attendance_analysis_pdf(payload)),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name="attendance_analysis_report.pdf",
+    )
+
+
+@portal_bp.route("/hr/reports/attendance/analysis/employee.pdf", methods=["GET"])
+@login_required
+@_perm_any(HR_REPORTS_VIEW, HR_ATT_CREATE, HR_MASTERDATA_MANAGE, HR_REQUESTS_VIEW_ALL, HR_REQUESTS_APPROVE)
+def hr_report_attendance_employee_analysis_pdf():
+    if not _attendance_analysis_int_arg("user_id"):
+        return redirect(url_for("portal.hr_report_attendance_analysis"))
+    payload = _attendance_analysis_add_urls(
+        _attendance_analysis_payload(employee_analysis=True)
+    )
+    return send_file(
+        BytesIO(build_attendance_analysis_pdf(payload)),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name="attendance_employee_analysis_report.pdf",
     )
 
 
