@@ -253,6 +253,7 @@
             {% if current_user.has_perm('HR_ATTENDANCE_REPORTS_MANAGE') %}
             <a class="list-group-item list-group-item-action border border-success" data-report-label="تقارير الدوام للموارد البشرية رسائل البريد" href="{{ url_for('portal.hr_attendance_email_report_settings') }}"><i class="bi bi-envelope-paper text-success"></i> تقارير الدوام للموارد البشرية</a>
             {% endif %}
+            <a class="list-group-item list-group-item-action border border-success" data-report-label="تقرير تحليل الدوام" href="{{ url_for('portal.hr_report_attendance_analysis') }}"><i class="bi bi-bar-chart-line text-success"></i> تقرير تحليل الدوام</a>
             <a class="list-group-item list-group-item-action fw-semibold" data-report-label="تقرير الشؤون الإدارية الموحد" href="{{ url_for('portal.hr_report_administrative_affairs_daily') }}"><i class="bi bi-clipboard2-data"></i> تقرير الشؤون الإدارية الموحّد</a>
             <a class="list-group-item list-group-item-action border border-primary" data-report-label="ملخص التأخير والتبرير" href="{{ url_for('portal.hr_report_attendance_delay_workflow') }}"><i class="bi bi-file-earmark-bar-graph text-primary"></i> ملخص التأخير والتبرير</a>
             <a class="list-group-item list-group-item-action border border-secondary" data-report-label="PDF المختصر للتأخير" href="{{ url_for('portal.hr_report_attendance_delay_workflow_summary_pdf') }}" target="_blank" rel="noopener"><i class="bi bi-file-earmark-pdf text-secondary"></i> PDF المختصر للتأخير</a>
