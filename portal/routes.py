@@ -494,8 +494,7 @@ from services.attendance_delay_report import (
     build_attendance_delay_tracking_pdf,
 )
 from services.attendance_analysis_report import (
-    build_attendance_analysis_pdf,
-    build_attendance_analysis_summary_pdf,
+    build_attendance_analysis_employee_pdf,
 )
 
 HR_ESCALATION_UNIT_OPTIONS = (
@@ -15341,7 +15340,53 @@ def _attendance_analysis_identity_values(*values) -> set[str]:
     return result
 
 
-def _attendance_analysis_deduction_item_for_user(user, start_day):
+def _attendance_analysis_deduction_report_context(start_day):
+    """Load the month's deduction items once for the attendance report."""
+    try:
+        runs = (
+            HRAttendanceDeductionRun.query
+            .filter(HRAttendanceDeductionRun.year == start_day.year)
+            .filter(HRAttendanceDeductionRun.month == start_day.month)
+            .filter(HRAttendanceDeductionRun.status.in_(("FINAL", "DRAFT")))
+            .order_by(HRAttendanceDeductionRun.id.desc())
+            .all()
+        )
+        if not runs:
+            return {"deduction_by_user_id": {}, "deduction_items_ordered": []}
+        items = (
+            HRAttendanceDeductionItem.query
+            .filter(HRAttendanceDeductionItem.run_id.in_([int(run.id) for run in runs]))
+            .all()
+        )
+    except Exception:
+        current_app.logger.exception(
+            "Failed to preload attendance deduction items for %s-%02d",
+            start_day.year,
+            start_day.month,
+        )
+        return {"deduction_by_user_id": {}, "deduction_items_ordered": []}
+
+    items_by_run = defaultdict(list)
+    for item in items:
+        items_by_run[int(item.run_id)].append(item)
+
+    deduction_by_user_id = {}
+    deduction_items_ordered = []
+    for run in runs:
+        for item in items_by_run.get(int(run.id), []):
+            deduction_items_ordered.append((run, item))
+            try:
+                user_id = int(item.user_id)
+            except (TypeError, ValueError):
+                continue
+            deduction_by_user_id.setdefault(user_id, (run, item))
+    return {
+        "deduction_by_user_id": deduction_by_user_id,
+        "deduction_items_ordered": deduction_items_ordered,
+    }
+
+
+def _attendance_analysis_deduction_item_for_user(user, start_day, *, context=None):
     """Find the newest deduction item belonging to the selected employee.
 
     A period may contain an older FINAL run and a newer DRAFT adjustment. The
@@ -15350,6 +15395,54 @@ def _attendance_analysis_deduction_item_for_user(user, start_day):
     employee number/name fallbacks keep the report linked when legacy data has
     a stale user id.
     """
+    if context is not None:
+        try:
+            user_id = int(user.id)
+        except (TypeError, ValueError, AttributeError):
+            user_id = 0
+        direct_match = (context.get("deduction_by_user_id") or {}).get(user_id)
+        if direct_match:
+            return direct_match
+
+        identity_maps = context.get("deduction_identity_maps")
+        if identity_maps is None:
+            by_employee_no = {}
+            by_name = {}
+            for run, item in context.get("deduction_items_ordered") or []:
+                candidate_user = getattr(item, "user", None)
+                candidate_file = getattr(candidate_user, "employee_file", None)
+                candidate_no = _attendance_analysis_normalize_identity(
+                    getattr(candidate_file, "employee_no", None)
+                )
+                if candidate_no:
+                    by_employee_no.setdefault(candidate_no, (run, item))
+                for name in _attendance_analysis_identity_values(
+                    getattr(candidate_file, "full_name_quad", None),
+                    getattr(candidate_user, "full_name", None),
+                    getattr(candidate_user, "name", None),
+                    getattr(candidate_user, "email", None),
+                ):
+                    by_name.setdefault(name, (run, item))
+            identity_maps = (by_employee_no, by_name)
+            context["deduction_identity_maps"] = identity_maps
+
+        employee_file = getattr(user, "employee_file", None)
+        employee_no = _attendance_analysis_normalize_identity(
+            getattr(employee_file, "employee_no", None)
+        )
+        by_employee_no, by_name = identity_maps
+        if employee_no and employee_no in by_employee_no:
+            return by_employee_no[employee_no]
+        for name in _attendance_analysis_identity_values(
+            getattr(employee_file, "full_name_quad", None),
+            getattr(user, "full_name", None),
+            getattr(user, "name", None),
+            getattr(user, "email", None),
+        ):
+            if name in by_name:
+                return by_name[name]
+        return None, None
+
     runs = (
         HRAttendanceDeductionRun.query
         .filter(HRAttendanceDeductionRun.year == start_day.year)
@@ -15431,7 +15524,7 @@ def _attendance_analysis_deduction_item_for_user(user, start_day):
     return None, None
 
 
-def _attendance_analysis_delay_approved_by_secretary(case) -> bool:
+def _attendance_analysis_delay_approved_by_secretary(case, *, secretary_ids=None) -> bool:
     """Return whether a delay form has the Secretary-General's approval."""
     final_status = str(
         getattr(case, "final_status", None)
@@ -15441,13 +15534,14 @@ def _attendance_analysis_delay_approved_by_secretary(case) -> bool:
     if final_status == "APPROVED_BY_SECRETARY_GENERAL":
         return True
 
-    secretary_ids = set()
-    try:
-        for value in attendance_delay_secretary_user_ids():
-            if value:
-                secretary_ids.add(int(value))
-    except (TypeError, ValueError):
-        pass
+    if secretary_ids is None:
+        secretary_ids = set()
+        try:
+            for value in attendance_delay_secretary_user_ids():
+                if value:
+                    secretary_ids.add(int(value))
+        except (TypeError, ValueError):
+            pass
     actor_ids = set()
     for value in (
         getattr(case, "final_decision_by_id", None),
@@ -15490,24 +15584,102 @@ def _attendance_analysis_delay_approved_by_secretary(case) -> bool:
     return False
 
 
-def _attendance_analysis_annual_balance_text(user, year: int, leave_type_id=None) -> str:
-    """Render the employee's annual leave balance for the analysis report."""
+def _attendance_analysis_delay_report_context(user_ids, start_day: date, end_day: date) -> dict:
+    """Preload delay cases and their legacy workflow approval steps once."""
+    normalized_ids = sorted({int(value) for value in (user_ids or []) if value})
+    secretary_ids = set()
     try:
-        balance_type_id = leave_type_id or _permission_excess_leave_type_id()
+        for value in attendance_delay_secretary_user_ids():
+            if value:
+                secretary_ids.add(int(value))
+    except (TypeError, ValueError):
+        pass
+    if not normalized_ids:
+        return {"delay_cases_by_user": {}, "secretary_ids": secretary_ids}
+
+    try:
+        cases = (
+            HRAttendanceDelayRequest.query
+            .options(
+                selectinload(HRAttendanceDelayRequest.workflow_request)
+                .selectinload(WorkflowRequest.workflow_instance)
+                .selectinload(WorkflowInstance.steps),
+            )
+            .filter(HRAttendanceDelayRequest.employee_id.in_(normalized_ids))
+            .filter(HRAttendanceDelayRequest.delay_day >= start_day.isoformat())
+            .filter(HRAttendanceDelayRequest.delay_day <= end_day.isoformat())
+            .all()
+        )
+    except Exception:
+        current_app.logger.exception(
+            "Failed to preload attendance delay cases for %s-%s",
+            start_day.isoformat(),
+            end_day.isoformat(),
+        )
+        cases = []
+
+    cases_by_user = defaultdict(list)
+    for case in cases:
+        try:
+            cases_by_user[int(case.employee_id)].append(case)
+        except (TypeError, ValueError):
+            continue
+    return {
+        "delay_cases_by_user": dict(cases_by_user),
+        "secretary_ids": secretary_ids,
+    }
+
+
+def _attendance_analysis_annual_balance_text(
+    user,
+    year: int,
+    leave_type_id=None,
+    *,
+    context=None,
+) -> str:
+    """Render the employee's annual leave balance for the analysis report."""
+    cache = context.setdefault("annual_balance_text_cache", {}) if context is not None else None
+    cache_key = (int(getattr(user, "id", 0) or 0), int(year), int(leave_type_id or 0))
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
+
+    result = "غير متوفر"
+    try:
+        if leave_type_id:
+            balance_type_id = int(leave_type_id)
+        elif context is not None:
+            balance_type_id = context.get("default_balance_type_id")
+            if balance_type_id is None:
+                balance_type_id = _permission_excess_leave_type_id()
+                context["default_balance_type_id"] = balance_type_id
+        else:
+            balance_type_id = _permission_excess_leave_type_id()
         if not balance_type_id:
-            return "غير متوفر"
-        leave_type = HRLeaveType.query.get(int(balance_type_id))
+            if cache is not None:
+                cache[cache_key] = result
+            return result
+        if context is not None:
+            leave_type_cache = context.setdefault("leave_type_cache", {})
+            if int(balance_type_id) not in leave_type_cache:
+                leave_type_cache[int(balance_type_id)] = HRLeaveType.query.get(int(balance_type_id))
+            leave_type = leave_type_cache[int(balance_type_id)]
+        else:
+            leave_type = HRLeaveType.query.get(int(balance_type_id))
         if not leave_type:
-            return "غير متوفر"
+            if cache is not None:
+                cache[cache_key] = result
+            return result
         values = _leave_balance_display_values(int(user.id), leave_type, int(year))
         remaining = float(values.get("remaining") or 0.0)
-        return f"{remaining:.2f} يوم"
+        result = f"{remaining:.2f} يوم"
     except Exception:
         current_app.logger.exception(
             "Failed to calculate annual leave balance for attendance analysis user %s",
             getattr(user, "id", None),
         )
-        return "غير متوفر"
+    if cache is not None:
+        cache[cache_key] = result
+    return result
 
 
 def _attendance_analysis_time_text(value) -> str:
@@ -15683,6 +15855,8 @@ def _attendance_analysis_employee_summary(
     start_day: date,
     end_day: date,
     month_label: str,
+    *,
+    analysis_context: dict | None = None,
 ) -> dict:
     employee_name = (
         getattr(getattr(user, "employee_file", None), "full_name_quad", None)
@@ -15736,15 +15910,25 @@ def _attendance_analysis_employee_summary(
     approved_late_by_day = {}
     approved_early_by_day = {}
     try:
-        cases = (
-            HRAttendanceDelayRequest.query
-            .filter(HRAttendanceDelayRequest.employee_id == int(user.id))
-            .filter(HRAttendanceDelayRequest.delay_day >= start_day.isoformat())
-            .filter(HRAttendanceDelayRequest.delay_day <= end_day.isoformat())
-            .all()
-        )
+        if analysis_context is not None:
+            cases = (
+                analysis_context.get("delay_cases_by_user") or {}
+            ).get(int(user.id), [])
+            secretary_ids = analysis_context.get("secretary_ids")
+        else:
+            cases = (
+                HRAttendanceDelayRequest.query
+                .filter(HRAttendanceDelayRequest.employee_id == int(user.id))
+                .filter(HRAttendanceDelayRequest.delay_day >= start_day.isoformat())
+                .filter(HRAttendanceDelayRequest.delay_day <= end_day.isoformat())
+                .all()
+            )
+            secretary_ids = None
         for case in cases:
-            if _attendance_analysis_delay_approved_by_secretary(case):
+            if _attendance_analysis_delay_approved_by_secretary(
+                case,
+                secretary_ids=secretary_ids,
+            ):
                 approved_justified_count += 1
                 case_day = str(getattr(case, "delay_day", "") or "")
                 approved_late_by_day[case_day] = approved_late_by_day.get(case_day, 0) + int(
@@ -15798,7 +15982,11 @@ def _attendance_analysis_employee_summary(
         "carry_early": 0,
     }
     try:
-        run, item = _attendance_analysis_deduction_item_for_user(user, start_day)
+        run, item = _attendance_analysis_deduction_item_for_user(
+            user,
+            start_day,
+            context=analysis_context,
+        )
         if run and item:
             deduction = {
                 "status": (run.status or "").upper(),
@@ -15841,6 +16029,7 @@ def _attendance_analysis_employee_summary(
         user,
         start_day.year,
         deduction.get("leave_type_id"),
+        context=analysis_context,
     )
     recommendation = (
         f"التوصية: خصم إجازة بمقدار {deduction['leave_days']:.2f} يوم — "
@@ -16004,7 +16193,12 @@ def _attendance_analysis_employee_summary(
     }
 
 
-def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
+def _attendance_analysis_payload(
+    *,
+    employee_analysis: bool = False,
+    include_analysis: bool = True,
+    include_filter_options: bool = True,
+) -> dict:
     start_day, end_day, month_raw, range_capped = _attendance_analysis_date_range()
     selected_user_id = _attendance_analysis_int_arg("user_id")
     selected_work_location_id = _attendance_analysis_int_arg("work_location_id")
@@ -16088,7 +16282,8 @@ def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
     groups = _attendance_analysis_groups(filtered_rows)
     totals = _attendance_analysis_totals(filtered_rows)
     selected_user = None
-    if selected_user_id:
+    need_analysis = bool(include_analysis or employee_analysis)
+    if selected_user_id and (need_analysis or include_filter_options):
         selected_user = User.query.filter_by(id=selected_user_id).first()
     month_start, _month_end = _ym_to_range(start_day.year, start_day.month)
     month_label = (
@@ -16097,16 +16292,27 @@ def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
     )
     employee_overview = None
     analysis_rows = []
-    if selected_user:
+    analysis_context = None
+    if need_analysis:
+        analysis_context = _attendance_analysis_deduction_report_context(start_day)
+        analysis_context.update(
+            _attendance_analysis_delay_report_context(
+                selected_user_ids,
+                start_day,
+                end_day,
+            )
+        )
+    if selected_user and need_analysis:
         employee_overview = _attendance_analysis_employee_summary(
             selected_user,
             all_view_rows,
             start_day,
             end_day,
             month_label,
+            analysis_context=analysis_context,
         )
         analysis_rows = [employee_overview]
-    else:
+    elif need_analysis:
         users_by_id = {
             int(user.id): user
             for user in User.query.filter(User.id.in_(selected_user_ids)).all()
@@ -16122,11 +16328,30 @@ def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
                     start_day,
                     end_day,
                     month_label,
+                    analysis_context=analysis_context,
                 )
             )
     if employee_analysis and not selected_user:
         employee_analysis = False
     analysis = employee_overview if employee_analysis else None
+
+    groups_by_user_id = {
+        int(group.get("user_id") or 0): group
+        for group in groups
+    }
+    employee_reports = []
+    for analysis_row in analysis_rows:
+        user_id = int(analysis_row.get("user_id") or 0)
+        group = groups_by_user_id.get(user_id)
+        if group is None:
+            group = {
+                "user_id": user_id,
+                "name": analysis_row.get("employee_name") or "—",
+                "employee_no": analysis_row.get("employee_no") or "",
+                "rows": [],
+                "totals": _attendance_analysis_totals([]),
+            }
+        employee_reports.append({"group": group, "analysis": analysis_row})
 
     filter_args = {
         "month": month_raw,
@@ -16182,16 +16407,33 @@ def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
         "totals": totals,
         "employee_overview": employee_overview,
         "analysis_rows": analysis_rows,
+        "employee_reports": employee_reports,
         "analysis": analysis,
         "selected_scope": selected_scope,
         "filter_args": filter_args,
-        "users": _list_hr_users(exclude_attendance_exempt=True),
-        "work_locations": _hr_lookup_options("WORK_LOCATION"),
-        "appointment_types": _hr_lookup_options("APPOINTMENT_TYPE"),
-        "orgs": Organization.query.filter(Organization.is_active.is_(True)).order_by(Organization.name_ar.asc()).all(),
-        "dirs": Directorate.query.filter(Directorate.is_active.is_(True)).order_by(Directorate.name_ar.asc()).all(),
-        "depts": Department.query.filter(Department.is_active.is_(True)).order_by(Department.name_ar.asc()).all(),
-        "divs": Division.query.filter(Division.is_active.is_(True)).order_by(Division.name_ar.asc()).all(),
+        "users": _list_hr_users(exclude_attendance_exempt=True) if include_filter_options else [],
+        "work_locations": _hr_lookup_options("WORK_LOCATION") if include_filter_options else [],
+        "appointment_types": _hr_lookup_options("APPOINTMENT_TYPE") if include_filter_options else [],
+        "orgs": (
+            Organization.query.filter(Organization.is_active.is_(True))
+            .order_by(Organization.name_ar.asc()).all()
+            if include_filter_options else []
+        ),
+        "dirs": (
+            Directorate.query.filter(Directorate.is_active.is_(True))
+            .order_by(Directorate.name_ar.asc()).all()
+            if include_filter_options else []
+        ),
+        "depts": (
+            Department.query.filter(Department.is_active.is_(True))
+            .order_by(Department.name_ar.asc()).all()
+            if include_filter_options else []
+        ),
+        "divs": (
+            Division.query.filter(Division.is_active.is_(True))
+            .order_by(Division.name_ar.asc()).all()
+            if include_filter_options else []
+        ),
         "employee_analysis": employee_analysis,
         "analysis_only": analysis_only,
     }
@@ -16399,8 +16641,13 @@ def _attendance_analysis_render(*, employee_analysis: bool = False):
         flash("تم تحديد التقرير بحد أقصى 31 يوماً في كل مرة.", "warning")
     print_view = (request.args.get("print") or "").strip().lower() in {"1", "true", "yes"}
     if print_view:
+        print_template = (
+            "portal/hr/print/reports_attendance_analysis_employees.html"
+            if payload.get("employee_reports")
+            else "portal/hr/print/reports_attendance_analysis.html"
+        )
         return render_template(
-            "portal/hr/print/reports_attendance_analysis.html",
+            print_template,
             **payload,
             print_title=(
                 "تحليل دوام الموظف" if employee_analysis else "تقرير تحليل الدوام"
@@ -16422,17 +16669,32 @@ def hr_report_attendance_analysis():
     if export_type == "xlsx":
         if not current_user.has_perm(HR_REPORTS_EXPORT):
             abort(403)
-        payload = _attendance_analysis_add_urls(_attendance_analysis_payload())
+        payload = _attendance_analysis_add_urls(
+            _attendance_analysis_payload(
+                include_analysis=False,
+                include_filter_options=False,
+            )
+        )
         return _attendance_analysis_excel_response(payload)
     if export_type == "analysis_xlsx":
         if not current_user.has_perm(HR_REPORTS_EXPORT):
             abort(403)
-        payload = _attendance_analysis_add_urls(_attendance_analysis_payload())
+        payload = _attendance_analysis_add_urls(
+            _attendance_analysis_payload(
+                include_analysis=True,
+                include_filter_options=False,
+            )
+        )
         return _attendance_analysis_excel_response(payload, analysis_only=True)
     if export_type == "pdf":
-        payload = _attendance_analysis_add_urls(_attendance_analysis_payload())
+        payload = _attendance_analysis_add_urls(
+            _attendance_analysis_payload(
+                include_analysis=True,
+                include_filter_options=False,
+            )
+        )
         return send_file(
-            BytesIO(build_attendance_analysis_pdf(payload)),
+            BytesIO(build_attendance_analysis_employee_pdf(payload)),
             mimetype="application/pdf",
             as_attachment=True,
             download_name="attendance_analysis_report.pdf",
@@ -16451,15 +16713,23 @@ def hr_report_attendance_employee_analysis():
         if not current_user.has_perm(HR_REPORTS_EXPORT):
             abort(403)
         payload = _attendance_analysis_add_urls(
-            _attendance_analysis_payload(employee_analysis=True)
+            _attendance_analysis_payload(
+                employee_analysis=True,
+                include_analysis=True,
+                include_filter_options=False,
+            )
         )
         return _attendance_analysis_excel_response(payload)
     if export_type == "pdf":
         payload = _attendance_analysis_add_urls(
-            _attendance_analysis_payload(employee_analysis=True)
+            _attendance_analysis_payload(
+                employee_analysis=True,
+                include_analysis=True,
+                include_filter_options=False,
+            )
         )
         return send_file(
-            BytesIO(build_attendance_analysis_pdf(payload)),
+            BytesIO(build_attendance_analysis_employee_pdf(payload)),
             mimetype="application/pdf",
             as_attachment=True,
             download_name="attendance_employee_analysis_report.pdf",
@@ -16471,16 +16741,14 @@ def hr_report_attendance_employee_analysis():
 @login_required
 @_perm_any(HR_REPORTS_VIEW, HR_ATT_CREATE, HR_MASTERDATA_MANAGE, HR_REQUESTS_VIEW_ALL, HR_REQUESTS_APPROVE)
 def hr_report_attendance_analysis_pdf():
-    payload = _attendance_analysis_add_urls(_attendance_analysis_payload())
-    if payload.get("analysis_only"):
-        return send_file(
-            BytesIO(build_attendance_analysis_summary_pdf(payload)),
-            mimetype="application/pdf",
-            as_attachment=True,
-            download_name="attendance_analysis_summary.pdf",
+    payload = _attendance_analysis_add_urls(
+        _attendance_analysis_payload(
+            include_analysis=True,
+            include_filter_options=False,
         )
+    )
     return send_file(
-        BytesIO(build_attendance_analysis_pdf(payload)),
+        BytesIO(build_attendance_analysis_employee_pdf(payload)),
         mimetype="application/pdf",
         as_attachment=True,
         download_name="attendance_analysis_report.pdf",
@@ -16494,10 +16762,14 @@ def hr_report_attendance_employee_analysis_pdf():
     if not _attendance_analysis_int_arg("user_id"):
         return redirect(url_for("portal.hr_report_attendance_analysis"))
     payload = _attendance_analysis_add_urls(
-        _attendance_analysis_payload(employee_analysis=True)
+        _attendance_analysis_payload(
+            employee_analysis=True,
+            include_analysis=True,
+            include_filter_options=False,
+        )
     )
     return send_file(
-        BytesIO(build_attendance_analysis_pdf(payload)),
+        BytesIO(build_attendance_analysis_employee_pdf(payload)),
         mimetype="application/pdf",
         as_attachment=True,
         download_name="attendance_employee_analysis_report.pdf",

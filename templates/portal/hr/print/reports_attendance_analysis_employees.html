@@ -1,0 +1,151 @@
+{% extends "portal/hr/print/base.html" %}
+{% block head %}
+<style>
+  .employee-report + .employee-report { page-break-before: always; break-before: page; }
+  .employee-report-header { margin-bottom: 4mm; padding-bottom: 3mm; border-bottom: 2px solid #6a4bb3; }
+  .employee-report-header h1 { margin: 0 0 2mm; color: #3d2a70; font-size: 16pt; }
+  .employee-report-subtitle { color: #596579; font-size: 9pt; line-height: 1.7; }
+  .employee-daily-table { width: 100%; table-layout: fixed; font-size: 7.5pt; }
+  .employee-daily-table th,
+  .employee-daily-table td {
+    padding: 1.2mm .8mm;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .employee-daily-table th:nth-child(1),
+  .employee-daily-table td:nth-child(1) { width: 8%; }
+  .employee-daily-table th:nth-child(2),
+  .employee-daily-table td:nth-child(2) { width: 7%; }
+  .employee-daily-table th:nth-child(3),
+  .employee-daily-table td:nth-child(3) { width: 18%; }
+  .employee-daily-table th:nth-child(4),
+  .employee-daily-table td:nth-child(4) { width: 9%; }
+  .employee-daily-table th:nth-child(5),
+  .employee-daily-table td:nth-child(5),
+  .employee-daily-table th:nth-child(6),
+  .employee-daily-table td:nth-child(6) { width: 6%; }
+  .employee-daily-table th:nth-child(7),
+  .employee-daily-table td:nth-child(7) { width: 8%; }
+  .employee-daily-table th:nth-child(8),
+  .employee-daily-table td:nth-child(8),
+  .employee-daily-table th:nth-child(9),
+  .employee-daily-table td:nth-child(9) { width: 10%; }
+  .employee-daily-table th:nth-child(10),
+  .employee-daily-table td:nth-child(10),
+  .employee-daily-table th:nth-child(11),
+  .employee-daily-table td:nth-child(11) { width: 9%; }
+  .employee-daily-table .subtotal td { background: #f0fdf4; font-weight: 700; }
+  .analysis-box { margin-top: 6mm; padding: 4mm; border: 1px solid #d9d2eb; background: #fbfaff; }
+  .analysis-box h2 { margin: 0 0 3mm; color: #3d2a70; font-size: 13pt; }
+  .analysis-section { border-top: 1px solid #e4def0; padding-top: 2.5mm; margin-top: 2.5mm; }
+  .analysis-section:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+  .analysis-section h3 { margin: 0 0 1.5mm; color: #3d2a70; font-size: 10pt; }
+  .analysis-line { line-height: 1.65; }
+  .analysis-number { font-weight: 700; }
+  .analysis-placeholder { letter-spacing: .04em; }
+</style>
+{% endblock %}
+{% block report %}
+{% for report in employee_reports %}
+{% set group = report.group %}
+{% set analysis = report.analysis %}
+<section class="employee-report">
+  <header class="employee-report-header">
+    <h1>{{ print_title }}</h1>
+    <div class="employee-report-subtitle">
+      الموظف: <strong>{{ analysis.employee_name or group.name }}</strong>
+      — الرقم: <strong>{{ analysis.employee_no or group.employee_no or '—' }}</strong><br>
+      الفترة: {{ from_date }} — {{ to_date }}
+    </div>
+  </header>
+
+  <table class="employee-daily-table compact">
+    <thead>
+      <tr>
+        <th>التاريخ</th>
+        <th>الرقم</th>
+        <th>الموظف</th>
+        <th>الحالة</th>
+        <th>أول دخول</th>
+        <th>أول خروج</th>
+        <th>ساعات العمل</th>
+        <th>التأخير الصباحي</th>
+        <th>الخروج المبكر</th>
+        <th>المغادرة الشخصية</th>
+        <th>المغادرة الرسمية</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in group.rows %}
+      <tr>
+        <td>{{ row.day }}</td>
+        <td>{{ row.employee_no or analysis.employee_no or '—' }}</td>
+        <td>{{ row.name }}</td>
+        <td>{{ row.status_label }}</td>
+        <td>{{ row.first_in_text or '—' }}</td>
+        <td>{{ row.first_out_text or '—' }}</td>
+        <td>{{ row.work_hours_text }}</td>
+        <td>{{ row.late_minutes }} دقيقة</td>
+        <td>{{ row.early_minutes }} دقيقة</td>
+        <td>{{ row.private_departure_minutes }} دقيقة</td>
+        <td>{{ row.official_departure_minutes }} دقيقة</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="11" class="center muted">لا توجد بيانات.</td></tr>
+      {% endfor %}
+      <tr class="subtotal">
+        <td colspan="7">مجموع الموظف: {{ analysis.employee_name or group.name }}</td>
+        <td>{{ group.totals.late_duration_text }}</td>
+        <td>{{ group.totals.early_duration_text }}</td>
+        <td>{{ group.totals.private_departure_duration_text }}</td>
+        <td>{{ group.totals.official_departure_duration_text }}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <section class="analysis-box">
+    <h2>تحليل دوام الموظف ({{ analysis.employee_name }})</h2>
+
+    <section class="analysis-section">
+      <h3>أولاً: الخصم الآلي من رصيد إجازات الموظف</h3>
+      <div class="analysis-line">ملاحظة: إجمالي عدد أيام دوام الموظف خلال شهر {{ month_label }} هو <strong class="analysis-number">{{ analysis.workday_total }}</strong> يوم، منها <strong class="analysis-number">{{ analysis.present }}</strong> حاضر، <strong class="analysis-number">{{ analysis.leave }}</strong> مجاز، <strong class="analysis-number">{{ analysis.absent }}</strong> غائب بدون عذر، <strong class="analysis-number">{{ analysis.remote }}</strong> عن بُعد، و<strong class="analysis-number">{{ analysis.official_duty }}</strong> مهمة رسمية. عدد مرات التأخير الصباحي <strong class="analysis-number">{{ analysis.late_occurrences }}</strong>، وعدد مرات الخروج المبكر <strong class="analysis-number">{{ analysis.early_occurrences }}</strong>، وعدد المغادرات <strong class="analysis-number">{{ analysis.private_count }}</strong> شخصية و<strong class="analysis-number">{{ analysis.official_count }}</strong> رسمية.</div>
+      <div class="analysis-line">عدد الدقائق للتأخير الصباحي: <strong class="analysis-number">{{ analysis.late_duration_text }}</strong> — تأخير صباحي</div>
+      <div class="analysis-line">عدد الدقائق للخروج المبكر: <strong class="analysis-number">{{ analysis.early_duration_text }}</strong> — خروج مبكر</div>
+      <div class="analysis-line">عدد الدقائق للمغادرات الشخصية: <strong class="analysis-number">{{ analysis.private_duration_text }}</strong> — المغادرات الشخصية</div>
+      <div class="analysis-line">عدد الدقائق للمغادرات الرسمية: <strong class="analysis-number">{{ analysis.official_duration_text }}</strong> — المغادرات الرسمية</div>
+      <div class="analysis-line">بند الغياب غير المبرر: <strong class="analysis-number">{{ analysis.deduction_absent_days }}</strong> يوم — التاريخ: <strong class="analysis-number">{{ analysis.absence_dates_text }}</strong></div>
+      <div class="analysis-line">بند التأخير والخروج المبكر والمغادرة الشخصية: إجمالي دقائق <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong></div>
+      <div class="analysis-line">أيام الخصم من رصيد الموظف: <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم — خروج مبكر وتأخير صباحي، الترحيل للشهر القادم: <strong class="analysis-number">{{ analysis.deduction_carry_late_early_hours_text }}</strong>.</div>
+      <div class="analysis-line">التوصية: خصم إجازة بمقدار <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم — رصيد الإجازات السنوي بعد الخصم: <strong class="analysis-number">{{ analysis.annual_leave_balance_text }}</strong>.</div>
+    </section>
+
+    <section class="analysis-section">
+      <h3>ثانياً: بند توصية الشؤون الإدارية</h3>
+      <div class="analysis-line">التأخير الكلي <strong class="analysis-number">{{ analysis.late_duration_text }}</strong></div>
+      <div class="analysis-line">التأخير المبرر (نماذج معتمدة من الأمين العام) <strong class="analysis-number">{{ analysis.justified_late_duration_text }}</strong> — خروج مبكر مبرر <strong class="analysis-number">{{ analysis.justified_early_duration_text }}</strong></div>
+      <div class="analysis-line">التأخير غير المبرر <strong class="analysis-number">{{ analysis.unjustified_late_duration_text }}</strong> يوزع حسب الحد المعتمد (<strong class="analysis-number">{{ analysis.unjustified_half_hour_threshold_text }}</strong>) إلى: أقل من نصف ساعة <strong class="analysis-number">{{ analysis.unjustified_under_half_duration_text }}</strong>، أكثر من نصف ساعة <strong class="analysis-number">{{ analysis.unjustified_over_half_duration_text }}</strong></div>
+      <div class="analysis-line">التوصية: <span class="analysis-placeholder">........................................................</span></div>
+      <div class="analysis-line">التأخير:</div>
+      <div class="analysis-line">1- يوجد تأخير عن الدوام المعتمد (<strong class="analysis-number">{{ analysis.late_total }}</strong> دقيقة تأخير صباحي و<strong class="analysis-number">{{ analysis.early_total }}</strong> دقيقة خروج مبكر).</div>
+      <div class="analysis-line">2- يوجد تأخير عن الحد المسموح به: <strong class="analysis-number">{{ analysis.above_limit_count }}</strong> مرة بقيمة <strong class="analysis-number">{{ analysis.above_limit_minutes }}</strong> دقيقة.</div>
+      <div class="analysis-line">غياب بدون إجازة: يوجد <strong class="analysis-number">{{ analysis.deduction_absent_days }}</strong> يوم — التاريخ: <strong class="analysis-number">{{ analysis.absence_dates_text }}</strong>.</div>
+      <div class="analysis-line">تأخير إجمالي: <strong class="analysis-number">{{ analysis.late_duration_text }}</strong></div>
+      <div class="analysis-line">تأخير مبرر (نماذج معتمدة من الأمين العام): <strong class="analysis-number">{{ analysis.justified_late_duration_text }}</strong> — خروج مبكر مبرر: <strong class="analysis-number">{{ analysis.justified_early_duration_text }}</strong></div>
+      <div class="analysis-line">تأخير غير مبرر: <strong class="analysis-number">{{ analysis.unjustified_late_duration_text }}</strong></div>
+      <div class="analysis-line">تأخير أعلى من الحد المسموح به: <strong class="analysis-number">{{ analysis.above_limit_duration_text }}</strong> (<strong class="analysis-number">{{ analysis.above_limit_count }}</strong> مرة)</div>
+      <div class="analysis-line">تأخير مبرر معتمد: <strong class="analysis-number">{{ analysis.approved_justified_duration_text }}</strong> (<strong class="analysis-number">{{ analysis.approved_justified_count }}</strong> مرة)</div>
+      <div class="analysis-line">مغادرات شخصية: <strong class="analysis-number">{{ analysis.private_duration_text }}</strong>، مغادرات رسمية: <strong class="analysis-number">{{ analysis.official_duration_text }}</strong></div>
+      <div class="analysis-line">إجازة قيد الاعتماد: <strong class="analysis-number">{{ analysis.pending_leave }}</strong> يوم</div>
+    </section>
+
+    <section class="analysis-section">
+      <h3>ثالثاً: خاص بالشؤون الإدارية</h3>
+      <div class="analysis-line">التحقق من الخصم من كشف رصيد إجازات الموظف: <strong class="analysis-number">{{ analysis.leave_balance_verification }}</strong></div>
+    </section>
+  </section>
+</section>
+{% else %}
+<div class="report-note">لا توجد بيانات للعرض.</div>
+{% endfor %}
+{% endblock %}
