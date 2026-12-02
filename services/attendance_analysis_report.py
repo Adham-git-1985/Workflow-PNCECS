@@ -268,7 +268,7 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
         add_line(
             ("التوصية: خصم إجازة بمقدار ", False),
             (f"{float(analysis.get('deduction_leave_days') or 0):.2f}", True),
-            (" يوم — رصيد الإجازات السنوي: ", False),
+            (" يوم — رصيد الإجازات السنوي بعد الخصم: ", False),
             (analysis.get("annual_leave_balance_text") or "غير متوفر", True),
             (".", False),
         )

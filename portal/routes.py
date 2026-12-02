@@ -15655,6 +15655,7 @@ def _attendance_analysis_employee_summary(
         "run_id": None,
         "leave_days": 0.0,
         "leave_type_id": None,
+        "details_json": "",
         "absent_days": absent,
         "chargeable_minutes": chargeable_minutes_before_deduction,
         "carry_departure": 0,
@@ -15669,6 +15670,7 @@ def _attendance_analysis_employee_summary(
                 "run_id": int(run.id),
                 "leave_days": float(item.leave_deduction_days or 0),
                 "leave_type_id": int(item.deduction_leave_type_id) if item.deduction_leave_type_id else None,
+                "details_json": getattr(item, "details_json", None) or "",
                 "absent_days": int(item.absent_days or 0),
                 "chargeable_minutes": int(item.chargeable_minutes or 0),
                 "carry_departure": int(item.carry_departure_minutes or 0),
@@ -15703,9 +15705,9 @@ def _attendance_analysis_employee_summary(
     )
     recommendation = (
         f"التوصية: خصم إجازة بمقدار {deduction['leave_days']:.2f} يوم — "
-        f"رصيد الإجازات السنوي: {annual_leave_balance_text}."
+        f"رصيد الإجازات السنوي بعد الخصم: {annual_leave_balance_text}."
     )
-    leave_balance_verification = f"رصيد الإجازات السنوي المتبقي: {annual_leave_balance_text}"
+    leave_balance_verification = f"رصيد الإجازات السنوي بعد الخصم: {annual_leave_balance_text}"
 
     absence_dates = sorted(
         {
@@ -15714,6 +15716,44 @@ def _attendance_analysis_employee_summary(
             if (row.get("category") or "").upper() == "ABSENT" and row.get("day")
         }
     )
+    if deduction["absent_days"]:
+        try:
+            deduction_details = json.loads(deduction.get("details_json") or "{}")
+        except (TypeError, ValueError):
+            deduction_details = {}
+        for day_detail in deduction_details.get("days") or []:
+            if not isinstance(day_detail, dict):
+                continue
+            if int(day_detail.get("absent_minutes") or 0) <= 0:
+                continue
+            if day_detail.get("excluded"):
+                continue
+            day_text = str(day_detail.get("day") or "").strip()
+            if day_text:
+                absence_dates.append(day_text)
+        if len(absence_dates) < int(deduction["absent_days"] or 0):
+            try:
+                deduction_rows = _deduction_rows_in_range(
+                    int(user.id),
+                    start_day,
+                    end_day,
+                )
+                for day_text, day_row in deduction_rows.items():
+                    status = (getattr(day_row, "status", None) or "").upper()
+                    classification = (
+                        getattr(day_row, "attendance_classification", None) or ""
+                    ).upper()
+                    pending_leave_absence = (
+                        status == "PENDING_LEAVE"
+                        and not getattr(day_row, "first_in", None)
+                        and not getattr(day_row, "last_out", None)
+                        and classification in {"OFFICE", "HYBRID_FLEX"}
+                    )
+                    if status == "ABSENT" or pending_leave_absence:
+                        absence_dates.append(str(day_text).strip())
+            except Exception:
+                pass
+    absence_dates = sorted({value for value in absence_dates if value})
     absence_dates_text = "، ".join(absence_dates) if absence_dates else "—"
 
     note = (
@@ -16036,7 +16076,7 @@ def _attendance_analysis_excel_response(payload: dict):
                 ["بند الغياب غير المبرر", f"{analysis['deduction_absent_days']} يوم — التاريخ: {analysis['absence_dates_text']}"],
                 ["إجمالي دقائق الخصم الآلي", analysis["deduction_chargeable_duration_text"]],
                 ["أيام الخصم من رصيد الموظف", f"{float(analysis['deduction_leave_days'] or 0):.2f} يوم — خروج مبكر وتأخير صباحي، الترحيل للشهر القادم: {analysis['deduction_carry_late_early_hours_text']}"],
-                ["رصيد الإجازات السنوي", analysis["annual_leave_balance_text"]],
+                ["رصيد الإجازات السنوي بعد الخصم", analysis["annual_leave_balance_text"]],
                 ["التأخير غير المبرر", analysis["unjustified_late_duration_text"]],
                 [
                     f"أقل من نصف ساعة (حد {_ATTENDANCE_ANALYSIS_HALF_HOUR_THRESHOLD_TEXT})",

@@ -123,7 +123,7 @@
     <div class="analysis-line">بند الغياب غير المبرر: <strong class="analysis-number">{{ analysis.deduction_absent_days }}</strong> يوم — التاريخ: <strong class="analysis-number">{{ analysis.absence_dates_text }}</strong></div>
     <div class="analysis-line">بند التأخير والخروج المبكر والمغادرة الشخصية: إجمالي دقائق <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong></div>
     <div class="analysis-line">أيام الخصم من رصيد الموظف: <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم — خروج مبكر وتأخير صباحي، الترحيل للشهر القادم: <strong class="analysis-number">{{ analysis.deduction_carry_late_early_hours_text }}</strong>.</div>
-    <div class="analysis-line">التوصية: خصم إجازة بمقدار <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم — رصيد الإجازات السنوي: <strong class="analysis-number">{{ analysis.annual_leave_balance_text }}</strong>.</div>
+    <div class="analysis-line">التوصية: خصم إجازة بمقدار <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم — رصيد الإجازات السنوي بعد الخصم: <strong class="analysis-number">{{ analysis.annual_leave_balance_text }}</strong>.</div>
   </section>
 
   <section class="analysis-section">
