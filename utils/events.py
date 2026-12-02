@@ -68,6 +68,7 @@ def emit_event(
     notif_type=None,     # alias قديم
     track_for_actor=False,  # ✅ read-receipt style tracking for sender
     auto_commit=True,    # ✅ تحكم بالـ commit
+    email_delivery_mode=None,  # optional explicit email delivery mode
     **kwargs
 ):
     # لو حد استعمل notif_type بالغلط، اعتبرها level
@@ -98,6 +99,7 @@ def emit_event(
     if not user_ids:
         return
 
+    normalized_email_delivery_mode = str(email_delivery_mode or "").strip().upper() or None
     notifications = []
     source = str(kwargs.get("source") or "workflow").strip().lower()
     if source not in {"workflow", "portal"}:
@@ -108,22 +110,23 @@ def emit_event(
 
     # Recipient notifications
     for uid in user_ids:
-        notifications.append(
-            Notification(
-                user_id=uid,
-                message=message,
-                type=level,
-                is_read=False,
-                created_at=now,
-                actor_id=actor_id,
-                event_key=event_key,
-                is_mirror=False,
-                link_url=link_url,
-                source=source,
-                target_type=target_type,
-                target_id=target_id,
-            )
+        notification = Notification(
+            user_id=uid,
+            message=message,
+            type=level,
+            is_read=False,
+            created_at=now,
+            actor_id=actor_id,
+            event_key=event_key,
+            is_mirror=False,
+            link_url=link_url,
+            source=source,
+            target_type=target_type,
+            target_id=target_id,
         )
+        if normalized_email_delivery_mode:
+            notification.email_delivery_mode = normalized_email_delivery_mode
+        notifications.append(notification)
 
     # Sender mirror notification (shows "unread" until recipients read)
     mirror_user_id = technical_actor_id or actor_id
@@ -144,6 +147,15 @@ def emit_event(
         )
 
     db.session.add_all(notifications)
+
+    # Email delivery is opt-in for notifications.  Queue only recipient
+    # notifications; an optional sender mirror is an in-app read receipt.
+    if normalized_email_delivery_mode:
+        from services.notification_email import enqueue_notification_email
+
+        for notification in notifications:
+            if not notification.is_mirror:
+                enqueue_notification_email(notification)
 
     if auto_commit:
         db.session.commit()

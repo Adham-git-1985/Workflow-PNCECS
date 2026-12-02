@@ -31011,6 +31011,7 @@ def hr_payslips_send():
                 source="portal",
                 link_url=url_for("portal.hr_my_payslip_view", att_id=att.id),
                 auto_commit=False,
+                email_delivery_mode=PORTAL_APPROVAL_EMAIL_MODE,
             )
 
             # Mark published

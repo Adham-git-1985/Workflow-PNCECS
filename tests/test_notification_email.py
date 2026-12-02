@@ -20,11 +20,13 @@ from services.notification_email import (
     HR_DEDUCTION_EMAIL_MODE,
     HR_REQUEST_EMAIL_MODE,
     MEETING_EMAIL_MODE,
+    PORTAL_APPROVAL_EMAIL_MODE,
     HR_REQUEST_RECIPIENT_CANCELLED_REASON,
     NOTIFICATION_EMAILS_DISABLED_REASON,
     enqueue_notification_email,
     send_pending_notification_emails,
 )
+from utils.events import emit_event
 
 
 class NotificationEmailTests(unittest.TestCase):
@@ -159,6 +161,26 @@ class NotificationEmailTests(unittest.TestCase):
         html_body = message.get_body(preferencelist=("html",)).get_content()
         self.assertIn("فتح الاجتماع", html_body)
         self.assertEqual(NotificationEmailDelivery.query.one().status, "SENT")
+
+    def test_emit_event_with_email_mode_queues_recipient_delivery(self):
+        emit_event(
+            actor_id=self.user.id,
+            action="PAYSLIP_SENT",
+            message="Payslip available",
+            target_type="PAYSLIP",
+            target_id=42,
+            notify_user_id=self.user.id,
+            source="portal",
+            email_delivery_mode=PORTAL_APPROVAL_EMAIL_MODE,
+            auto_commit=False,
+        )
+        db.session.commit()
+
+        notification = Notification.query.one()
+        self.assertEqual(notification.email_delivery_mode, PORTAL_APPROVAL_EMAIL_MODE)
+        delivery = NotificationEmailDelivery.query.one()
+        self.assertEqual(delivery.notification_id, notification.id)
+        self.assertEqual(delivery.status, "PENDING")
 
     def test_leave_deduction_email_is_queued_only_for_the_employee(self):
         other_user = User(
