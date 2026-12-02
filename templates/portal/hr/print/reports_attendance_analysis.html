@@ -1,8 +1,36 @@
 {% extends "portal/hr/print/base.html" %}
 {% block head %}
 <style>
-  .analysis-table { font-size: 7.5pt; }
-  .analysis-table th, .analysis-table td { padding: 1.2mm .8mm; white-space: nowrap; }
+  .analysis-table { width: 100%; table-layout: fixed; font-size: 7.5pt; }
+  .analysis-table th,
+  .analysis-table td {
+    padding: 1.2mm .8mm;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .analysis-table th:nth-child(1),
+  .analysis-table td:nth-child(1) { width: 8%; }
+  .analysis-table th:nth-child(2),
+  .analysis-table td:nth-child(2) { width: 7%; }
+  .analysis-table th:nth-child(3),
+  .analysis-table td:nth-child(3) { width: 18%; }
+  .analysis-table th:nth-child(4),
+  .analysis-table td:nth-child(4) { width: 9%; }
+  .analysis-table th:nth-child(5),
+  .analysis-table td:nth-child(5),
+  .analysis-table th:nth-child(6),
+  .analysis-table td:nth-child(6) { width: 6%; }
+  .analysis-table th:nth-child(7),
+  .analysis-table td:nth-child(7) { width: 8%; }
+  .analysis-table th:nth-child(8),
+  .analysis-table td:nth-child(8),
+  .analysis-table th:nth-child(9),
+  .analysis-table td:nth-child(9) { width: 10%; }
+  .analysis-table th:nth-child(10),
+  .analysis-table td:nth-child(10),
+  .analysis-table th:nth-child(11),
+  .analysis-table td:nth-child(11) { width: 9%; }
   .analysis-table .group-heading td { color: #3d2a70; background: #eeeafa; font-weight: 700; }
   .analysis-table .subtotal td { background: #f0fdf4; font-weight: 700; }
   .analysis-table .grand-total td { color: #fff; background: #3d2a70; font-weight: 700; }

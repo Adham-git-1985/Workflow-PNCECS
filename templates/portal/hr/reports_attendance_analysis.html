@@ -4,8 +4,36 @@
 {% set current_print_url = employee_print_url if employee_analysis else print_url %}
 {% set current_pdf_url = employee_pdf_url if employee_analysis else pdf_url %}
 <style>
+  .attendance-analysis-table { width: 100%; table-layout: fixed; }
   .attendance-analysis-table th,
-  .attendance-analysis-table td { white-space: nowrap; vertical-align: middle; }
+  .attendance-analysis-table td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    vertical-align: middle;
+  }
+  .attendance-analysis-table th:nth-child(1),
+  .attendance-analysis-table td:nth-child(1) { width: 8%; }
+  .attendance-analysis-table th:nth-child(2),
+  .attendance-analysis-table td:nth-child(2) { width: 7%; }
+  .attendance-analysis-table th:nth-child(3),
+  .attendance-analysis-table td:nth-child(3) { width: 18%; }
+  .attendance-analysis-table th:nth-child(4),
+  .attendance-analysis-table td:nth-child(4) { width: 9%; }
+  .attendance-analysis-table th:nth-child(5),
+  .attendance-analysis-table td:nth-child(5),
+  .attendance-analysis-table th:nth-child(6),
+  .attendance-analysis-table td:nth-child(6) { width: 6%; }
+  .attendance-analysis-table th:nth-child(7),
+  .attendance-analysis-table td:nth-child(7) { width: 8%; }
+  .attendance-analysis-table th:nth-child(8),
+  .attendance-analysis-table td:nth-child(8),
+  .attendance-analysis-table th:nth-child(9),
+  .attendance-analysis-table td:nth-child(9) { width: 10%; }
+  .attendance-analysis-table th:nth-child(10),
+  .attendance-analysis-table td:nth-child(10),
+  .attendance-analysis-table th:nth-child(11),
+  .attendance-analysis-table td:nth-child(11) { width: 9%; }
   .attendance-analysis-table .group-heading td { background: #eeeafa; color: #3d2a70; font-weight: 700; }
   .attendance-analysis-table .subtotal td { background: #f0fdf4; font-weight: 700; }
   .attendance-analysis-table .grand-total td { background: #3d2a70; color: #fff; font-weight: 700; }
