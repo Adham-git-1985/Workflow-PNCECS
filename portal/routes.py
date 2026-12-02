@@ -15685,6 +15685,10 @@ def _attendance_analysis_employee_summary(
             start_day.month,
         )
 
+    # Keep the absence count aligned with the daily report cards above.  A
+    # previous deduction draft may retain an older absence count even after
+    # the attendance row has been reconciled to leave, remote work, or duty.
+    reported_absent_days = int(absent or 0)
     chargeable_duration_text = _attendance_analysis_duration_text(deduction["chargeable_minutes"])
     deduction_carry_late_hours_text = _attendance_analysis_hours_duration_text(
         deduction["carry_late"]
@@ -15716,7 +15720,7 @@ def _attendance_analysis_employee_summary(
             if (row.get("category") or "").upper() == "ABSENT" and row.get("day")
         }
     )
-    if deduction["absent_days"]:
+    if reported_absent_days:
         try:
             deduction_details = json.loads(deduction.get("details_json") or "{}")
         except (TypeError, ValueError):
@@ -15731,7 +15735,7 @@ def _attendance_analysis_employee_summary(
             day_text = str(day_detail.get("day") or "").strip()
             if day_text:
                 absence_dates.append(day_text)
-        if len(absence_dates) < int(deduction["absent_days"] or 0):
+        if len(absence_dates) < reported_absent_days:
             try:
                 deduction_rows = _deduction_rows_in_range(
                     int(user.id),
@@ -15776,7 +15780,7 @@ def _attendance_analysis_employee_summary(
         + ("، والذي يستوجب توصية الشؤون الإدارية." if above_limit_count else ".")
     )
     absence_text = (
-        f"بند الغياب غير المبرر: يوجد {deduction['absent_days']} يوم — "
+        f"بند الغياب غير المبرر: يوجد {reported_absent_days} يوم — "
         f"التاريخ: {absence_dates_text}."
     )
     final_numbers_text = (
@@ -15840,7 +15844,7 @@ def _attendance_analysis_employee_summary(
         "deduction_run_id": deduction["run_id"],
         "deduction_leave_days": deduction["leave_days"],
         "deduction_leave_type_id": deduction["leave_type_id"],
-        "deduction_absent_days": deduction["absent_days"],
+        "deduction_absent_days": reported_absent_days,
         "deduction_chargeable_minutes": deduction["chargeable_minutes"],
         "deduction_chargeable_duration_text": chargeable_duration_text,
         "deduction_carry_late_hours_text": deduction_carry_late_hours_text,
