@@ -120,32 +120,24 @@
     <div class="analysis-line">عدد الدقائق للخروج المبكر: <strong class="analysis-number">{{ analysis.early_duration_text }}</strong> — خروج مبكر</div>
     <div class="analysis-line">عدد الدقائق للمغادرات الشخصية: <strong class="analysis-number">{{ analysis.private_duration_text }}</strong> — المغادرات الشخصية</div>
     <div class="analysis-line">عدد الدقائق للمغادرات الرسمية: <strong class="analysis-number">{{ analysis.official_duration_text }}</strong> — المغادرات الرسمية</div>
-    <div class="analysis-line">بند الغياب (بدون إجازة أو دوام بدون بصمة أو دوام على خلاف جدول الدوام المعتمد): عدد الأيام <strong class="analysis-number">{{ analysis.deduction_absent_days }}</strong></div>
+    <div class="analysis-line">بند الغياب غير المبرر: <strong class="analysis-number">{{ analysis.deduction_absent_days }}</strong> يوم — التاريخ: <strong class="analysis-number">{{ analysis.absence_dates_text }}</strong></div>
     <div class="analysis-line">بند التأخير والخروج المبكر والمغادرة الشخصية: إجمالي دقائق <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong></div>
-    <div class="analysis-line">أيام الخصم من رصيد الموظف: <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم، الترحيل للشهر القادم — خروج مبكر: <strong class="analysis-number">{{ analysis.deduction_carry_early_hours_text }}</strong>، وتأخير صباحي: <strong class="analysis-number">{{ analysis.deduction_carry_late_hours_text }}</strong>.</div>
-    <div class="analysis-line">التوصية:
-      {% if analysis.deduction_status == 'FINAL' %}
-      تم تنفيذ الخصم النهائي بمقدار <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم، بإجمالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong>، ويُرحّل المتبقي بعد التسوية.
-      {% elif analysis.deduction_status == 'DRAFT' %}
-      تم إعداد خصم إجازة بمقدار <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم في كشف المعاينة، لكنه غير نهائي ولا يُخصم الرصيد فعلياً قبل اعتماد الكشف؛ المستحق الحالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong> ويُرحّل بعد الاعتماد.
-      {% else %}
-      لا يوجد كشف خصم معتمد أو معاينة مرتبطة بهذا الموظف لهذا الشهر. المستحق الحالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong>، ويُرحّل بعد اعتماد كشف الخصم.
-      {% endif %}
-    </div>
+    <div class="analysis-line">أيام الخصم من رصيد الموظف: <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم — خروج مبكر وتأخير صباحي، الترحيل للشهر القادم: <strong class="analysis-number">{{ analysis.deduction_carry_late_early_hours_text }}</strong>.</div>
+    <div class="analysis-line">التوصية: خصم إجازة بمقدار <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم — رصيد الإجازات السنوي: <strong class="analysis-number">{{ analysis.annual_leave_balance_text }}</strong>.</div>
   </section>
 
   <section class="analysis-section">
     <h3>ثانياً: بند توصية الشؤون الإدارية</h3>
     <div class="analysis-line">التأخير الكلي <strong class="analysis-number">{{ analysis.late_duration_text }}</strong></div>
-    <div class="analysis-line">التأخير المبرر <strong class="analysis-number">{{ analysis.justified_late_duration_text }}</strong> — خروج مبكر مبرر <strong class="analysis-number">{{ analysis.justified_early_duration_text }}</strong></div>
+    <div class="analysis-line">التأخير المبرر (نماذج معتمدة من الأمين العام) <strong class="analysis-number">{{ analysis.justified_late_duration_text }}</strong> — خروج مبكر مبرر <strong class="analysis-number">{{ analysis.justified_early_duration_text }}</strong></div>
     <div class="analysis-line">التأخير غير المبرر <strong class="analysis-number">{{ analysis.unjustified_late_duration_text }}</strong> يوزع حسب الحد المعتمد (<strong class="analysis-number">{{ analysis.unjustified_half_hour_threshold_text }}</strong>) إلى: أقل من نصف ساعة <strong class="analysis-number">{{ analysis.unjustified_under_half_duration_text }}</strong>، أكثر من نصف ساعة <strong class="analysis-number">{{ analysis.unjustified_over_half_duration_text }}</strong></div>
     <div class="analysis-line">التوصية: <span class="analysis-placeholder">........................................................</span></div>
     <div class="analysis-line">التأخير:</div>
     <div class="analysis-line">1- يوجد تأخير عن الدوام المعتمد (<strong class="analysis-number">{{ analysis.late_total }}</strong> دقيقة تأخير صباحي و<strong class="analysis-number">{{ analysis.early_total }}</strong> دقيقة خروج مبكر).</div>
     <div class="analysis-line">2- يوجد تأخير عن الحد المسموح به: <strong class="analysis-number">{{ analysis.above_limit_count }}</strong> مرة بقيمة <strong class="analysis-number">{{ analysis.above_limit_minutes }}</strong> دقيقة.</div>
-    <div class="analysis-line">غياب بدون إجازة: يوجد <strong class="analysis-number">{{ analysis.absent }}</strong> يوم.</div>
+    <div class="analysis-line">غياب بدون إجازة: يوجد <strong class="analysis-number">{{ analysis.deduction_absent_days }}</strong> يوم — التاريخ: <strong class="analysis-number">{{ analysis.absence_dates_text }}</strong>.</div>
     <div class="analysis-line">تأخير إجمالي: <strong class="analysis-number">{{ analysis.late_duration_text }}</strong></div>
-    <div class="analysis-line">تأخير مبرر: <strong class="analysis-number">{{ analysis.justified_late_duration_text }}</strong> — خروج مبكر مبرر: <strong class="analysis-number">{{ analysis.justified_early_duration_text }}</strong></div>
+    <div class="analysis-line">تأخير مبرر (نماذج معتمدة من الأمين العام): <strong class="analysis-number">{{ analysis.justified_late_duration_text }}</strong> — خروج مبكر مبرر: <strong class="analysis-number">{{ analysis.justified_early_duration_text }}</strong></div>
     <div class="analysis-line">تأخير غير مبرر: <strong class="analysis-number">{{ analysis.unjustified_late_duration_text }}</strong></div>
     <div class="analysis-line">تأخير أعلى من الحد المسموح به: <strong class="analysis-number">{{ analysis.above_limit_duration_text }}</strong> (<strong class="analysis-number">{{ analysis.above_limit_count }}</strong> مرة)</div>
     <div class="analysis-line">تأخير مبرر معتمد: <strong class="analysis-number">{{ analysis.approved_justified_duration_text }}</strong> (<strong class="analysis-number">{{ analysis.approved_justified_count }}</strong> مرة)</div>

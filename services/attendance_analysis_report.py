@@ -251,46 +251,32 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
         add_line(("عدد الدقائق للخروج المبكر: ", False), (analysis.get("early_duration_text") or "0", True), (" — خروج مبكر", False))
         add_line(("عدد الدقائق للمغادرات الشخصية: ", False), (analysis.get("private_duration_text") or "0", True), (" — المغادرات الشخصية", False))
         add_line(("عدد الدقائق للمغادرات الرسمية: ", False), (analysis.get("official_duration_text") or "0", True), (" — المغادرات الرسمية", False))
-        add_line(("بند الغياب (بدون إجازة أو دوام بدون بصمة أو دوام على خلاف جدول الدوام المعتمد): عدد الأيام ", False), (analysis.get("deduction_absent_days") or 0, True))
+        add_line(
+            ("بند الغياب غير المبرر: ", False),
+            (analysis.get("deduction_absent_days") or 0, True),
+            (" يوم — التاريخ: ", False),
+            (analysis.get("absence_dates_text") or "—", True),
+        )
         add_line(("بند التأخير والخروج المبكر والمغادرة الشخصية: إجمالي دقائق ", False), (analysis.get("deduction_chargeable_duration_text") or "0", True))
         add_line(
             ("أيام الخصم من رصيد الموظف: ", False),
             (f"{float(analysis.get('deduction_leave_days') or 0):.2f}", True),
-            (" يوم، الترحيل للشهر القادم - خروج مبكر: ", False),
-            (analysis.get("deduction_carry_early_hours_text") or "0 ساعة و00 دقيقة", True),
-            ("، وتأخير صباحي: ", False),
-            (analysis.get("deduction_carry_late_hours_text") or "0 ساعة و00 دقيقة", True),
+            (" يوم — خروج مبكر وتأخير صباحي، الترحيل للشهر القادم: ", False),
+            (analysis.get("deduction_carry_late_early_hours_text") or "0 ساعة و00 دقيقة", True),
             (".", False),
         )
-
-        status = analysis.get("deduction_status") or "NONE"
-        if status == "FINAL":
-            add_line(
-                ("التوصية: تم تنفيذ الخصم النهائي بمقدار ", False),
-                (f"{float(analysis.get('deduction_leave_days') or 0):.2f}", True),
-                (" يوم، بإجمالي ", False),
-                (analysis.get("deduction_chargeable_duration_text") or "0", True),
-                ("، ويُرحّل المتبقي بعد التسوية.", False),
-            )
-        elif status == "DRAFT":
-            add_line(
-                ("التوصية: تم إعداد خصم إجازة بمقدار ", False),
-                (f"{float(analysis.get('deduction_leave_days') or 0):.2f}", True),
-                (" يوم في كشف المعاينة، لكنه غير نهائي ولا يُخصم الرصيد فعلياً قبل اعتماد الكشف؛ المستحق الحالي ", False),
-                (analysis.get("deduction_chargeable_duration_text") or "0", True),
-                (" ويُرحّل بعد الاعتماد.", False),
-            )
-        else:
-            add_line(
-                ("التوصية: لا يوجد كشف خصم معتمد أو معاينة مرتبطة بهذا الموظف لهذا الشهر. المستحق الحالي ", False),
-                (analysis.get("deduction_chargeable_duration_text") or "0", True),
-                ("، ويُرحّل بعد اعتماد كشف الخصم.", False),
-            )
+        add_line(
+            ("التوصية: خصم إجازة بمقدار ", False),
+            (f"{float(analysis.get('deduction_leave_days') or 0):.2f}", True),
+            (" يوم — رصيد الإجازات السنوي: ", False),
+            (analysis.get("annual_leave_balance_text") or "غير متوفر", True),
+            (".", False),
+        )
 
         story.append(_paragraph("ثانياً: بند توصية الشؤون الإدارية", section))
         add_line(("التأخير الكلي ", False), (analysis.get("late_duration_text") or "0", True))
         add_line(
-            ("التأخير المبرر ", False), (analysis.get("justified_late_duration_text") or "0", True),
+            ("التأخير المبرر (نماذج معتمدة من الأمين العام) ", False), (analysis.get("justified_late_duration_text") or "0", True),
             (" — خروج مبكر مبرر ", False), (analysis.get("justified_early_duration_text") or "0", True),
         )
         add_line(
@@ -310,10 +296,16 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
             ("2- يوجد تأخير عن الحد المسموح به: ", False), (analysis.get("above_limit_count") or 0, True),
             (" مرة بقيمة ", False), (analysis.get("above_limit_minutes") or 0, True), (" دقيقة.", False),
         )
-        add_line(("غياب بدون إجازة: يوجد ", False), (analysis.get("absent") or 0, True), (" يوم.", False))
+        add_line(
+            ("غياب بدون إجازة: يوجد ", False),
+            (analysis.get("deduction_absent_days") or 0, True),
+            (" يوم — التاريخ: ", False),
+            (analysis.get("absence_dates_text") or "—", True),
+            (".", False),
+        )
         add_line(("تأخير إجمالي: ", False), (analysis.get("late_duration_text") or "0", True))
         add_line(
-            ("تأخير مبرر: ", False), (analysis.get("justified_late_duration_text") or "0", True),
+            ("تأخير مبرر (نماذج معتمدة من الأمين العام): ", False), (analysis.get("justified_late_duration_text") or "0", True),
             (" — خروج مبكر مبرر: ", False), (analysis.get("justified_early_duration_text") or "0", True),
         )
         add_line(("تأخير غير مبرر: ", False), (analysis.get("unjustified_late_duration_text") or "0", True))

@@ -15296,6 +15296,85 @@ def _attendance_analysis_deduction_item_for_user(user, start_day):
     return None, None
 
 
+def _attendance_analysis_delay_approved_by_secretary(case) -> bool:
+    """Return whether a delay form has the Secretary-General's approval."""
+    final_status = str(
+        getattr(case, "final_status", None)
+        or getattr(case, "case_status", None)
+        or ""
+    ).strip().upper()
+    if final_status == "APPROVED_BY_SECRETARY_GENERAL":
+        return True
+
+    secretary_ids = set()
+    try:
+        for value in attendance_delay_secretary_user_ids():
+            if value:
+                secretary_ids.add(int(value))
+    except (TypeError, ValueError):
+        pass
+    actor_ids = set()
+    for value in (
+        getattr(case, "final_decision_by_id", None),
+        getattr(case, "secretary_general_action_by_id", None),
+    ):
+        try:
+            if value:
+                actor_ids.add(int(value))
+        except (TypeError, ValueError):
+            continue
+    if final_status in {"APPROVED", "CLOSED"} and (
+        actor_ids.intersection(secretary_ids)
+        or (
+            final_status == "CLOSED"
+            and getattr(case, "secretary_general_action_by_id", None)
+        )
+    ):
+        return True
+
+    # Legacy workflow rows may not have the denormalized final actor. Check
+    # the completed Secretary-General step before treating the form as valid.
+    request_row = getattr(case, "workflow_request", None)
+    instance = getattr(request_row, "workflow_instance", None) if request_row else None
+    for step in getattr(instance, "steps", None) or ():
+        role_text = " ".join(
+            str(getattr(step, field, None) or "")
+            for field in ("approver_kind", "approver_role", "routing_label", "routing_node_label")
+        ).upper()
+        if "SECRETARY_GENERAL" not in role_text and "SECRETARY GENERAL" not in role_text:
+            continue
+        if (getattr(step, "status", None) or "").upper() != "APPROVED":
+            continue
+        decided_by_id = getattr(step, "decided_by_id", None)
+        try:
+            decided_by_id = int(decided_by_id) if decided_by_id else None
+        except (TypeError, ValueError):
+            decided_by_id = None
+        if not secretary_ids or (decided_by_id and decided_by_id in secretary_ids):
+            return True
+    return False
+
+
+def _attendance_analysis_annual_balance_text(user, year: int, leave_type_id=None) -> str:
+    """Render the employee's annual leave balance for the analysis report."""
+    try:
+        balance_type_id = leave_type_id or _permission_excess_leave_type_id()
+        if not balance_type_id:
+            return "غير متوفر"
+        leave_type = HRLeaveType.query.get(int(balance_type_id))
+        if not leave_type:
+            return "غير متوفر"
+        values = _leave_balance_display_values(int(user.id), leave_type, int(year))
+        remaining = float(values.get("remaining") or 0.0)
+        return f"{remaining:.2f} يوم"
+    except Exception:
+        current_app.logger.exception(
+            "Failed to calculate annual leave balance for attendance analysis user %s",
+            getattr(user, "id", None),
+        )
+        return "غير متوفر"
+
+
 def _attendance_analysis_time_text(value) -> str:
     if not value:
         return ""
@@ -15530,13 +15609,7 @@ def _attendance_analysis_employee_summary(
             .all()
         )
         for case in cases:
-            case_status = (getattr(case, "final_status", None) or getattr(case, "case_status", None) or "").upper()
-            workflow_status = (getattr(getattr(case, "workflow_request", None), "status", None) or "").upper()
-            approved = (
-                case_status in {"APPROVED", "CLOSED", "APPROVED_BY_SECRETARY_GENERAL"}
-                or workflow_status in {"APPROVED", "CLOSED"}
-            )
-            if approved:
+            if _attendance_analysis_delay_approved_by_secretary(case):
                 approved_justified_count += 1
                 case_day = str(getattr(case, "delay_day", "") or "")
                 approved_late_by_day[case_day] = approved_late_by_day.get(case_day, 0) + int(
@@ -15581,6 +15654,7 @@ def _attendance_analysis_employee_summary(
         "status": "",
         "run_id": None,
         "leave_days": 0.0,
+        "leave_type_id": None,
         "absent_days": absent,
         "chargeable_minutes": chargeable_minutes_before_deduction,
         "carry_departure": 0,
@@ -15594,6 +15668,7 @@ def _attendance_analysis_employee_summary(
                 "status": (run.status or "").upper(),
                 "run_id": int(run.id),
                 "leave_days": float(item.leave_deduction_days or 0),
+                "leave_type_id": int(item.deduction_leave_type_id) if item.deduction_leave_type_id else None,
                 "absent_days": int(item.absent_days or 0),
                 "chargeable_minutes": int(item.chargeable_minutes or 0),
                 "carry_departure": int(item.carry_departure_minutes or 0),
@@ -15615,35 +15690,31 @@ def _attendance_analysis_employee_summary(
     deduction_carry_early_hours_text = _attendance_analysis_hours_duration_text(
         deduction["carry_early"]
     )
-    if deduction["status"] == "FINAL":
-        recommendation = (
-            f"التوصية: تم خصم {deduction['leave_days']:.2f} يوم "
-            f"({chargeable_duration_text})، مع ترحيل "
-            f"{_attendance_analysis_duration_text(deduction['carry_departure'])} للمغادرات، و"
-            f"{_attendance_analysis_duration_text(deduction['carry_late'])} للتأخير، و"
-            f"{_attendance_analysis_duration_text(deduction['carry_early'])} للخروج المبكر."
-        )
-    elif deduction["status"] == "DRAFT":
-        recommendation = (
-            f"التوصية: تم إعداد خصم إجازة بمقدار {deduction['leave_days']:.2f} يوم "
-            f"في كشف المعاينة (غير نهائي؛ لا يُخصم الرصيد فعلياً قبل اعتماد الكشف)، "
-            f"بإجمالي {chargeable_duration_text}، مع ترحيل "
-            f"{_attendance_analysis_duration_text(deduction['carry_departure'])} للمغادرات، و"
-            f"{_attendance_analysis_duration_text(deduction['carry_late'])} للتأخير، و"
-            f"{_attendance_analysis_duration_text(deduction['carry_early'])} للخروج المبكر."
-        )
-    else:
-        recommendation = (
-            f"التوصية: لا يوجد كشف خصم معتمد أو معاينة مرتبطة بهذا الموظف لهذا الشهر. المستحق الحالي "
-            f"{chargeable_duration_text}، ويُرحّل بعد اعتماد كشف الخصم."
-        )
+    deduction_carry_late_early_minutes = max(0, int(deduction["carry_late"] or 0)) + max(
+        0, int(deduction["carry_early"] or 0)
+    )
+    deduction_carry_late_early_hours_text = _attendance_analysis_hours_duration_text(
+        deduction_carry_late_early_minutes
+    )
+    annual_leave_balance_text = _attendance_analysis_annual_balance_text(
+        user,
+        start_day.year,
+        deduction.get("leave_type_id"),
+    )
+    recommendation = (
+        f"التوصية: خصم إجازة بمقدار {deduction['leave_days']:.2f} يوم — "
+        f"رصيد الإجازات السنوي: {annual_leave_balance_text}."
+    )
+    leave_balance_verification = f"رصيد الإجازات السنوي المتبقي: {annual_leave_balance_text}"
 
-    if deduction["status"] == "FINAL":
-        leave_balance_verification = "تم التحقق من الخصم ضمن كشف رصيد الإجازات المعتمد."
-    elif deduction["status"] == "DRAFT":
-        leave_balance_verification = "كشف الخصم مُعدّ وقيد الاعتماد، ولم يُثبت الخصم نهائياً بعد."
-    else:
-        leave_balance_verification = "لم يتم اعتماد كشف الخصم لهذا الشهر بعد."
+    absence_dates = sorted(
+        {
+            str(row.get("day") or "").strip()
+            for row in rows
+            if (row.get("category") or "").upper() == "ABSENT" and row.get("day")
+        }
+    )
+    absence_dates_text = "، ".join(absence_dates) if absence_dates else "—"
 
     note = (
         f"ملاحظة: إجمالي عدد أيام دوام الموظف خلال شهر {month_label} هو {workday_total} يوم، "
@@ -15664,11 +15735,13 @@ def _attendance_analysis_employee_summary(
         f"2- يوجد تأخير عن الحد المسموح به: {above_limit_count} مرة بقيمة {above_limit_minutes} دقيقة"
         + ("، والذي يستوجب توصية الشؤون الإدارية." if above_limit_count else ".")
     )
-    absence_text = f"غياب بدون إجازة: يوجد {absent} يوم."
+    absence_text = (
+        f"بند الغياب غير المبرر: يوجد {deduction['absent_days']} يوم — "
+        f"التاريخ: {absence_dates_text}."
+    )
     final_numbers_text = (
         f"أيام الخصم من رصيد الموظف: {deduction['leave_days']:.2f} يوم\n"
-        f"الترحيل للشهر القادم: خروج مبكر {deduction_carry_early_hours_text}، "
-        f"تأخير صباحي {deduction_carry_late_hours_text}\n"
+        f"خروج مبكر وتأخير صباحي — الترحيل للشهر القادم: {deduction_carry_late_early_hours_text}\n"
         f"تأخير إجمالي: {late_total} دقيقة\n"
         f"تأخير مبرر: {justified_late} دقيقة — خروج مبكر مبرر: {justified_early} دقيقة\n"
         f"تأخير غير مبرر: {unjustified_late} دقيقة\n"
@@ -15726,15 +15799,19 @@ def _attendance_analysis_employee_summary(
         "deduction_status": deduction["status"] or "NONE",
         "deduction_run_id": deduction["run_id"],
         "deduction_leave_days": deduction["leave_days"],
+        "deduction_leave_type_id": deduction["leave_type_id"],
         "deduction_absent_days": deduction["absent_days"],
         "deduction_chargeable_minutes": deduction["chargeable_minutes"],
         "deduction_chargeable_duration_text": chargeable_duration_text,
         "deduction_carry_late_hours_text": deduction_carry_late_hours_text,
         "deduction_carry_early_hours_text": deduction_carry_early_hours_text,
+        "deduction_carry_late_early_hours_text": deduction_carry_late_early_hours_text,
         "deduction_carry_departure": deduction["carry_departure"],
         "deduction_carry_late": deduction["carry_late"],
         "deduction_carry_early": deduction["carry_early"],
         "unjustified_half_hour_threshold_text": _ATTENDANCE_ANALYSIS_HALF_HOUR_THRESHOLD_TEXT,
+        "annual_leave_balance_text": annual_leave_balance_text,
+        "absence_dates_text": absence_dates_text,
         "leave_balance_verification": leave_balance_verification,
         "note": note,
         "values_text": values_text,
@@ -15956,11 +16033,10 @@ def _attendance_analysis_excel_response(payload: dict):
                 ["الخروج المبكر", analysis["early_duration_text"]],
                 ["المغادرات الشخصية", analysis["private_duration_text"]],
                 ["المغادرات الرسمية", analysis["official_duration_text"]],
-                ["بند الغياب للخصم الآلي", analysis["deduction_absent_days"]],
+                ["بند الغياب غير المبرر", f"{analysis['deduction_absent_days']} يوم — التاريخ: {analysis['absence_dates_text']}"],
                 ["إجمالي دقائق الخصم الآلي", analysis["deduction_chargeable_duration_text"]],
-                ["أيام الخصم من رصيد الموظف", f"{float(analysis['deduction_leave_days'] or 0):.2f} يوم"],
-                ["ترحيل الخروج المبكر للشهر القادم", analysis["deduction_carry_early_hours_text"]],
-                ["ترحيل التأخير الصباحي للشهر القادم", analysis["deduction_carry_late_hours_text"]],
+                ["أيام الخصم من رصيد الموظف", f"{float(analysis['deduction_leave_days'] or 0):.2f} يوم — خروج مبكر وتأخير صباحي، الترحيل للشهر القادم: {analysis['deduction_carry_late_early_hours_text']}"],
+                ["رصيد الإجازات السنوي", analysis["annual_leave_balance_text"]],
                 ["التأخير غير المبرر", analysis["unjustified_late_duration_text"]],
                 [
                     f"أقل من نصف ساعة (حد {_ATTENDANCE_ANALYSIS_HALF_HOUR_THRESHOLD_TEXT})",
