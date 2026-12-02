@@ -677,6 +677,11 @@ def _attendance_delay_access_allowed():
     """
     if not current_user.is_authenticated:
         return False
+    # SUPER_ADMIN is a system-wide role and must be able to manage every
+    # attendance-delay notice, even when the account has no HR/report
+    # permission rows or is not one of the configured workflow participants.
+    if _is_super_admin():
+        return True
     try:
         if current_user.has_perm(HR_REPORTS_VIEW):
             return True
@@ -12129,6 +12134,8 @@ def _attendance_delay_report_cases():
 
 
 def _attendance_delay_case_is_secretary(case, user_id: int | None = None) -> bool:
+    if _is_super_admin():
+        return True
     try:
         actor_id = int(user_id or current_user.id)
     except (TypeError, ValueError, AttributeError):
@@ -12262,9 +12269,15 @@ def hr_attendance_delay_case(case_id):
         audit_rows=audit_rows,
         secretary_ids=attendance_delay_secretary_user_ids(),
         admin_finance_users=attendance_delay_admin_finance_users(),
-        can_employee=int(case.employee_id or 0) == int(current_user.id),
+        can_employee=(
+            int(case.employee_id or 0) == int(current_user.id)
+            or _is_super_admin()
+        ),
         can_secretary=_attendance_delay_case_is_secretary(case),
-        can_assignee=int(getattr(case, "current_assignee_id", 0) or 0) == int(current_user.id),
+        can_assignee=(
+            int(getattr(case, "current_assignee_id", 0) or 0) == int(current_user.id)
+            or _is_super_admin()
+        ),
         can_hr=_attendance_delay_access_allowed(),
     )
 
@@ -12482,7 +12495,7 @@ def hr_attendance_delay_start(summary_id):
 def hr_attendance_delay_respond(case_id):
     """Receive the employee's official justification and send it to SG."""
     case = HRAttendanceDelayRequest.query.get_or_404(case_id)
-    if int(case.employee_id or 0) != int(current_user.id):
+    if int(case.employee_id or 0) != int(current_user.id) and not _is_super_admin():
         abort(403)
     req_row = case.workflow_request
     inst = WorkflowInstance.query.filter_by(request_id=req_row.id).first()
@@ -12796,7 +12809,10 @@ def hr_attendance_delay_administrative_action(case_id):
     req_row = case.workflow_request
     if WorkflowInstance.query.filter_by(request_id=req_row.id).first():
         return redirect(url_for('workflow.view_request', request_id=req_row.id))
-    if int(getattr(case, "current_assignee_id", 0) or 0) != int(current_user.id):
+    if (
+        not _is_super_admin()
+        and int(getattr(case, "current_assignee_id", 0) or 0) != int(current_user.id)
+    ):
         abort(403)
     status = (getattr(case, "case_status", None) or "").upper()
     if status != ATTENDANCE_DELAY_CASE_ASSIGNED_ADMIN_FINANCE:

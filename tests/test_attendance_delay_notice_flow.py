@@ -74,6 +74,12 @@ class AttendanceDelayNoticeFlowTests(unittest.TestCase):
         db.create_all()
         self.client = self.app.test_client()
         self.admin = User(email="notice-admin@example.test", name="Notice HR", password_hash="x", role="SUPER_ADMIN")
+        self.super_admin = User(
+            email="notice-second-super-admin@example.test",
+            name="Second Super Admin",
+            password_hash="x",
+            role="SUPER_ADMIN",
+        )
         self.secretary = User(email="notice-secretary@example.test", name="Notice Secretary", password_hash="x", role="GENERAL_SECRETARY")
         self.employee = User(email="notice-employee@example.test", name="Notice Employee", password_hash="x", role="EMPLOYEE")
         self.assignee = User(
@@ -83,7 +89,7 @@ class AttendanceDelayNoticeFlowTests(unittest.TestCase):
             role="EMPLOYEE",
             job_title="موظف الشؤون الإدارية والمالية",
         )
-        db.session.add_all((self.admin, self.secretary, self.employee, self.assignee))
+        db.session.add_all((self.admin, self.super_admin, self.secretary, self.employee, self.assignee))
         db.session.flush()
         db.session.add(EmployeeFile(user_id=self.employee.id, employee_no="N-100"))
         self.summary = AttendanceDailySummary(
@@ -175,6 +181,57 @@ class AttendanceDelayNoticeFlowTests(unittest.TestCase):
             ]
         )
         self.assertIn("ازدحام مروري طارئ", document_text)
+
+    def test_super_admin_can_manage_any_standalone_delay_notice(self):
+        self._login(self.admin)
+        started = self.client.post(
+            f"/portal/hr/reports/attendance/delay/{self.summary.id}/start",
+        )
+        self.assertEqual(started.status_code, 302)
+        case = HRAttendanceDelayRequest.query.one()
+
+        # This super admin did not initiate the notice and is not configured
+        # as the secretary or administrative assignee.
+        self._login(self.super_admin)
+        opened = self.client.get(f"/portal/hr/attendance/delay/{case.id}")
+        self.assertEqual(opened.status_code, 200)
+        self.assertIn(b'name="reason"', opened.data)
+
+        submitted = self.client.post(
+            f"/portal/hr/reports/attendance/delay/{case.id}/respond",
+            data={"reason": "Reviewed by super admin", "has_document": "NO"},
+        )
+        self.assertEqual(submitted.status_code, 302)
+        db.session.refresh(case)
+        self.assertEqual(case.case_status, "PENDING_SECRETARY_GENERAL")
+
+        assigned = self.client.post(
+            f"/portal/hr/attendance/delay/{case.id}/secretary-action",
+            data={
+                "action": "ASSIGN",
+                "assignee_id": str(self.assignee.id),
+                "note": "Forwarded for administrative review",
+            },
+        )
+        self.assertEqual(assigned.status_code, 302)
+        db.session.refresh(case)
+        self.assertEqual(case.case_status, "ASSIGNED_ADMIN_FINANCE")
+
+        action = self.client.post(
+            f"/portal/hr/attendance/delay/{case.id}/administrative-action",
+            data={"note": "Reviewed by super admin."},
+        )
+        self.assertEqual(action.status_code, 302)
+        db.session.refresh(case)
+        self.assertEqual(case.case_status, "RETURNED_TO_SECRETARY_GENERAL")
+
+        closed = self.client.post(
+            f"/portal/hr/attendance/delay/{case.id}/secretary-action",
+            data={"action": "CLOSE", "note": "Closed by super admin."},
+        )
+        self.assertEqual(closed.status_code, 302)
+        db.session.refresh(case)
+        self.assertEqual(case.case_status, "CLOSED")
 
     def test_detailed_collection_pdf_is_removed_and_summary_remains(self):
         self._login(self.admin)
