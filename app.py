@@ -2642,8 +2642,10 @@ def _handle_404(err):
 # Timeclock file auto-sync (optional): polls the configured server file and syncs
 # attendance events when it changes. Can be controlled from Portal → Admin → Integrations.
 #
-# Flask 3 removed before_first_request; and some environments may not have before_serving.
-# We start jobs on the first real request, once per process.
+# Flask 3 removed before_first_request; and some environments may not have
+# before_serving.  The production entry point primes these workers before
+# Waitress accepts traffic, while other launchers keep the first-request
+# fallback below.
 try:
     from portal.timeclock_auto import start_timeclock_auto_sync
     from portal.hr_alerts_job import start_hr_alerts_job
@@ -2655,12 +2657,36 @@ try:
     from jobs.user_calendar_reminder_job import start_user_calendar_reminder_job
 
     _jobs_started = False
+    _background_jobs = (
+        ("workflow task email", start_workflow_task_email_job),
+        ("user calendar reminders", start_user_calendar_reminder_job),
+        ("workflow delay summary", start_workflow_delay_summary_job),
+        ("automatic backup", start_automatic_backup_job),
+        ("timeclock sync", start_timeclock_auto_sync),
+        ("HR alerts", start_hr_alerts_job),
+        ("correspondence deadlines", start_correspondence_deadline_job),
+        ("transport licence alerts", start_transport_license_alerts_job),
+    )
 
-    @app.before_request
-    def _start_jobs_once():
+    def start_background_jobs_once():
+        """Start maintenance workers without making a user request wait."""
         global _jobs_started
         if _jobs_started:
             return
+        _jobs_started = True
+        # Start email delivery first and isolate every worker.  A failure in
+        # an unrelated maintenance/alerts worker must not prevent the
+        # attendance report scheduler from starting in a long-lived WSGI
+        # process.
+        for job_name, starter in _background_jobs:
+            try:
+                starter(app)
+            except Exception:
+                # Keep serving even if one background job fails.
+                app.logger.exception("Failed to start %s background job", job_name)
+
+    @app.before_request
+    def _start_jobs_once():
         # Only start on real endpoints (avoid static assets if desired)
         try:
             from flask import request
@@ -2668,28 +2694,7 @@ try:
                 return
         except Exception:
             pass
-
-        _jobs_started = True
-        # Start email delivery first and isolate every worker.  A failure in
-        # an unrelated maintenance/alerts worker must not prevent the
-        # attendance report scheduler from starting in a long-lived WSGI
-        # process.
-        background_jobs = (
-            ("workflow task email", start_workflow_task_email_job),
-            ("user calendar reminders", start_user_calendar_reminder_job),
-            ("workflow delay summary", start_workflow_delay_summary_job),
-            ("automatic backup", start_automatic_backup_job),
-            ("timeclock sync", start_timeclock_auto_sync),
-            ("HR alerts", start_hr_alerts_job),
-            ("correspondence deadlines", start_correspondence_deadline_job),
-            ("transport licence alerts", start_transport_license_alerts_job),
-        )
-        for job_name, starter in background_jobs:
-            try:
-                starter(app)
-            except Exception:
-                # Keep serving even if one background job fails.
-                app.logger.exception("Failed to start %s background job", job_name)
+        start_background_jobs_once()
 except Exception as _e:
     # Don't fail the whole app if background job wiring fails
     app.logger.exception("Failed to wire background jobs: %s", _e)
@@ -2737,6 +2742,11 @@ def load_user(user_id):
             options=(
                 lazyload(User.permissions),
                 lazyload(User.employee_file),
+                # ``FilePermission.user`` creates this reverse collection
+                # with select-in loading.  It is not needed by authentication
+                # or the Portal shell, and loading it on every request adds a
+                # full extra query before the requested view starts.
+                lazyload(User.shared_files),
             ),
         )
 

@@ -899,6 +899,20 @@ def _safe_count(qry):
         return 0
 
 
+def _safe_count_column(qry, column) -> int:
+    """Count one indexed column without materializing a subquery.
+
+    ``Query.count()`` wraps the complete ORM select in a subquery.  That is
+    useful for arbitrary joined/distinct queries, but it is unnecessarily
+    expensive for the small navigation badges and admin counters, especially
+    when their filters are already covered by an index.
+    """
+    try:
+        return int(qry.order_by(None).with_entities(func.count(column)).scalar() or 0)
+    except Exception:
+        return 0
+
+
 # ======================
 # Portal Excel utilities (standard export/import)
 # ======================
@@ -1631,26 +1645,39 @@ def _inject_portal_context():
         my_pending = int(cached_my_pending)
     else:
         try:
-            my_pending = _safe_count(PortalAccessRequest.query.filter(PortalAccessRequest.user_id == current_user.id, PortalAccessRequest.status == 'PENDING'))
+            my_pending = _safe_count_column(
+                PortalAccessRequest.query.filter(
+                    PortalAccessRequest.user_id == current_user.id,
+                    PortalAccessRequest.status == 'PENDING',
+                ),
+                PortalAccessRequest.id,
+            )
         except Exception:
             my_pending = 0
 
     try:
-        if current_user.has_perm(PORTAL_ADMIN_PERMISSIONS_MANAGE):
-            access_pending = _safe_count(PortalAccessRequest.query.filter(PortalAccessRequest.status == 'PENDING'))
+        cached_admin_pending = getattr(g, '_portal_admin_access_pending', None)
+        if cached_admin_pending is not None:
+            access_pending = int(cached_admin_pending)
+        elif current_user.has_perm(PORTAL_ADMIN_PERMISSIONS_MANAGE):
+            access_pending = _safe_count_column(
+                PortalAccessRequest.query.filter(PortalAccessRequest.status == 'PENDING'),
+                PortalAccessRequest.id,
+            )
     except Exception:
         access_pending = 0
 
     # Portal notifications badge (reuse global Notification table)
     notif_unread = 0
     try:
-        notif_unread = _safe_count(
+        notif_unread = _safe_count_column(
             Notification.query
             .filter(Notification.user_id == current_user.id)
             .filter(Notification.is_mirror.is_(False))
             .filter(Notification.source == 'portal')
             .filter(Notification.is_read == False)  # noqa: E712
-            .filter(Notification.is_visible.is_(True))
+            .filter(Notification.is_visible.is_(True)),
+            Notification.id,
         )
     except Exception:
         notif_unread = 0
@@ -1667,18 +1694,20 @@ def _inject_portal_context():
         try:
             now = datetime.utcnow()
             week_to = now + timedelta(days=7)
-            meetings_week_count = _safe_count(
+            meetings_week_count = _safe_count_column(
                 _meeting_visible_query(PortalMeeting.query)
                 .filter(PortalMeeting.status == 'SCHEDULED')
                 .filter(PortalMeeting.start_at >= now)
-                .filter(PortalMeeting.start_at < week_to)
+                .filter(PortalMeeting.start_at < week_to),
+                PortalMeeting.id,
             )
-            meeting_tasks_open = _safe_count(
+            meeting_tasks_open = _safe_count_column(
                 PortalMeetingTask.query
                 .join(PortalMeeting, PortalMeeting.id == PortalMeetingTask.meeting_id)
                 .filter(PortalMeetingTask.assignee_user_id == current_user.id)
                 .filter(PortalMeetingTask.status.in_(('OPEN', 'IN_PROGRESS')))
-                .filter(_meeting_access_condition(current_user.id))
+                .filter(_meeting_access_condition(current_user.id)),
+                PortalMeetingTask.id,
             )
         except Exception:
             meetings_week_count = 0
@@ -47546,7 +47575,10 @@ def portal_admin_dashboard():
     pending_access = 0
     try:
         if current_user.has_perm(PORTAL_ADMIN_PERMISSIONS_MANAGE):
-            pending_access = _safe_count(PortalAccessRequest.query.filter(PortalAccessRequest.status == 'PENDING'))
+            pending_access = _safe_count_column(
+                PortalAccessRequest.query.filter(PortalAccessRequest.status == 'PENDING'),
+                PortalAccessRequest.id,
+            )
     except Exception:
         pending_access = 0
 
@@ -47615,6 +47647,10 @@ def portal_admin_dashboard():
         "portal.portal_admin_integrations",
     )
 
+    # The shared portal context processor also exposes this badge in the top
+    # navigation.  Reuse the value instead of issuing the same COUNT query a
+    # second time while the template is rendered.
+    g._portal_admin_access_pending = int(pending_access or 0)
     return render_template("portal/admin/index.html", cards=cards, pending_access=pending_access)
 
 

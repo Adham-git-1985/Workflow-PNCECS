@@ -4,14 +4,13 @@ import os
 
 from waitress import serve
 
-from app import app
-from jobs.backup_job import start_automatic_backup_job
-from jobs.workflow_task_email_job import start_workflow_task_email_job
+from app import app, start_background_jobs_once
 
 
 if __name__ == "__main__":
-    start_automatic_backup_job(app)
-    start_workflow_task_email_job(app)
+    # Prime all maintenance workers before Waitress accepts the first user
+    # request.  This keeps service startup cost out of the Portal navigation.
+    start_background_jobs_once()
     serve(
         app,
         host=os.getenv("APP_HOST", "10.10.10.204"),
