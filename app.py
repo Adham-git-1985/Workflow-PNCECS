@@ -12,6 +12,7 @@ from flask_migrate import Migrate
 from flask_wtf.csrf import generate_csrf
 from sqlalchemy import and_, func, event, or_
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import lazyload
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 import io
@@ -2724,7 +2725,20 @@ def load_user(user_id):
 
     # Load user safely
     try:
-        user = db.session.get(User, uid)
+        # User.permissions and User.employee_file use select-in loading at the
+        # model level.  That is useful for screens that need the full user
+        # graph, but it makes every authenticated request load both related
+        # tables before the requested view can start.  Keep those relationships
+        # available through normal lazy loading and let permission checks or
+        # the specific view load them only when needed.
+        user = db.session.get(
+            User,
+            uid,
+            options=(
+                lazyload(User.permissions),
+                lazyload(User.employee_file),
+            ),
+        )
 
         if user is None:
             logger.warning(f"user_loader: user not found (id={uid})")
