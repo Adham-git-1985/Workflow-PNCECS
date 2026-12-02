@@ -331,3 +331,107 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
 
     doc.build(story)
     return buffer.getvalue()
+
+
+def build_attendance_analysis_summary_pdf(payload: dict) -> bytes:
+    """Build a compact, all-employees attendance-analysis summary PDF."""
+    regular, bold = _register_fonts()
+    body = ParagraphStyle(
+        "AttendanceAnalysisSummaryPdfBody",
+        fontName=regular,
+        fontSize=6.4,
+        leading=8,
+        alignment=TA_RIGHT,
+        wordWrap="RTL",
+    )
+    header = ParagraphStyle(
+        "AttendanceAnalysisSummaryPdfHeader",
+        parent=body,
+        fontName=bold,
+        alignment=TA_CENTER,
+        textColor=colors.white,
+    )
+    title = ParagraphStyle(
+        "AttendanceAnalysisSummaryPdfTitle",
+        parent=body,
+        fontName=bold,
+        fontSize=15,
+        leading=18,
+        alignment=TA_CENTER,
+        textColor=colors.HexColor("#3d2a70"),
+        spaceAfter=3,
+    )
+    buffer = __import__("io").BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=landscape(A4),
+        rightMargin=10 * mm,
+        leftMargin=10 * mm,
+        topMargin=10 * mm,
+        bottomMargin=10 * mm,
+    )
+    story = [
+        _paragraph(payload.get("report_title") or "تحليل دوام الموظفين", title),
+        _paragraph(
+            f"الفترة: {payload.get('from_date') or '—'} — {payload.get('to_date') or '—'} | "
+            f"{payload.get('selected_scope') or 'جميع الموظفين'}",
+            body,
+        ),
+        Spacer(1, 4),
+    ]
+    headers = [
+        "الموظف", "الرقم", "أيام الدوام", "حاضر", "مجاز", "غياب بدون عذر",
+        "تاريخ الغياب", "عن بُعد", "مهمة رسمية", "التأخير الصباحي",
+        "الخروج المبكر", "المغادرات الشخصية", "أيام الخصم", "الترحيل",
+        "التأخير المبرر", "التأخير غير المبرر", "الرصيد بعد الخصم",
+    ]
+    table_rows = [[_paragraph(value, header) for value in headers]]
+    for analysis in payload.get("analysis_rows") or []:
+        table_rows.append([
+            _paragraph(analysis.get("employee_name") or "—", body),
+            _paragraph(analysis.get("employee_no") or "—", body),
+            _paragraph(analysis.get("workday_total") or 0, body),
+            _paragraph(analysis.get("present") or 0, body),
+            _paragraph(analysis.get("leave") or 0, body),
+            _paragraph(analysis.get("deduction_absent_days") or 0, body),
+            _paragraph(analysis.get("absence_dates_text") or "—", body),
+            _paragraph(analysis.get("remote") or 0, body),
+            _paragraph(analysis.get("official_duty") or 0, body),
+            _paragraph(analysis.get("late_duration_text") or "0", body),
+            _paragraph(analysis.get("early_duration_text") or "0", body),
+            _paragraph(analysis.get("private_duration_text") or "0", body),
+            _paragraph(f"{float(analysis.get('deduction_leave_days') or 0):.2f} يوم", body),
+            _paragraph(analysis.get("deduction_carry_late_early_hours_text") or "0 ساعة و00 دقيقة", body),
+            _paragraph(analysis.get("justified_late_duration_text") or "0", body),
+            _paragraph(analysis.get("unjustified_late_duration_text") or "0", body),
+            _paragraph(analysis.get("annual_leave_balance_text") or "غير متوفر", body),
+        ])
+    if len(table_rows) == 1:
+        table_rows.append([_paragraph("لا توجد بيانات.", body)] + [""] * (len(headers) - 1))
+
+    table = Table(
+        table_rows,
+        colWidths=[78, 32, 28, 25, 25, 30, 45, 28, 30, 50, 50, 50, 40, 55, 45, 50, 48],
+        repeatRows=1,
+        hAlign="RIGHT",
+    )
+    style_commands = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#3d2a70")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cfd5df")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (1, 1), (-1, -1), "CENTER"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 2),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+    ]
+    for row_index in range(1, len(table_rows)):
+        if row_index % 2 == 0:
+            style_commands.append(
+                ("BACKGROUND", (0, row_index), (-1, row_index), colors.HexColor("#fafbfc"))
+            )
+    table.setStyle(TableStyle(style_commands))
+    story.append(table)
+    doc.build(story)
+    return buffer.getvalue()

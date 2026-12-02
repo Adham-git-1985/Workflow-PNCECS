@@ -42,6 +42,18 @@
   .analysis-line { line-height: 1.65; }
   .analysis-number { font-weight: 700; }
   .analysis-placeholder { letter-spacing: .04em; }
+  .analysis-summary-table { width: 100%; table-layout: fixed; font-size: 6.8pt; }
+  .analysis-summary-table th,
+  .analysis-summary-table td {
+    padding: 1.2mm .7mm;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    vertical-align: middle;
+  }
+  .analysis-summary-table th { color: #fff; background: #3d2a70; }
+  .analysis-summary-table tbody tr:nth-child(even) { background: #fafbfc; }
+  .analysis-summary-table tbody td:not(:first-child) { font-weight: 700; }
 </style>
 {% endblock %}
 {% block report %}
@@ -50,9 +62,10 @@
     <h1>{{ print_title }}</h1>
     <div class="report-subtitle">الفترة: {{ from_date }} — {{ to_date }}<br>{{ selected_scope }}</div>
   </div>
-  <div class="report-count"><strong>{{ flat_rows|length }}</strong><span>سجل</span></div>
+  <div class="report-count"><strong>{{ analysis_rows|length if analysis_only else flat_rows|length }}</strong><span>{{ 'موظف' if analysis_only else 'سجل' }}</span></div>
 </header>
 
+{% if not analysis_only %}
 <table class="analysis-table compact">
   <thead>
     <tr>
@@ -108,6 +121,61 @@
     {% endif %}
   </tbody>
 </table>
+{% endif %}
+
+{% if analysis_rows and not employee_analysis and analysis_only %}
+<section class="analysis-box">
+  <h2>تحليل الدوام لجميع الموظفين</h2>
+  <table class="analysis-summary-table compact">
+    <thead>
+      <tr>
+        <th>الموظف</th>
+        <th>الرقم</th>
+        <th>أيام الدوام</th>
+        <th>حاضر</th>
+        <th>مجاز</th>
+        <th>غياب بدون عذر</th>
+        <th>تاريخ الغياب</th>
+        <th>عن بُعد</th>
+        <th>مهمة رسمية</th>
+        <th>التأخير الصباحي</th>
+        <th>الخروج المبكر</th>
+        <th>المغادرات الشخصية</th>
+        <th>أيام الخصم</th>
+        <th>الترحيل</th>
+        <th>التأخير المبرر</th>
+        <th>التأخير غير المبرر</th>
+        <th>الرصيد بعد الخصم</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in analysis_rows %}
+      <tr>
+        <td>{{ row.employee_name }}</td>
+        <td>{{ row.employee_no or '—' }}</td>
+        <td>{{ row.workday_total }}</td>
+        <td>{{ row.present }}</td>
+        <td>{{ row.leave }}</td>
+        <td>{{ row.deduction_absent_days }}</td>
+        <td>{{ row.absence_dates_text }}</td>
+        <td>{{ row.remote }}</td>
+        <td>{{ row.official_duty }}</td>
+        <td>{{ row.late_duration_text }}</td>
+        <td>{{ row.early_duration_text }}</td>
+        <td>{{ row.private_duration_text }}</td>
+        <td>{{ '%.2f'|format(row.deduction_leave_days) }} يوم</td>
+        <td>{{ row.deduction_carry_late_early_hours_text }}</td>
+        <td>{{ row.justified_late_duration_text }}</td>
+        <td>{{ row.unjustified_late_duration_text }}</td>
+        <td>{{ row.annual_leave_balance_text }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="17" class="center muted">لا توجد بيانات تحليل.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
 
 {% if analysis %}
 <section class="analysis-box">

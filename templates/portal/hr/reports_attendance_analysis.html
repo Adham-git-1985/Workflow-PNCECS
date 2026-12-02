@@ -1,8 +1,8 @@
 {% extends "portal/hr/base.html" %}
 {% block title %}{{ 'تحليل دوام الموظف' if employee_analysis else 'تقرير تحليل الدوام' }}{% endblock %}
 {% block hr_content %}
-{% set current_print_url = employee_print_url if employee_analysis else print_url %}
-{% set current_pdf_url = employee_pdf_url if employee_analysis else pdf_url %}
+{% set current_print_url = analysis_print_url if employee_analysis else general_print_url %}
+{% set current_pdf_url = analysis_pdf_url if employee_analysis else general_pdf_url %}
 <style>
   .attendance-analysis-table { width: 100%; table-layout: fixed; }
   .attendance-analysis-table th,
@@ -44,6 +44,17 @@
   .analysis-line { line-height: 1.9; }
   .analysis-number { font-weight: 800; color: #1f2937; }
   .analysis-placeholder { letter-spacing: .04em; }
+  .attendance-analysis-summary-table { width: 100%; table-layout: fixed; font-size: .78rem; }
+  .attendance-analysis-summary-table th,
+  .attendance-analysis-summary-table td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    vertical-align: middle;
+  }
+  .attendance-analysis-summary-table th { background: #3d2a70; color: #fff; }
+  .attendance-analysis-summary-table tbody tr:nth-child(even) { background: #fafbfc; }
+  .attendance-analysis-summary-table tbody td:not(:first-child) { font-weight: 700; }
 </style>
 
 <div class="bg-white rounded-3 shadow-sm p-4">
@@ -57,13 +68,15 @@
       {% if employee_analysis %}
       <a class="btn btn-outline-primary" href="{{ report_url }}"><i class="bi bi-table"></i> التقرير العام</a>
       {% endif %}
-      {% if can_import and not employee_analysis %}
-      <a class="btn btn-outline-primary" href="{{ url_for('portal.hr_attendance_import') }}"><i class="bi bi-upload"></i> استيراد الدوام</a>
+      <a class="btn btn-outline-dark" target="_blank" rel="noopener" href="{{ current_print_url }}"><i class="bi bi-printer"></i> {{ 'طباعة تحليل الموظف' if employee_analysis else 'طباعة الدوام العام' }}</a>
+      <a class="btn btn-outline-danger" target="_blank" rel="noopener" href="{{ current_pdf_url }}"><i class="bi bi-file-earmark-pdf"></i> {{ 'PDF تحليل الموظف' if employee_analysis else 'PDF الدوام العام' }}</a>
+      {% if not employee_analysis %}
+      <a class="btn btn-outline-dark" target="_blank" rel="noopener" href="{{ analysis_print_url }}"><i class="bi bi-printer"></i> طباعة تحليل الدوام</a>
+      <a class="btn btn-outline-danger" target="_blank" rel="noopener" href="{{ analysis_pdf_url }}"><i class="bi bi-file-earmark-pdf"></i> PDF تحليل الدوام</a>
       {% endif %}
-      <a class="btn btn-outline-dark" target="_blank" rel="noopener" href="{{ current_print_url }}"><i class="bi bi-printer"></i> طباعة</a>
-      <a class="btn btn-outline-danger" target="_blank" rel="noopener" href="{{ current_pdf_url }}"><i class="bi bi-file-earmark-pdf"></i> PDF</a>
       {% if can_export %}
-      <a class="btn btn-outline-success" href="{{ xlsx_url }}"><i class="bi bi-file-earmark-excel"></i> تصدير Excel</a>
+      <a class="btn btn-outline-success" href="{{ general_xlsx_url }}"><i class="bi bi-file-earmark-excel"></i> تصدير الدوام العام</a>
+      <a class="btn btn-outline-success" href="{{ analysis_xlsx_url }}"><i class="bi bi-file-earmark-excel"></i> تصدير تحليل الدوام</a>
       {% endif %}
       {% if selected_user_id and not employee_analysis %}
       <a class="btn btn-primary" href="{{ employee_analysis_url }}"><i class="bi bi-person-lines-fill"></i> تحليل دوام الموظف</a>
@@ -237,6 +250,7 @@
   </div>
   {% endif %}
 
+  {% if not analysis_only %}
   <div class="table-responsive mt-4">
     <table class="table table-sm table-bordered align-middle text-center attendance-analysis-table">
       <thead class="table-light">
@@ -296,6 +310,66 @@
       </tbody>
     </table>
   </div>
+  {% endif %}
+
+  {% if analysis_rows and not employee_analysis %}
+  <section class="analysis-box rounded-3 p-3 mt-4">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+      <h5 class="mb-0">تحليل الدوام لجميع الموظفين</h5>
+      <span class="text-muted small">يمكن فتح التحليل التفصيلي من اسم الموظف</span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm table-bordered align-middle text-center attendance-analysis-summary-table mb-0">
+        <thead>
+          <tr>
+            <th>الموظف</th>
+            <th>الرقم</th>
+            <th>أيام الدوام</th>
+            <th>حاضر</th>
+            <th>مجاز</th>
+            <th>غياب بدون عذر</th>
+            <th>تاريخ الغياب</th>
+            <th>عن بُعد</th>
+            <th>مهمة رسمية</th>
+            <th>التأخير الصباحي</th>
+            <th>الخروج المبكر</th>
+            <th>المغادرات الشخصية</th>
+            <th>أيام الخصم</th>
+            <th>الترحيل</th>
+            <th>التأخير المبرر</th>
+            <th>التأخير غير المبرر</th>
+            <th>الرصيد بعد الخصم</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in analysis_rows %}
+          <tr>
+            <td class="text-start"><a href="{{ row.analysis_url }}">{{ row.employee_name }}</a></td>
+            <td>{{ row.employee_no or '—' }}</td>
+            <td>{{ row.workday_total }}</td>
+            <td>{{ row.present }}</td>
+            <td>{{ row.leave }}</td>
+            <td>{{ row.deduction_absent_days }}</td>
+            <td>{{ row.absence_dates_text }}</td>
+            <td>{{ row.remote }}</td>
+            <td>{{ row.official_duty }}</td>
+            <td>{{ row.late_duration_text }}</td>
+            <td>{{ row.early_duration_text }}</td>
+            <td>{{ row.private_duration_text }}</td>
+            <td>{{ '%.2f'|format(row.deduction_leave_days) }} يوم</td>
+            <td>{{ row.deduction_carry_late_early_hours_text }}</td>
+            <td>{{ row.justified_late_duration_text }}</td>
+            <td>{{ row.unjustified_late_duration_text }}</td>
+            <td>{{ row.annual_leave_balance_text }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="17" class="text-center text-muted">لا توجد بيانات تحليل.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
 
   {% if analysis %}
   <div class="analysis-box rounded-3 p-3 mt-4">

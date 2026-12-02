@@ -493,7 +493,10 @@ from services.attendance_delay_report import (
     build_attendance_delay_summary_pdf,
     build_attendance_delay_tracking_pdf,
 )
-from services.attendance_analysis_report import build_attendance_analysis_pdf
+from services.attendance_analysis_report import (
+    build_attendance_analysis_pdf,
+    build_attendance_analysis_summary_pdf,
+)
 
 HR_ESCALATION_UNIT_OPTIONS = (
     (ESCALATION_UNIT_MINUTES, "دقيقة"),
@@ -11499,6 +11502,9 @@ def _export_xlsx(
     extra_sheets: list[tuple[str, list[str], list[list]]] | None = None,
 ):
     from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
     wb = Workbook()
     ws = wb.active
     ws.title = 'Report'
@@ -11510,6 +11516,34 @@ def _export_xlsx(
         extra_ws.append(sheet_headers)
         for row in sheet_rows:
             extra_ws.append(row)
+
+    header_fill = PatternFill("solid", fgColor="3D2A70")
+    header_font = Font(color="FFFFFF", bold=True)
+    body_alignment = Alignment(horizontal="right", vertical="top", wrap_text=True)
+    header_alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for sheet in wb.worksheets:
+        sheet.sheet_view.rightToLeft = True
+        sheet.freeze_panes = "A2"
+        sheet.sheet_properties.tabColor = "3D2A70"
+        if sheet.max_column:
+            sheet.auto_filter.ref = f"A1:{get_column_letter(sheet.max_column)}{max(sheet.max_row, 2)}"
+        for cell in sheet[1]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = header_alignment
+        sheet.row_dimensions[1].height = 30
+        for row in sheet.iter_rows(min_row=2):
+            for cell in row:
+                cell.alignment = body_alignment
+        for column_index, column_cells in enumerate(sheet.iter_cols(), start=1):
+            max_length = max(
+                (len(str(cell.value or "")) for cell in column_cells),
+                default=10,
+            )
+            sheet.column_dimensions[get_column_letter(column_index)].width = min(
+                36,
+                max(12, max_length + 2),
+            )
     bio = BytesIO()
     wb.save(bio)
     bio.seek(0)
@@ -15799,6 +15833,8 @@ def _attendance_analysis_employee_summary(
     )
     return {
         "employee_name": employee_name,
+        "user_id": int(getattr(user, "id", 0) or 0),
+        "employee_no": getattr(getattr(user, "employee_file", None), "employee_no", None) or "",
         "workday_total": workday_total,
         "present": present,
         "leave": leave,
@@ -15879,6 +15915,11 @@ def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
     selected_status = (request.args.get("status") or "").strip().upper()
     if selected_status not in _ATTENDANCE_ANALYSIS_STATUS_LABELS:
         selected_status = ""
+    analysis_only = (request.args.get("analysis") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
     selected_late_state = (request.args.get("late_state") or "").strip().lower()
     if selected_late_state not in {"yes", "no"}:
         selected_late_state = ""
@@ -15954,6 +15995,7 @@ def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
         if month_start else start_day.strftime("%Y-%m")
     )
     employee_overview = None
+    analysis_rows = []
     if selected_user:
         employee_overview = _attendance_analysis_employee_summary(
             selected_user,
@@ -15962,6 +16004,25 @@ def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
             end_day,
             month_label,
         )
+        analysis_rows = [employee_overview]
+    else:
+        users_by_id = {
+            int(user.id): user
+            for user in User.query.filter(User.id.in_(selected_user_ids)).all()
+        } if selected_user_ids else {}
+        rows_by_user_id = {}
+        for row in all_view_rows:
+            rows_by_user_id.setdefault(int(row.get("user_id") or 0), []).append(row)
+        for user_id in sorted(users_by_id):
+            analysis_rows.append(
+                _attendance_analysis_employee_summary(
+                    users_by_id[user_id],
+                    rows_by_user_id.get(user_id, []),
+                    start_day,
+                    end_day,
+                    month_label,
+                )
+            )
     if employee_analysis and not selected_user:
         employee_analysis = False
     analysis = employee_overview if employee_analysis else None
@@ -16019,6 +16080,7 @@ def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
         "flat_rows": filtered_rows,
         "totals": totals,
         "employee_overview": employee_overview,
+        "analysis_rows": analysis_rows,
         "analysis": analysis,
         "selected_scope": selected_scope,
         "filter_args": filter_args,
@@ -16030,10 +16092,65 @@ def _attendance_analysis_payload(*, employee_analysis: bool = False) -> dict:
         "depts": Department.query.filter(Department.is_active.is_(True)).order_by(Department.name_ar.asc()).all(),
         "divs": Division.query.filter(Division.is_active.is_(True)).order_by(Division.name_ar.asc()).all(),
         "employee_analysis": employee_analysis,
+        "analysis_only": analysis_only,
     }
 
 
-def _attendance_analysis_excel_response(payload: dict):
+def _attendance_analysis_summary_export_headers() -> list[str]:
+    return [
+        "الموظف",
+        "الرقم",
+        "أيام الدوام",
+        "حاضر",
+        "مجاز",
+        "غياب بدون عذر",
+        "تاريخ الغياب",
+        "عن بُعد",
+        "مهمة رسمية",
+        "التأخير الصباحي",
+        "الخروج المبكر",
+        "المغادرات الشخصية",
+        "أيام الخصم من الرصيد",
+        "ترحيل التأخير والخروج المبكر",
+        "التأخير المبرر",
+        "التأخير غير المبرر",
+        "رصيد الإجازات بعد الخصم",
+    ]
+
+
+def _attendance_analysis_summary_export_rows(payload: dict) -> list[list]:
+    rows = []
+    for analysis in payload.get("analysis_rows") or []:
+        rows.append([
+            analysis.get("employee_name") or "—",
+            analysis.get("employee_no") or "—",
+            analysis.get("workday_total") or 0,
+            analysis.get("present") or 0,
+            analysis.get("leave") or 0,
+            analysis.get("deduction_absent_days") or 0,
+            analysis.get("absence_dates_text") or "—",
+            analysis.get("remote") or 0,
+            analysis.get("official_duty") or 0,
+            analysis.get("late_duration_text") or "0",
+            analysis.get("early_duration_text") or "0",
+            analysis.get("private_duration_text") or "0",
+            f"{float(analysis.get('deduction_leave_days') or 0):.2f} يوم",
+            analysis.get("deduction_carry_late_early_hours_text") or "0 ساعة و00 دقيقة",
+            analysis.get("justified_late_duration_text") or "0",
+            analysis.get("unjustified_late_duration_text") or "0",
+            analysis.get("annual_leave_balance_text") or "غير متوفر",
+        ])
+    return rows
+
+
+def _attendance_analysis_excel_response(payload: dict, *, analysis_only: bool = False):
+    if analysis_only:
+        return _export_xlsx(
+            "attendance_analysis_summary.xlsx",
+            _attendance_analysis_summary_export_headers(),
+            _attendance_analysis_summary_export_rows(payload),
+        )
+
     headers = [
         "التاريخ", "الرقم", "الموظف", "الحالة", "أول دخول", "أول خروج",
         "ساعات العمل", "التأخير الصباحي", "الخروج المبكر",
@@ -16104,20 +16221,23 @@ def _attendance_analysis_excel_response(payload: dict):
 def _attendance_analysis_add_urls(payload: dict) -> dict:
     args = dict(payload["filter_args"])
     payload["report_url"] = url_for("portal.hr_report_attendance_analysis", **args)
-    payload["print_url"] = url_for(
+    payload["general_print_url"] = url_for(
         "portal.hr_report_attendance_analysis",
         **args,
         print=1,
     )
-    payload["pdf_url"] = url_for(
+    payload["general_pdf_url"] = url_for(
         "portal.hr_report_attendance_analysis_pdf",
         **args,
     )
-    payload["xlsx_url"] = url_for(
+    payload["general_xlsx_url"] = url_for(
         "portal.hr_report_attendance_analysis",
         **args,
         export="xlsx",
     )
+    payload["print_url"] = payload["general_print_url"]
+    payload["pdf_url"] = payload["general_pdf_url"]
+    payload["xlsx_url"] = payload["general_xlsx_url"]
     if payload.get("selected_user_id"):
         payload["employee_analysis_url"] = url_for(
             "portal.hr_report_attendance_employee_analysis",
@@ -16132,10 +16252,41 @@ def _attendance_analysis_add_urls(payload: dict) -> dict:
             "portal.hr_report_attendance_employee_analysis_pdf",
             **args,
         )
+        payload["analysis_print_url"] = payload["employee_print_url"]
+        payload["analysis_pdf_url"] = payload["employee_pdf_url"]
+        payload["analysis_xlsx_url"] = url_for(
+            "portal.hr_report_attendance_employee_analysis",
+            **args,
+            export="xlsx",
+        )
     else:
         payload["employee_analysis_url"] = ""
         payload["employee_print_url"] = ""
         payload["employee_pdf_url"] = ""
+        payload["analysis_print_url"] = url_for(
+            "portal.hr_report_attendance_analysis",
+            **args,
+            print=1,
+            analysis=1,
+        )
+        payload["analysis_pdf_url"] = url_for(
+            "portal.hr_report_attendance_analysis_pdf",
+            **args,
+            analysis=1,
+        )
+        payload["analysis_xlsx_url"] = url_for(
+            "portal.hr_report_attendance_analysis",
+            **args,
+            export="analysis_xlsx",
+        )
+    for analysis in payload.get("analysis_rows") or []:
+        if analysis.get("user_id"):
+            employee_args = dict(args)
+            employee_args["user_id"] = analysis["user_id"]
+            analysis["analysis_url"] = url_for(
+                "portal.hr_report_attendance_employee_analysis",
+                **employee_args,
+            )
     return payload
 
 
@@ -16158,7 +16309,6 @@ def _attendance_analysis_render(*, employee_analysis: bool = False):
     return render_template(
         "portal/hr/reports_attendance_analysis.html",
         **payload,
-        can_import=current_user.has_perm(HR_ATT_CREATE),
         can_export=current_user.has_perm(HR_REPORTS_EXPORT),
     )
 
@@ -16168,12 +16318,18 @@ def _attendance_analysis_render(*, employee_analysis: bool = False):
 @_perm_any(HR_REPORTS_VIEW, HR_ATT_CREATE, HR_MASTERDATA_MANAGE, HR_REQUESTS_VIEW_ALL, HR_REQUESTS_APPROVE)
 def hr_report_attendance_analysis():
     export_type = (request.args.get("export") or "").strip().lower()
-    payload = _attendance_analysis_add_urls(_attendance_analysis_payload())
     if export_type == "xlsx":
         if not current_user.has_perm(HR_REPORTS_EXPORT):
             abort(403)
+        payload = _attendance_analysis_add_urls(_attendance_analysis_payload())
         return _attendance_analysis_excel_response(payload)
+    if export_type == "analysis_xlsx":
+        if not current_user.has_perm(HR_REPORTS_EXPORT):
+            abort(403)
+        payload = _attendance_analysis_add_urls(_attendance_analysis_payload())
+        return _attendance_analysis_excel_response(payload, analysis_only=True)
     if export_type == "pdf":
+        payload = _attendance_analysis_add_urls(_attendance_analysis_payload())
         return send_file(
             BytesIO(build_attendance_analysis_pdf(payload)),
             mimetype="application/pdf",
@@ -16190,14 +16346,17 @@ def hr_report_attendance_employee_analysis():
     if not _attendance_analysis_int_arg("user_id"):
         return redirect(url_for("portal.hr_report_attendance_analysis"))
     export_type = (request.args.get("export") or "").strip().lower()
-    payload = _attendance_analysis_add_urls(
-        _attendance_analysis_payload(employee_analysis=True)
-    )
     if export_type == "xlsx":
         if not current_user.has_perm(HR_REPORTS_EXPORT):
             abort(403)
+        payload = _attendance_analysis_add_urls(
+            _attendance_analysis_payload(employee_analysis=True)
+        )
         return _attendance_analysis_excel_response(payload)
     if export_type == "pdf":
+        payload = _attendance_analysis_add_urls(
+            _attendance_analysis_payload(employee_analysis=True)
+        )
         return send_file(
             BytesIO(build_attendance_analysis_pdf(payload)),
             mimetype="application/pdf",
@@ -16212,6 +16371,13 @@ def hr_report_attendance_employee_analysis():
 @_perm_any(HR_REPORTS_VIEW, HR_ATT_CREATE, HR_MASTERDATA_MANAGE, HR_REQUESTS_VIEW_ALL, HR_REQUESTS_APPROVE)
 def hr_report_attendance_analysis_pdf():
     payload = _attendance_analysis_add_urls(_attendance_analysis_payload())
+    if payload.get("analysis_only"):
+        return send_file(
+            BytesIO(build_attendance_analysis_summary_pdf(payload)),
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name="attendance_analysis_summary.pdf",
+        )
     return send_file(
         BytesIO(build_attendance_analysis_pdf(payload)),
         mimetype="application/pdf",
