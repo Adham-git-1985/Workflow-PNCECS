@@ -147,6 +147,16 @@
   {% if show_hr_admin_nav %}
     {% include "portal/hr/_module_nav.html" %}
   {% endif %}
+  {% if not show_hr_admin_nav and portal_can_view_attendance_hr_recommendations %}
+    <div class="hr-subnav d-flex align-items-center justify-content-between flex-wrap gap-2">
+      <a class="navbar-brand text-decoration-none" href="{{ url_for('portal.hr_attendance_hr_recommendations') }}">
+        <i class="bi bi-clock"></i> شاشات الدوام / توصيات الشؤون البشرية
+      </a>
+      {% if portal_attendance_hr_recommendations_pending|int > 0 %}
+        <span class="badge text-bg-danger">{{ portal_attendance_hr_recommendations_pending }} وارد بانتظار الاطلاع</span>
+      {% endif %}
+    </div>
+  {% endif %}
   <div class="mt-3">
     {% block hr_content %}{% endblock %}
   </div>

@@ -114,6 +114,22 @@
     </div>
   </div>
 
+  {% if portal_can_view_attendance_hr_recommendations %}
+  <div class="col-12 col-md-6 col-lg-4">
+    <div class="p-3 bg-white rounded-3 shadow-sm h-100 border border-warning">
+      <div class="d-flex align-items-center gap-2 mb-2">
+        <i class="bi bi-send fs-4 text-warning"></i>
+        <div class="fw-bold">توصيات الشؤون البشرية</div>
+        {% if portal_attendance_hr_recommendations_pending|int > 0 %}
+        <span class="badge text-bg-danger">{{ portal_attendance_hr_recommendations_pending }}</span>
+        {% endif %}
+      </div>
+      <div class="text-muted small mb-3">الوارد المحوّل إلى الأمين العام مع رقم التوصية والتحليل الكامل.</div>
+      <a class="btn btn-warning w-100" href="{{ url_for('portal.hr_attendance_hr_recommendations') }}">فتح التوصيات</a>
+    </div>
+  </div>
+  {% endif %}
+
   <div class="col-12 col-md-6 col-lg-4">
     <div class="p-3 bg-white rounded-3 shadow-sm h-100 border border-danger">
       <div class="d-flex align-items-center gap-2 mb-2">

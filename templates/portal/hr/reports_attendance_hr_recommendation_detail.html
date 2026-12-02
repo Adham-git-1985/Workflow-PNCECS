@@ -1,0 +1,144 @@
+{% extends "portal/hr/base.html" %}
+{% block title %}توصية شؤون بشرية {{ recommendation.recommendation_number }}{% endblock %}
+{% block hr_content %}
+<style>
+  .recommendation-card { border: 1px solid #e1dced; }
+  .recommendation-card .card-header { background: #f8f6fc; color: #3d2a70; font-weight: 800; }
+  .recommendation-number { color: #3d2a70; font-weight: 900; }
+  .recommendation-table { width: 100%; table-layout: fixed; }
+  .recommendation-table th,
+  .recommendation-table td { white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
+  .recommendation-table th { background: #5a4a86; color: #fff; }
+  .analysis-value { font-weight: 800; color: #1f2937; }
+  .analysis-text { white-space: pre-wrap; line-height: 1.9; font-weight: 700; }
+</style>
+
+<div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+  <div>
+    <h3 class="mb-1"><i class="bi bi-send"></i> توصيات الشؤون البشرية</h3>
+    <div class="text-muted">الوارد رقم <span class="recommendation-number">{{ recommendation.recommendation_number }}</span></div>
+  </div>
+  <a class="btn btn-outline-secondary" href="{{ url_for('portal.hr_attendance_hr_recommendations') }}"><i class="bi bi-arrow-right"></i> العودة للوارد</a>
+</div>
+
+<div class="card recommendation-card shadow-sm mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <span>بيانات التوصية</span>
+    <span class="badge {% if recommendation.status == 'DIRECTED' %}text-bg-success{% elif recommendation.status == 'VIEWED' %}text-bg-info{% else %}text-bg-warning{% endif %}">{{ status_labels.get(recommendation.status, recommendation.status) }}</span>
+  </div>
+  <div class="card-body">
+    <div class="row g-2 small">
+      <div class="col-12 col-md-4"><div class="border rounded p-2"><strong>الموظف:</strong> {{ analysis_snapshot.employee_name or attendance_snapshot.employee.name or '—' }}</div></div>
+      <div class="col-12 col-md-4"><div class="border rounded p-2"><strong>الرقم الوظيفي:</strong> {{ analysis_snapshot.employee_no or attendance_snapshot.employee.employee_no or '—' }}</div></div>
+      <div class="col-12 col-md-4"><div class="border rounded p-2"><strong>الفترة:</strong> {{ recommendation.from_date }} إلى {{ recommendation.to_date }}</div></div>
+      <div class="col-12 col-md-4"><div class="border rounded p-2"><strong>حوّلها:</strong> {{ recommendation.initiated_by.full_name if recommendation.initiated_by else '—' }}</div></div>
+      <div class="col-12 col-md-4"><div class="border rounded p-2"><strong>تاريخ التحويل:</strong> {{ recommendation.created_at.strftime('%Y-%m-%d %H:%M') if recommendation.created_at else '—' }}</div></div>
+      <div class="col-12 col-md-4"><div class="border rounded p-2"><strong>تاريخ الاطلاع:</strong> {{ recommendation.viewed_at.strftime('%Y-%m-%d %H:%M') if recommendation.viewed_at else '—' }}</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="card recommendation-card shadow-sm mb-3">
+  <div class="card-header">الدوام كما تم تحويله</div>
+  <div class="card-body">
+    {% for group in attendance_snapshot.groups or [] %}
+    <div class="fw-bold mb-2">{{ group.name }} — {{ group.employee_no or '—' }}</div>
+    <div class="table-responsive">
+      <table class="table table-sm table-bordered text-center recommendation-table mb-3">
+        <thead>
+          <tr><th>التاريخ</th><th>الحالة</th><th>أول دخول</th><th>أول خروج</th><th>ساعات العمل</th><th>التأخير الصباحي</th><th>الخروج المبكر</th><th>المغادرة الشخصية</th><th>المغادرة الرسمية</th></tr>
+        </thead>
+        <tbody>
+          {% for day in group.rows or [] %}
+          <tr>
+            <td class="analysis-value">{{ day.day }}</td>
+            <td class="analysis-value">{{ day.status_label }}</td>
+            <td>{{ day.first_in_text or '—' }}</td>
+            <td>{{ day.first_out_text or '—' }}</td>
+            <td class="analysis-value">{{ day.work_hours_text }}</td>
+            <td class="analysis-value">{{ day.late_duration_text }}</td>
+            <td class="analysis-value">{{ day.early_duration_text }}</td>
+            <td class="analysis-value">{{ day.private_departure_duration_text }}</td>
+            <td class="analysis-value">{{ day.official_departure_duration_text }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="9" class="text-muted">لا توجد أيام مطابقة للفلاتر وقت التحويل.</td></tr>
+          {% endfor %}
+          <tr class="table-light fw-bold">
+            <td colspan="5" class="text-start">الإجمالي</td>
+            <td class="analysis-value">{{ group.totals.late_duration_text }}</td>
+            <td class="analysis-value">{{ group.totals.early_duration_text }}</td>
+            <td class="analysis-value">{{ group.totals.private_departure_duration_text }}</td>
+            <td class="analysis-value">{{ group.totals.official_departure_duration_text }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="text-muted">لا توجد بيانات دوام في النسخة المحفوظة.</div>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="card recommendation-card shadow-sm mb-3">
+  <div class="card-header">تحليل الدوام</div>
+  <div class="card-body">
+    <div class="row g-2 small mb-3">
+      <div class="col-6 col-md-3"><div class="border rounded p-2">أيام الدوام: <span class="analysis-value">{{ analysis_snapshot.workday_total }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">حاضر: <span class="analysis-value">{{ analysis_snapshot.present }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">مجاز: <span class="analysis-value">{{ analysis_snapshot.leave }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">غياب بدون عذر: <span class="analysis-value">{{ analysis_snapshot.absent }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">عن بُعد: <span class="analysis-value">{{ analysis_snapshot.remote }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">مهمة رسمية: <span class="analysis-value">{{ analysis_snapshot.official_duty }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">تأخير صباحي: <span class="analysis-value">{{ analysis_snapshot.late_duration_text }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">خروج مبكر: <span class="analysis-value">{{ analysis_snapshot.early_duration_text }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">مغادرات شخصية: <span class="analysis-value">{{ analysis_snapshot.private_duration_text }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">مغادرات رسمية: <span class="analysis-value">{{ analysis_snapshot.official_duration_text }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">أيام الخصم: <span class="analysis-value">{{ '%.2f'|format(analysis_snapshot.deduction_leave_days|float) }}</span> يوم</div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">إجمالي الدقائق المستحقة: <span class="analysis-value">{{ analysis_snapshot.deduction_chargeable_duration_text }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">الترحيل: <span class="analysis-value">{{ analysis_snapshot.deduction_carry_late_early_hours_text }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">التأخير المبرر: <span class="analysis-value">{{ analysis_snapshot.justified_late_duration_text }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">التأخير غير المبرر: <span class="analysis-value">{{ analysis_snapshot.unjustified_late_duration_text }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="border rounded p-2">الرصيد بعد الخصم: <span class="analysis-value">{{ analysis_snapshot.annual_leave_balance_text }}</span></div></div>
+    </div>
+
+    <div class="border rounded p-3 bg-light mb-2"><strong class="analysis-text">{{ analysis_snapshot.note }}</strong></div>
+    <div class="border rounded p-3 mb-2 analysis-text">{{ analysis_snapshot.values_text }}</div>
+    <div class="border rounded p-3 mb-2 analysis-text">{{ analysis_snapshot.absence_text }}</div>
+    <div class="border rounded p-3 mb-2 analysis-text">{{ analysis_snapshot.admin_recommendation }}</div>
+    <div class="border border-warning rounded p-3 mb-2 bg-warning-subtle"><strong>{{ analysis_snapshot.recommendation }}</strong></div>
+    <div class="border rounded p-3 mb-2 analysis-text">{{ analysis_snapshot.delay_text }}</div>
+    <div class="border rounded p-3 mb-2 analysis-text">{{ analysis_snapshot.final_numbers_text }}</div>
+    <div class="border rounded p-3 analysis-text"><strong>{{ analysis_snapshot.leave_balance_verification }}</strong></div>
+  </div>
+</div>
+
+<div class="card recommendation-card shadow-sm mb-3">
+  <div class="card-header">توصية الشؤون البشرية</div>
+  <div class="card-body">
+    <div class="border border-warning rounded p-3 bg-warning-subtle fw-bold analysis-text">{{ recommendation.hr_recommendation }}</div>
+  </div>
+</div>
+
+{% if recommendation.secretary_direction %}
+<div class="card recommendation-card shadow-sm mb-3">
+  <div class="card-header">توجيه الأمين العام</div>
+  <div class="card-body">
+    <div class="border border-success rounded p-3 bg-success-subtle fw-bold analysis-text">{{ recommendation.secretary_direction }}</div>
+  </div>
+</div>
+{% endif %}
+
+{% if is_secretary %}
+<div class="card recommendation-card shadow-sm mb-3 border-primary">
+  <div class="card-header">توجيه الأمين العام</div>
+  <div class="card-body">
+    <form method="post" action="{{ url_for('portal.hr_attendance_hr_recommendation_secretary_action', recommendation_id=recommendation.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <textarea class="form-control" name="secretary_direction" rows="4" required placeholder="اكتب التوجيه المطلوب..."></textarea>
+      <button class="btn btn-primary mt-3" type="submit"><i class="bi bi-check2-circle"></i> حفظ التوجيه</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

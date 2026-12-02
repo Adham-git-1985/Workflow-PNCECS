@@ -1,0 +1,81 @@
+{% extends "portal/hr/base.html" %}
+{% block title %}توصيات الشؤون البشرية{% endblock %}
+{% block hr_content %}
+<style>
+  .hr-recommendations-table { width: 100%; table-layout: fixed; }
+  .hr-recommendations-table th,
+  .hr-recommendations-table td { white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
+  .hr-recommendations-table th { background: #5a4a86; color: #fff; }
+  .hr-recommendation-number { font-weight: 800; color: #3d2a70; }
+</style>
+
+<div class="bg-white rounded-3 shadow-sm p-4">
+  <div class="d-flex justify-content-between align-items-start flex-wrap gap-3">
+    <div>
+      <h4 class="mb-1"><i class="bi bi-send"></i> توصيات الشؤون البشرية</h4>
+      <div class="text-muted small">الوارد المحوّل إلى الأمين العام بخصوص تحليل دوام الموظفين.</div>
+    </div>
+    <div class="d-flex gap-2 align-items-center">
+      <span class="badge text-bg-danger fs-6">{{ pending_count }} بانتظار الاطلاع</span>
+      <a class="btn btn-outline-primary" href="{{ url_for('portal.hr_report_attendance_analysis') }}">تحليل الدوام</a>
+    </div>
+  </div>
+
+  <form method="get" class="row g-2 align-items-end mt-3">
+    <div class="col-12 col-md-5">
+      <label class="form-label">بحث</label>
+      <input class="form-control" name="q" value="{{ q }}" placeholder="رقم التوصية أو اسم الموظف">
+    </div>
+    <div class="col-12 col-md-3">
+      <label class="form-label">الحالة</label>
+      <select class="form-select" name="status">
+        <option value="">كل الحالات</option>
+        {% for code, label in status_labels.items() %}
+        <option value="{{ code }}" {% if status_filter == code %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-12 col-md-2">
+      <button class="btn btn-primary w-100" type="submit"><i class="bi bi-search"></i> عرض</button>
+    </div>
+    <div class="col-12 col-md-2">
+      <a class="btn btn-outline-secondary w-100" href="{{ url_for('portal.hr_attendance_hr_recommendations') }}">مسح</a>
+    </div>
+  </form>
+
+  <div class="table-responsive mt-4">
+    <table class="table table-sm table-bordered text-center hr-recommendations-table">
+      <thead>
+        <tr>
+          <th>رقم التوصية</th>
+          <th>الموظف</th>
+          <th>الفترة</th>
+          <th>توصية الشؤون البشرية</th>
+          <th>الحالة</th>
+          <th>تاريخ التحويل</th>
+          <th>فتح</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in recommendations %}
+        <tr>
+          <td><a class="hr-recommendation-number" href="{{ url_for('portal.hr_attendance_hr_recommendation_detail', recommendation_id=row.id) }}">{{ row.recommendation_number }}</a></td>
+          <td class="fw-bold">{{ row.employee.full_name if row.employee else '—' }}</td>
+          <td>{{ row.from_date }}<br>إلى {{ row.to_date }}</td>
+          <td class="text-start fw-bold">{{ row.hr_recommendation }}</td>
+          <td>
+            <span class="badge {% if row.status == 'DIRECTED' %}text-bg-success{% elif row.status == 'VIEWED' %}text-bg-info{% else %}text-bg-warning{% endif %}">
+              {{ status_labels.get(row.status, row.status) }}
+            </span>
+          </td>
+          <td>{{ row.created_at.strftime('%Y-%m-%d %H:%M') if row.created_at else '—' }}</td>
+          <td><a class="btn btn-sm btn-outline-primary" href="{{ url_for('portal.hr_attendance_hr_recommendation_detail', recommendation_id=row.id) }}">التفاصيل</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="text-muted py-4">لا توجد توصيات شؤون بشرية.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

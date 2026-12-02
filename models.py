@@ -4788,6 +4788,76 @@ class HRAttendanceDelayRequest(db.Model):
         return value if isinstance(value, dict) else {}
 
 
+class HRAttendanceHRRecommendation(db.Model):
+    """Immutable HR attendance analysis sent to the Secretary General.
+
+    The report and analysis are stored as JSON snapshots so the incoming
+    recommendation remains an accurate record of what HR reviewed and sent,
+    even if the source attendance data is corrected later.
+    """
+
+    __tablename__ = "hr_attendance_hr_recommendation"
+
+    id = db.Column(db.Integer, primary_key=True)
+    recommendation_number = db.Column(db.String(32), nullable=False, unique=True, index=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    initiated_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+
+    from_date = db.Column(db.String(10), nullable=False)
+    to_date = db.Column(db.String(10), nullable=False)
+    month_label = db.Column(db.String(80), nullable=True)
+    hr_recommendation = db.Column(db.Text, nullable=False)
+    attendance_snapshot_json = db.Column(db.Text, nullable=False)
+    analysis_snapshot_json = db.Column(db.Text, nullable=False)
+
+    status = db.Column(
+        db.String(32),
+        nullable=False,
+        default="PENDING_SECRETARY",
+        server_default="PENDING_SECRETARY",
+        index=True,
+    )
+    viewed_at = db.Column(db.DateTime, nullable=True)
+    viewed_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True, index=True)
+    secretary_direction = db.Column(db.Text, nullable=True)
+    secretary_action_at = db.Column(db.DateTime, nullable=True)
+    secretary_action_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    employee = db.relationship("User", foreign_keys=[employee_id], lazy="joined")
+    initiated_by = db.relationship("User", foreign_keys=[initiated_by_id], lazy="joined")
+    viewed_by = db.relationship("User", foreign_keys=[viewed_by_id], lazy="joined")
+    secretary_action_by = db.relationship("User", foreign_keys=[secretary_action_by_id], lazy="joined")
+
+    __table_args__ = (
+        db.Index(
+            "ix_hr_attendance_hr_recommendation_status_created",
+            "status",
+            "created_at",
+        ),
+        db.Index(
+            "ix_hr_attendance_hr_recommendation_employee_period",
+            "employee_id",
+            "from_date",
+            "to_date",
+        ),
+    )
+
+    def attendance_snapshot(self) -> dict:
+        try:
+            value = json.loads(self.attendance_snapshot_json or "{}") or {}
+        except Exception:
+            value = {}
+        return value if isinstance(value, dict) else {}
+
+    def analysis_snapshot(self) -> dict:
+        try:
+            value = json.loads(self.analysis_snapshot_json or "{}") or {}
+        except Exception:
+            value = {}
+        return value if isinstance(value, dict) else {}
+
+
 class AttendanceImportBatch(db.Model):
     """Raw timeclock import batch (manual upload or auto sync)."""
 

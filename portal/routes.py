@@ -241,6 +241,7 @@ from models import (
     HRLeaveGradeEntitlement,
     AttendanceDailySummary,
     HRAttendanceDelayRequest,
+    HRAttendanceHRRecommendation,
     HRAttendanceEmailReportDelivery,
     SystemSetting,
     ArchivedFile,
@@ -708,6 +709,83 @@ def _attendance_delay_access_allowed():
         }
     except Exception:
         return False
+
+
+_HR_ATTENDANCE_RECOMMENDATION_STATUS_LABELS = {
+    "PENDING_SECRETARY": "بانتظار الأمين العام",
+    "VIEWED": "تم الاطلاع",
+    "DIRECTED": "تم توجيه المعاملة",
+}
+
+
+def _attendance_hr_recommendation_secretary_allowed(user=None) -> bool:
+    """Return whether the selected actor may open the Secretary inbox."""
+    selected_user = user or current_user
+    if not selected_user or not getattr(selected_user, "is_authenticated", False):
+        return False
+    if user is None and _is_super_admin():
+        return True
+    try:
+        role_key = canonical_role_key(getattr(selected_user, "role", None))
+        if role_key in {"GENERALSECRETARY", "SECRETARYGENERAL"}:
+            return True
+        return int(selected_user.id) in {
+            int(value) for value in secretary_general_user_ids() if value
+        }
+    except Exception:
+        return False
+
+
+def _attendance_hr_recommendation_hr_allowed() -> bool:
+    """Return whether the actor may create/manage HR recommendations."""
+    if not current_user.is_authenticated:
+        return False
+    if _attendance_delay_access_allowed():
+        return True
+    try:
+        return any(
+            current_user.has_perm(permission)
+            for permission in (
+                HR_ATT_READ,
+                HR_ATT_CREATE,
+                HR_REQUESTS_VIEW_ALL,
+                HR_REQUESTS_APPROVE,
+                HR_MASTERDATA_MANAGE,
+            )
+        )
+    except Exception:
+        return False
+
+
+def _attendance_hr_recommendation_access_allowed() -> bool:
+    return bool(
+        _attendance_hr_recommendation_hr_allowed()
+        or _attendance_hr_recommendation_secretary_allowed()
+    )
+
+
+def _attendance_hr_recommendation_access_perm(f):
+    """Permission decorator for HR and Secretary General recommendation views."""
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if not current_user.is_authenticated:
+            abort(401)
+        if not _attendance_hr_recommendation_access_allowed():
+            abort(403)
+        return f(*args, **kwargs)
+    return wrapper
+
+
+def _attendance_hr_recommendation_hr_perm(f):
+    """Permission decorator for submitting HR recommendations."""
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if not current_user.is_authenticated:
+            abort(401)
+        if not _attendance_hr_recommendation_hr_allowed():
+            abort(403)
+        return f(*args, **kwargs)
+    return wrapper
 
 
 def _attendance_delay_perm(f):
@@ -1630,6 +1708,24 @@ def _inject_portal_context():
         else False
     )
 
+    can_view_attendance_hr_recommendations = False
+    attendance_hr_recommendations_pending = 0
+    if request.path.startswith('/portal/hr'):
+        try:
+            can_view_attendance_hr_recommendations = _attendance_hr_recommendation_access_allowed()
+            if can_view_attendance_hr_recommendations:
+                attendance_hr_recommendations_pending = _safe_count_column(
+                    HRAttendanceHRRecommendation.query.filter(
+                        HRAttendanceHRRecommendation.status == "PENDING_SECRETARY",
+                    ),
+                    HRAttendanceHRRecommendation.id,
+                )
+        except Exception:
+            # The migration may not have run yet on an older deployment.  The
+            # HR page itself remains usable while the new table is provisioned.
+            can_view_attendance_hr_recommendations = False
+            attendance_hr_recommendations_pending = 0
+
     # The tracked templates do not render a global approvals badge.  The home
     # route computes its visible counter explicitly and exposes it through its
     # own ``stats`` object; avoid repeating the full inbox calculation in this
@@ -1734,6 +1830,8 @@ def _inject_portal_context():
         'portal_meeting_tasks_open': meeting_tasks_open,
         'portal_can_view_absence_board': absence_board_visible,
         'portal_can_approve_manual_attendance': can_review_manual_attendance,
+        'portal_can_view_attendance_hr_recommendations': can_view_attendance_hr_recommendations,
+        'portal_attendance_hr_recommendations_pending': attendance_hr_recommendations_pending,
     }
 
 
@@ -16633,6 +16731,299 @@ def _attendance_analysis_add_urls(payload: dict) -> dict:
     return payload
 
 
+def _attendance_hr_recommendation_snapshot(payload: dict) -> tuple[dict, dict] | None:
+    """Build the immutable report/analysis snapshot sent to the Secretary General."""
+    analysis = payload.get("analysis") or {}
+    employee_id = int(analysis.get("user_id") or 0)
+    if not employee_id:
+        return None
+
+    groups = [
+        group
+        for group in (payload.get("groups") or [])
+        if int(group.get("user_id") or 0) == employee_id
+    ]
+    attendance_snapshot = {
+        "title": "تقرير دوام الموظف",
+        "from_date": payload.get("from_date") or "",
+        "to_date": payload.get("to_date") or "",
+        "month_label": payload.get("month_label") or "",
+        "employee": {
+            "id": employee_id,
+            "name": analysis.get("employee_name") or "—",
+            "employee_no": analysis.get("employee_no") or "",
+        },
+        "groups": groups,
+        "totals": (
+            groups[0].get("totals")
+            if groups
+            else (payload.get("totals") or _attendance_analysis_totals([]))
+        ),
+        "filters": payload.get("filter_args") or {},
+    }
+    return attendance_snapshot, dict(analysis)
+
+
+def _attendance_hr_recommendation_redirect_to_analysis():
+    args = request.args.to_dict(flat=True)
+    return redirect(
+        url_for(
+            "portal.hr_report_attendance_employee_analysis",
+            **args,
+        )
+    )
+
+
+@portal_bp.route("/hr/reports/attendance/hr-recommendations", methods=["GET"])
+@login_required
+@_attendance_hr_recommendation_access_perm
+def hr_attendance_hr_recommendations():
+    q_text = (request.args.get("q") or "").strip().casefold()
+    status_filter = (request.args.get("status") or "").strip().upper()
+    if status_filter not in _HR_ATTENDANCE_RECOMMENDATION_STATUS_LABELS:
+        status_filter = ""
+
+    query = HRAttendanceHRRecommendation.query
+    if status_filter:
+        query = query.filter(HRAttendanceHRRecommendation.status == status_filter)
+    rows = query.order_by(
+        HRAttendanceHRRecommendation.created_at.desc(),
+        HRAttendanceHRRecommendation.id.desc(),
+    ).all()
+    if q_text:
+        rows = [
+            row
+            for row in rows
+            if q_text in (row.recommendation_number or "").casefold()
+            or q_text in (getattr(row.employee, "full_name", None) or "").casefold()
+            or q_text in (getattr(row.employee, "email", None) or "").casefold()
+        ]
+
+    pending_count = HRAttendanceHRRecommendation.query.filter(
+        HRAttendanceHRRecommendation.status == "PENDING_SECRETARY",
+    ).count()
+    return render_template(
+        "portal/hr/reports_attendance_hr_recommendations.html",
+        recommendations=rows,
+        pending_count=pending_count,
+        q=q_text,
+        status_filter=status_filter,
+        status_labels=_HR_ATTENDANCE_RECOMMENDATION_STATUS_LABELS,
+        is_secretary=_attendance_hr_recommendation_secretary_allowed(),
+    )
+
+
+@portal_bp.route("/hr/reports/attendance/hr-recommendations/create", methods=["POST"])
+@login_required
+@_attendance_hr_recommendation_hr_perm
+def hr_attendance_hr_recommendation_create():
+    recommendation_text = (request.form.get("hr_recommendation") or "").strip()
+    if not recommendation_text:
+        flash("يرجى كتابة توصية الشؤون البشرية قبل التحويل.", "warning")
+        return _attendance_hr_recommendation_redirect_to_analysis()
+    if len(recommendation_text) > 10000:
+        flash("توصية الشؤون البشرية طويلة جداً.", "warning")
+        return _attendance_hr_recommendation_redirect_to_analysis()
+
+    payload = _attendance_analysis_add_urls(
+        _attendance_analysis_payload(
+            employee_analysis=True,
+            include_analysis=True,
+            include_filter_options=False,
+        )
+    )
+    snapshots = _attendance_hr_recommendation_snapshot(payload)
+    if not snapshots:
+        flash("تعذر إنشاء التوصية: يجب اختيار موظف وفتح تحليل دوام الموظف.", "warning")
+        return _attendance_hr_recommendation_redirect_to_analysis()
+    attendance_snapshot, analysis_snapshot = snapshots
+    employee_id = int(analysis_snapshot.get("user_id") or 0)
+    employee = db.session.get(User, employee_id)
+    if not employee:
+        flash("تعذر العثور على الموظف المحدد.", "danger")
+        return _attendance_hr_recommendation_redirect_to_analysis()
+
+    now = datetime.utcnow()
+    row = HRAttendanceHRRecommendation(
+        recommendation_number=f"TEMP-{uuid.uuid4().hex[:24]}",
+        employee_id=employee_id,
+        initiated_by_id=int(current_user.id),
+        from_date=str(payload.get("from_date") or ""),
+        to_date=str(payload.get("to_date") or ""),
+        month_label=str(payload.get("month_label") or ""),
+        hr_recommendation=recommendation_text,
+        attendance_snapshot_json=json.dumps(
+            attendance_snapshot,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            default=str,
+        ),
+        analysis_snapshot_json=json.dumps(
+            analysis_snapshot,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            default=str,
+        ),
+        status="PENDING_SECRETARY",
+        created_at=now,
+    )
+    db.session.add(row)
+    db.session.flush()
+    row.recommendation_number = f"HRA-{now.year}-{row.id:06d}"
+
+    employee_name = analysis_snapshot.get("employee_name") or employee.full_name or employee.email
+    recommendation_url = url_for(
+        "portal.hr_attendance_hr_recommendation_detail",
+        recommendation_id=row.id,
+    )
+    actor_id = int(current_user.id)
+    for secretary_id in sorted({int(value) for value in secretary_general_user_ids() if value}):
+        if secretary_id == actor_id:
+            continue
+        notification = Notification(
+            user_id=secretary_id,
+            message=f"توصية شؤون بشرية جديدة {row.recommendation_number} بخصوص الموظف {employee_name}",
+            type="HR_ATTENDANCE_RECOMMENDATION",
+            role="SECRETARY_GENERAL",
+            source="portal",
+            link_url=safe_local_notification_url(recommendation_url),
+            is_read=False,
+            is_mirror=False,
+            event_key=f"hr-attendance-recommendation:{row.id}",
+            actor_id=actor_id,
+            target_type="HRAttendanceHRRecommendation",
+            target_id=row.id,
+            email_delivery_mode=PORTAL_APPROVAL_EMAIL_MODE,
+            created_at=now,
+        )
+        db.session.add(notification)
+        enqueue_notification_email(notification)
+
+    _portal_audit(
+        "HR_ATTENDANCE_RECOMMENDATION_CREATE",
+        note=(
+            f"تم تحويل توصية شؤون بشرية {row.recommendation_number} "
+            f"للموظف {employee_name} عن الفترة {row.from_date} إلى {row.to_date}."
+        ),
+        target_type="HRAttendanceHRRecommendation",
+        target_id=row.id,
+    )
+    db.session.commit()
+    flash(f"تم تحويل التوصية إلى الأمين العام برقم {row.recommendation_number}.", "success")
+    return redirect(
+        url_for(
+            "portal.hr_attendance_hr_recommendation_detail",
+            recommendation_id=row.id,
+        )
+    )
+
+
+@portal_bp.route("/hr/reports/attendance/hr-recommendations/<int:recommendation_id>", methods=["GET"])
+@login_required
+@_attendance_hr_recommendation_access_perm
+def hr_attendance_hr_recommendation_detail(recommendation_id: int):
+    row = db.session.get(HRAttendanceHRRecommendation, recommendation_id)
+    if not row:
+        abort(404)
+
+    is_secretary = _attendance_hr_recommendation_secretary_allowed()
+    if is_secretary and row.status == "PENDING_SECRETARY":
+        row.status = "VIEWED"
+        row.viewed_at = datetime.utcnow()
+        row.viewed_by_id = int(current_user.id)
+        _portal_audit(
+            "HR_ATTENDANCE_RECOMMENDATION_VIEW",
+            note=f"تم الاطلاع على التوصية {row.recommendation_number}.",
+            target_type="HRAttendanceHRRecommendation",
+            target_id=row.id,
+        )
+        db.session.commit()
+
+    return render_template(
+        "portal/hr/reports_attendance_hr_recommendation_detail.html",
+        recommendation=row,
+        attendance_snapshot=row.attendance_snapshot(),
+        analysis_snapshot=row.analysis_snapshot(),
+        status_labels=_HR_ATTENDANCE_RECOMMENDATION_STATUS_LABELS,
+        is_secretary=is_secretary,
+    )
+
+
+@portal_bp.route(
+    "/hr/reports/attendance/hr-recommendations/<int:recommendation_id>/secretary-action",
+    methods=["POST"],
+)
+@login_required
+@_attendance_hr_recommendation_access_perm
+def hr_attendance_hr_recommendation_secretary_action(recommendation_id: int):
+    if not _attendance_hr_recommendation_secretary_allowed():
+        abort(403)
+    row = db.session.get(HRAttendanceHRRecommendation, recommendation_id)
+    if not row:
+        abort(404)
+    direction = (request.form.get("secretary_direction") or "").strip()
+    if not direction:
+        flash("يرجى كتابة توجيه الأمين العام.", "warning")
+        return redirect(
+            url_for(
+                "portal.hr_attendance_hr_recommendation_detail",
+                recommendation_id=row.id,
+            )
+        )
+    if len(direction) > 10000:
+        flash("توجيه الأمين العام طويل جداً.", "warning")
+        return redirect(
+            url_for(
+                "portal.hr_attendance_hr_recommendation_detail",
+                recommendation_id=row.id,
+            )
+        )
+
+    row.secretary_direction = direction
+    row.secretary_action_at = datetime.utcnow()
+    row.secretary_action_by_id = int(current_user.id)
+    row.status = "DIRECTED"
+    _portal_audit(
+        "HR_ATTENDANCE_RECOMMENDATION_DIRECTION",
+        note=direction,
+        target_type="HRAttendanceHRRecommendation",
+        target_id=row.id,
+    )
+
+    if row.initiated_by_id and int(row.initiated_by_id) != int(current_user.id):
+        notification = Notification(
+            user_id=int(row.initiated_by_id),
+            message=f"تم تسجيل توجيه الأمين العام على التوصية {row.recommendation_number}.",
+            type="HR_ATTENDANCE_RECOMMENDATION",
+            source="portal",
+            link_url=safe_local_notification_url(
+                url_for(
+                    "portal.hr_attendance_hr_recommendation_detail",
+                    recommendation_id=row.id,
+                )
+            ),
+            is_read=False,
+            is_mirror=False,
+            event_key=f"hr-attendance-recommendation:{row.id}:direction",
+            actor_id=int(current_user.id),
+            target_type="HRAttendanceHRRecommendation",
+            target_id=row.id,
+            email_delivery_mode=PORTAL_APPROVAL_EMAIL_MODE,
+            created_at=datetime.utcnow(),
+        )
+        db.session.add(notification)
+        enqueue_notification_email(notification)
+
+    db.session.commit()
+    flash("تم حفظ توجيه الأمين العام وتسجيله في المعاملة.", "success")
+    return redirect(
+        url_for(
+            "portal.hr_attendance_hr_recommendation_detail",
+            recommendation_id=row.id,
+        )
+    )
+
+
 def _attendance_analysis_render(*, employee_analysis: bool = False):
     payload = _attendance_analysis_add_urls(
         _attendance_analysis_payload(employee_analysis=employee_analysis)
@@ -16658,6 +17049,7 @@ def _attendance_analysis_render(*, employee_analysis: bool = False):
         "portal/hr/reports_attendance_analysis.html",
         **payload,
         can_export=current_user.has_perm(HR_REPORTS_EXPORT),
+        can_forward_attendance_recommendation=_attendance_hr_recommendation_hr_allowed(),
     )
 
 

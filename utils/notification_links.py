@@ -38,6 +38,7 @@ def notification_target_path(target_type: str | None, target_id) -> str | None:
         "HRLEAVEREQUEST": lambda value: f"/portal/hr/approvals/leaves/{value}",
         "HRPERMISSIONREQUEST": lambda value: f"/portal/hr/approvals/permissions/{value}",
         "HRATTENDANCEDELAYREQUEST": lambda value: f"/portal/hr/attendance/delay/{value}",
+        "HRATTENDANCEHRRECOMMENDATION": lambda value: f"/portal/hr/reports/attendance/hr-recommendations/{value}",
         "CORRINBOUND": lambda value: f"/portal/corr/inbound/{value}",
         "CORROUTBOUND": lambda value: f"/portal/corr/outbound/{value}",
         "HRTRAININGPROGRAM": lambda value: f"/portal/hr/training/programs/{value}/info",
