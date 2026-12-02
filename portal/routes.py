@@ -4648,11 +4648,94 @@ def _meeting_linkable_workflows(row: PortalMeeting) -> list[WorkflowRequest]:
         query = query.filter(~WorkflowRequest.id.in_(linked_request_ids))
 
     candidates = query.limit(300).all()
-    return [
-        workflow_request
-        for workflow_request in candidates
-        if _meeting_workflow_visible_to_current_user(workflow_request)
-    ]
+    if not candidates:
+        return []
+
+    # The old implementation evaluated the complete workflow access policy
+    # once per candidate.  That policy performs several database lookups, so
+    # opening a meeting could turn into hundreds of queries for a manager.
+    # Reuse the set-based read model used by the workflow dashboard instead.
+    try:
+        from workflow.read_models import load_workflow_access_snapshot
+        from workflow.routes import (
+            ASSISTANT_SECRETARY_REDIRECT_FOLLOWER_ACTION,
+            HIERARCHY_BYPASS_FOLLOWER_ACTION,
+            MENTION_ACCESS_ACTION,
+            MENTION_ACCESS_REVOKED_ACTION,
+            MENTION_TASK_NOTE,
+            MENTION_TASK_NOTES,
+            WORKFLOW_CYCLE_FOLLOWER_ACTION,
+            _actor_context_can_view_request_from_snapshot,
+            _workflow_actor_users,
+        )
+
+        actor_users = _workflow_actor_users()
+        access_snapshot = load_workflow_access_snapshot(
+            candidates,
+            actor_users,
+            mention_access_action=MENTION_ACCESS_ACTION,
+            mention_access_revoked_action=MENTION_ACCESS_REVOKED_ACTION,
+            retained_follower_actions=(
+                HIERARCHY_BYPASS_FOLLOWER_ACTION,
+                ASSISTANT_SECRETARY_REDIRECT_FOLLOWER_ACTION,
+                WORKFLOW_CYCLE_FOLLOWER_ACTION,
+            ),
+            mention_task_notes=MENTION_TASK_NOTES,
+            mention_task_prefix=MENTION_TASK_NOTE,
+        )
+        candidate_request_ids = [
+            int(workflow_request.id)
+            for workflow_request in candidates
+            if getattr(workflow_request, "id", None)
+        ]
+        attendance_delay_request_ids = {
+            int(request_id)
+            for (request_id,) in (
+                db.session.query(HRAttendanceDelayRequest.workflow_request_id)
+                .filter(HRAttendanceDelayRequest.workflow_request_id.in_(candidate_request_ids))
+                .all()
+            )
+            if request_id
+        }
+        actor_super_admin_ids = {
+            int(actor_user.id)
+            for actor_user in actor_users
+            if getattr(actor_user, "id", None)
+            and actor_user.has_role("SUPER_ADMIN")
+        }
+        visible_workflows = []
+        for workflow_request in candidates:
+            visible = _actor_context_can_view_request_from_snapshot(
+                workflow_request,
+                actor_users,
+                access_snapshot,
+                actor_super_admin_ids,
+            )
+            # Attendance-delay paths grant access to frozen participants even
+            # before their step is active.  That special rule is not part of
+            # the generic read model, so apply the legacy policy only to this
+            # small, identified subset rather than to every candidate.
+            if (
+                not visible
+                and int(getattr(workflow_request, "id", 0) or 0)
+                in attendance_delay_request_ids
+            ):
+                visible = _meeting_workflow_visible_to_current_user(workflow_request)
+            if visible:
+                visible_workflows.append(workflow_request)
+        return visible_workflows
+    except Exception:
+        # Keep the existing link form available if a deployment has a schema
+        # mismatch in the read-model tables.  The fallback is intentionally
+        # limited to this exceptional path; normal requests use one batch.
+        current_app.logger.exception(
+            "Failed to build set-based workflow visibility for meeting linking"
+        )
+        return [
+            workflow_request
+            for workflow_request in candidates
+            if _meeting_workflow_visible_to_current_user(workflow_request)
+        ]
 
 
 def _start_meeting_workflow(row: PortalMeeting, source_type: str, template_id: str | None, task_id: str | None = None):
@@ -4747,7 +4830,7 @@ def _meeting_response_note(status: str, reason: str, proposed_at: datetime | Non
 
 
 def _send_due_meeting_reminders() -> int:
-    """Best-effort reminder sender. Safe to call from meeting pages."""
+    """Best-effort reminder sender for dashboard or background-job calls."""
     try:
         now = datetime.utcnow()
         horizon = now + timedelta(days=2)
@@ -7761,42 +7844,44 @@ def meeting_edit(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>")
 @login_required
 def meeting_view(meeting_id: int):
-    _send_due_meeting_reminders()
     row = PortalMeeting.query.get_or_404(meeting_id)
     if not _meeting_can_access(row):
         abort(403)
     current_participant = _meeting_current_participant(row)
-    meeting_workflow_logs = (
-        AuditLog.query
-        .filter(AuditLog.target_type == "PORTAL_MEETING")
-        .filter(AuditLog.target_id == row.id)
-        .filter(AuditLog.action.in_(("MEETING_WORKFLOW_START", "MEETING_WORKFLOW_LINK")))
-        .filter(AuditLog.request_id.isnot(None))
-        .order_by(AuditLog.created_at.desc())
-        .limit(8)
-        .all()
-    )
     can_manage = _meeting_can_manage(row)
+    meeting_workflow_logs = []
+    if can_manage:
+        meeting_workflow_logs = (
+            AuditLog.query
+            .options(selectinload(AuditLog.request))
+            .filter(AuditLog.target_type == "PORTAL_MEETING")
+            .filter(AuditLog.target_id == row.id)
+            .filter(AuditLog.action.in_(("MEETING_WORKFLOW_START", "MEETING_WORKFLOW_LINK")))
+            .filter(AuditLog.request_id.isnot(None))
+            .order_by(AuditLog.created_at.desc())
+            .limit(8)
+            .all()
+        )
     return render_template(
         "portal/meetings/view.html",
         row=row,
-        users=_meeting_user_options(),
-        task_assignees=_meeting_audience_users(row),
+        users=_meeting_user_options() if can_manage else [],
+        task_assignees=_meeting_audience_users(row) if can_manage else [],
         can_manage=can_manage,
-        can_manage_permissions=_meeting_can_manage_permissions(row),
+        can_manage_permissions=_meeting_can_manage_permissions(row) if can_manage else False,
         edit_permission_user_ids=_meeting_edit_permission_user_ids(row),
         can_manage_letterhead=_meeting_manage_allowed(),
         can_propose_agenda=bool(
             current_participant
             and row.status == "SCHEDULED"
-            and not _meeting_can_manage(row)
+            and not can_manage
         ),
         can_delete=_is_super_admin(),
         current_participant=current_participant,
         status_labels=MEETING_STATUS_LABELS,
         task_status_labels=MEETING_TASK_STATUS_LABELS,
         workflow_source_labels=MEETING_WORKFLOW_SOURCE_LABELS,
-        workflow_templates=_active_workflow_templates(),
+        workflow_templates=_active_workflow_templates() if can_manage else [],
         linkable_workflows=_meeting_linkable_workflows(row) if can_manage else [],
         meeting_workflow_logs=meeting_workflow_logs,
         meeting_letterhead=_meeting_letterhead_info(),
