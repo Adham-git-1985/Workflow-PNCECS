@@ -201,6 +201,7 @@ UI_LABELS_AR = {
     "WORKFLOW_ATTACHMENT_UPLOADED": "رفع مرفق مسار",
     "WORKFLOW_ATTACHMENT_DELETED": "تم حذف مرفق من المسار",
     "MEETING_WORKFLOW_START": "بدء مسار الاجتماع",
+    "MEETING_WORKFLOW_LINK": "تم ربط الاجتماع بالمسار",
     "STEP_APPROVED": "تمت الموافقة على الخطوة",
     "PENDING": "قيد الانتظار",
     "APPROVED": "موافق عليه",
@@ -239,6 +240,7 @@ UI_TEXT_REGEX_REPLACEMENTS_AR = (
     (r"\bcategory=", "التصنيف="),
     (r"\bsender=", "المرسل="),
     (r"\bcompetence=", "جهة الاختصاص="),
+    (r"\bmeeting_id=(\d+)\s+linked_existing_workflow=\d+\b", r"تم ربط الاجتماع رقم \1 بالمسار"),
     (r"\bchanged\s+from\b", "تغيّر من"),
     (r"\bto\b", "إلى"),
 )

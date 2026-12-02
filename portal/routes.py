@@ -8238,7 +8238,7 @@ def meeting_link_workflow(meeting_id: int):
         request_id=workflow_request.id,
         user_id=current_user.id,
         action="MEETING_WORKFLOW_LINK",
-        note=f"meeting_id={row.id} linked_existing_workflow={workflow_request.id}",
+        note=f"تم ربط الاجتماع رقم {row.id} بعنوان: {row.title}",
         target_type="PORTAL_MEETING",
         target_id=row.id,
         created_at=datetime.utcnow(),

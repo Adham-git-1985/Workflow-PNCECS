@@ -161,6 +161,7 @@ from models import (
     InboundMail,
     OutboundMail,
     CorrMovement,
+    PortalMeeting,
 
 )
 
@@ -5504,6 +5505,43 @@ def _clean_workflow_note(note: str | None) -> str:
     return cleaned.replace("موافق عليه", "تم الاطلاع والمتابعة").replace("مرفوض", "تم توقيف المسار")
 
 
+def _meeting_workflow_audit_details(log) -> dict:
+    """Return Arabic, linkable details for a meeting-to-workflow audit row."""
+    action = str(getattr(log, "action", "") or "").strip().upper()
+    target_type = str(getattr(log, "target_type", "") or "").strip().upper()
+    if action != "MEETING_WORKFLOW_LINK" or target_type != "PORTAL_MEETING":
+        return {}
+
+    try:
+        meeting_id = int(getattr(log, "target_id", 0) or 0)
+    except (TypeError, ValueError):
+        meeting_id = 0
+    if meeting_id <= 0:
+        return {}
+
+    meeting = db.session.get(PortalMeeting, meeting_id)
+    title = str(getattr(meeting, "title", "") or "").strip() if meeting else ""
+    note = f"تم ربط الاجتماع رقم {meeting_id} بالمسار"
+    if title:
+        note += f" بعنوان: {title}"
+
+    meeting_url = None
+    if meeting:
+        try:
+            meeting_url = url_for("portal.meeting_view", meeting_id=meeting_id)
+        except Exception:
+            # Some isolated workflow test/app contexts do not register the
+            # portal blueprint. Keep the Arabic note available there.
+            meeting_url = None
+
+    return {
+        "meeting_id": meeting_id,
+        "meeting_title": title or f"الاجتماع رقم {meeting_id}",
+        "meeting_url": meeting_url,
+        "note": note,
+    }
+
+
 _AUDIT_ATTACHMENT_NAME_RE = re.compile(r"(?:^|\|)\s*(?:attachment|المرفق)\s*:\s*([^|]+)", re.IGNORECASE)
 _AUDIT_MENTION_NAME_RE = re.compile(r"المستخدم\s+المشار\s+إليه\s*=\s*([^|]+)")
 _AUDIT_ATTACHMENT_BATCH_RE = re.compile(
@@ -7867,8 +7905,10 @@ def view_request(request_id):
         .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
         .all()
     )
-    detailed_audit = [
-        {
+    detailed_audit = []
+    for log in audit:
+        meeting_details = _meeting_workflow_audit_details(log)
+        detailed_audit.append({
             "id": log.id,
             "action": log.action,
             "user": log.user,
@@ -7882,14 +7922,15 @@ def view_request(request_id):
             "formal_delegation": log.formal_delegation,
             "execution_context": log.execution_context or "SELF",
             "created_at": log.created_at,
-            "note": _strip_workflow_operation_source(
+            "note": meeting_details.get("note") or _strip_workflow_operation_source(
                 audit_display_note(log, audit_viewer)
             ),
+            "meeting_id": meeting_details.get("meeting_id"),
+            "meeting_title": meeting_details.get("meeting_title"),
+            "meeting_url": meeting_details.get("meeting_url"),
             "is_workflow_comment": (log.action or "").upper()
             in {"WORKFLOW_COMMENT", "WORKFLOW_REPLY"},
-        }
-        for log in audit
-    ]
+        })
     simple_audit = _workflow_user_summary(req, current_step)
     can_delete_workflow_comments = _is_admin(current_user)
     simple_comments = []
@@ -7941,6 +7982,7 @@ def view_request(request_id):
         "PARALLEL_SYNC_RESPONDED": "تمت متابعة الخطوة المتزامنة",
         "WORKFLOW_ATTACHMENT_UPLOADED": "تمت إضافة مرفق",
         "WORKFLOW_ATTACHMENT_DELETED": "تم حذف مرفق من المسار",
+        "MEETING_WORKFLOW_LINK": "تم ربط الاجتماع بالمسار",
     }
     user_audit = []
     # The activity feed is displayed newest-first, while the story reader
@@ -7977,6 +8019,9 @@ def view_request(request_id):
             files_map,
             viewer=audit_viewer,
         )
+        meeting_details = _meeting_workflow_audit_details(log)
+        if meeting_details:
+            attachment_note = meeting_details["note"]
         attachment_name = ""
         if attachment_activity:
             attachment_name = attachment_note
@@ -8000,6 +8045,9 @@ def view_request(request_id):
             "author": audit_author,
             "created_at": log.created_at,
             "note": attachment_note,
+            "meeting_id": meeting_details.get("meeting_id"),
+            "meeting_title": meeting_details.get("meeting_title"),
+            "meeting_url": meeting_details.get("meeting_url"),
             "step_order": event_step_order,
             "is_workflow_comment": action in {"WORKFLOW_COMMENT", "WORKFLOW_REPLY"},
             "attachment_file_id": (
@@ -8208,6 +8256,7 @@ def view_request(request_id):
         "PARALLEL_SYNC_RESPONDED",
         "WORKFLOW_ATTACHMENT_UPLOADED",
         "WORKFLOW_ATTACHMENT_DELETED",
+        "MEETING_WORKFLOW_LINK",
     }
     for cycle_row in visible_cycle_rows:
         cycle_id = int(cycle_row.id)
@@ -8240,11 +8289,14 @@ def view_request(request_id):
                     else f"تمت إضافة {attachment_count} مرفقات"
                 )
             else:
-                note = _clean_workflow_note(
+                meeting_details = _meeting_workflow_audit_details(log)
+                note = meeting_details.get("note") or _clean_workflow_note(
                     _strip_workflow_operation_source(
                         audit_display_note(log, audit_viewer)
                     )
                 )
+            if action == "WORKFLOW_ATTACHMENT_UPLOADED":
+                meeting_details = {}
             actor = audit_display_actor(log, audit_viewer)
             actor_name = (
                 (getattr(actor, "full_name", None) or getattr(actor, "email", None))
@@ -8266,6 +8318,9 @@ def view_request(request_id):
                 "author": actor_name,
                 "created_at": getattr(log, "created_at", None),
                 "note": note,
+                "meeting_id": meeting_details.get("meeting_id"),
+                "meeting_title": meeting_details.get("meeting_title"),
+                "meeting_url": meeting_details.get("meeting_url"),
                 "email_subject": cycle_source.get("subject") or "",
                 "email_ref": cycle_source.get("ref_no") or "",
             })

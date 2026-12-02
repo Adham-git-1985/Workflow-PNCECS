@@ -459,6 +459,8 @@ class MeetingVisibilityTests(unittest.TestCase):
             target_id=self.meeting.id,
         ).one()
         self.assertEqual(link.request_id, workflow_request.id)
+        self.assertIn("تم ربط الاجتماع رقم", link.note)
+        self.assertNotIn("MEETING_WORKFLOW_LINK", link.note)
 
     def test_meeting_letterhead_upload_is_available_only_in_central_settings(self):
         client = self.app.test_client()

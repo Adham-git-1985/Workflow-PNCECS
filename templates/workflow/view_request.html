@@ -642,7 +642,15 @@
                     {% endif %}
                   </div>
                 </div>
-                {% if log.note %}
+                {% if log.action == 'MEETING_WORKFLOW_LINK' and log.meeting_url %}
+                  <div class="small text-muted mt-1">
+                    تم ربط
+                    <a class="fw-semibold text-decoration-none" href="{{ log.meeting_url }}">
+                      الاجتماع رقم {{ log.meeting_id }} — {{ log.meeting_title }}
+                    </a>
+                    بالمسار.
+                  </div>
+                {% elif log.note %}
                   <div class="small text-muted mt-1" style="white-space:pre-wrap">{{ audit_display_note(log)|ui_text }}</div>
                 {% endif %}
               </li>
@@ -664,7 +672,17 @@
                 {% endif %}
               </div>
             </div>
-            {% if item.note %}<div class="mt-2 p-2 bg-light rounded" style="white-space:pre-wrap">{{ item.note }}</div>{% endif %}
+            {% if item.meeting_url %}
+              <div class="mt-2 p-2 bg-light rounded">
+                تم ربط
+                <a class="fw-semibold text-decoration-none" href="{{ item.meeting_url }}">
+                  الاجتماع رقم {{ item.meeting_id }} — {{ item.meeting_title }}
+                </a>
+                بالمسار.
+              </div>
+            {% elif item.note %}
+              <div class="mt-2 p-2 bg-light rounded" style="white-space:pre-wrap">{{ item.note }}</div>
+            {% endif %}
           </div>
           {% endfor %}
           <div class="border rounded p-3 mt-3 bg-light small text-muted">{{ simple_audit.waiting_for }}</div>
@@ -992,7 +1010,15 @@
                   </div>
                   <span class="badge text-bg-info">حدث في القصة</span>
                 </div>
-                {% if event.note %}
+                {% if event.meeting_url %}
+                  <div class="workflow-note-card p-3 mt-3 mb-1">
+                    تم ربط
+                    <a class="fw-semibold text-decoration-none" href="{{ event.meeting_url }}">
+                      الاجتماع رقم {{ event.meeting_id }} — {{ event.meeting_title }}
+                    </a>
+                    بالمسار.
+                  </div>
+                {% elif event.note %}
                   <div class="workflow-note-card p-3 mt-3 mb-1" style="white-space: pre-wrap">{{ event.note }}</div>
                 {% endif %}
                 {% if event.attachment_file_id %}
@@ -1955,7 +1981,17 @@
         {% if event.email_subject or event.email_ref %}
           <div class="small mt-2"><i class="bi bi-envelope"></i> {% if event.email_ref %}{{ event.email_ref }}{% endif %}{% if event.email_ref and event.email_subject %} — {% endif %}{{ event.email_subject }}</div>
         {% endif %}
-        {% if event.note %}<div class="workflow-note-card p-3 mt-3 mb-1" style="white-space: pre-wrap">{{ event.note }}</div>{% endif %}
+        {% if event.meeting_url %}
+          <div class="workflow-note-card p-3 mt-3 mb-1">
+            تم ربط
+            <a class="fw-semibold text-decoration-none" href="{{ event.meeting_url }}">
+              الاجتماع رقم {{ event.meeting_id }} — {{ event.meeting_title }}
+            </a>
+            بالمسار.
+          </div>
+        {% elif event.note %}
+          <div class="workflow-note-card p-3 mt-3 mb-1" style="white-space: pre-wrap">{{ event.note }}</div>
+        {% endif %}
       </article>
     {% endfor %}
   {% endif %}
