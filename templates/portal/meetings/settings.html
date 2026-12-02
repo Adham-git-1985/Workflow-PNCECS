@@ -1,0 +1,46 @@
+{% extends "portal/layout.html" %}
+{% block title %}إعدادات الاجتماعات{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+  <div>
+    <h4 class="mb-1"><i class="bi bi-gear"></i> إعدادات الاجتماعات</h4>
+    <div class="text-muted small">إدارة الترويسة الرسمية الموحدة التي تظهر في جميع محاضر الاجتماعات.</div>
+  </div>
+  <a class="btn btn-outline-secondary" href="{{ url_for('portal.meetings_dashboard') }}">
+    <i class="bi bi-arrow-right"></i> العودة للاجتماعات
+  </a>
+</div>
+
+<div class="card border-0 shadow-sm">
+  <div class="card-body">
+    <div class="alert alert-info">
+      <i class="bi bi-info-circle"></i>
+      توجد ترويسة واحدة مشتركة للنظام كله. عند استبدالها، ستُستخدم النسخة الجديدة تلقائيًا عند إنشاء محضر أي اجتماع.
+      لا يوجد رفع ترويسة خاص بكل مستخدم أو بكل اجتماع.
+    </div>
+
+    <div class="border rounded-3 p-3 mb-3">
+      <div class="fw-semibold mb-1">الترويسة الحالية</div>
+      {% if meeting_letterhead.configured %}
+        <div class="text-success"><i class="bi bi-file-earmark-word"></i> {{ meeting_letterhead.name }}</div>
+      {% else %}
+        <div class="text-muted">لم يتم رفع ترويسة بعد؛ سيستخدم النظام تنسيق Word الافتراضي.</div>
+      {% endif %}
+    </div>
+
+    <form method="post" action="{{ url_for('portal.meeting_settings') }}" enctype="multipart/form-data" class="row g-3 align-items-end">
+      <div class="col-12 col-lg-8">
+        <label class="form-label">رفع الترويسة الموحدة بصيغة Word</label>
+        <input class="form-control" type="file" name="letterhead_file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required>
+        <div class="form-text">يُسمح بملف DOCX فقط. رفع ملف جديد يستبدل الترويسة الموحدة الحالية.</div>
+      </div>
+      <div class="col-12 col-lg-4 d-grid">
+        <button class="btn btn-primary" type="submit">
+          <i class="bi bi-upload"></i> حفظ الترويسة الموحدة
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

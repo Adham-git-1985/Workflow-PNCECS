@@ -9,6 +9,7 @@ from jinja2 import ChoiceLoader, DictLoader
 
 from extensions import db
 from models import (
+    AuditLog,
     Notification,
     NotificationEmailDelivery,
     PortalMeeting,
@@ -20,6 +21,8 @@ from models import (
     PortalMeetingTask,
     User,
     UserPermission,
+    WorkflowInstance,
+    WorkflowRequest,
 )
 from portal import portal_bp
 from portal.routes import _meeting_minutes_file_path, _meeting_notify_users
@@ -419,6 +422,55 @@ class MeetingVisibilityTests(unittest.TestCase):
         ).one()
         self.assertEqual(delivery.user_id, self.invitee.id)
         self.assertEqual(delivery.status, "PENDING")
+
+    def test_meeting_links_existing_visible_workflow_without_creating_one(self):
+        workflow_request = WorkflowRequest(
+            title="Existing path",
+            description="Path created elsewhere",
+            status="IN_PROGRESS",
+            requester_id=self.organizer.id,
+        )
+        db.session.add(workflow_request)
+        db.session.flush()
+        db.session.add(WorkflowInstance(
+            request_id=workflow_request.id,
+            current_step_order=1,
+        ))
+        db.session.commit()
+
+        client = self.app.test_client()
+        self._login(client, self.organizer.id)
+
+        view = client.get(f"/portal/meetings/{self.meeting.id}")
+        self.assertEqual(view.status_code, 200)
+        self.assertIn("ربط الاجتماع بمسار قائم".encode("utf-8"), view.data)
+        self.assertIn(f"#{workflow_request.id} — Existing path".encode("utf-8"), view.data)
+
+        response = client.post(
+            f"/portal/meetings/{self.meeting.id}/workflow/link",
+            data={"workflow_request_id": str(workflow_request.id)},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(WorkflowRequest.query.count(), 1)
+
+        link = AuditLog.query.filter_by(
+            action="MEETING_WORKFLOW_LINK",
+            target_type="PORTAL_MEETING",
+            target_id=self.meeting.id,
+        ).one()
+        self.assertEqual(link.request_id, workflow_request.id)
+
+    def test_meeting_letterhead_upload_is_available_only_in_central_settings(self):
+        client = self.app.test_client()
+        self._login(client, self.organizer.id)
+
+        meeting_view = client.get(f"/portal/meetings/{self.meeting.id}")
+        self.assertEqual(meeting_view.status_code, 200)
+        self.assertNotIn(b'name="letterhead_file"', meeting_view.data)
+
+        settings_view = client.get("/portal/meetings/settings")
+        self.assertEqual(settings_view.status_code, 200)
+        self.assertIn(b'name="letterhead_file"', settings_view.data)
 
 
 if __name__ == "__main__":

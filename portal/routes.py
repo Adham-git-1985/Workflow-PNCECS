@@ -4563,6 +4563,61 @@ def _meeting_workflow_payload(row: PortalMeeting, source_type: str, task_id: str
     }
 
 
+def _meeting_workflow_visible_to_current_user(workflow_request: WorkflowRequest) -> bool:
+    """Return whether the current workflow actor may inspect a path."""
+    try:
+        # Import lazily to keep the portal/workflow route modules decoupled at
+        # import time.  The workflow module owns the complete access policy.
+        from workflow.routes import _actor_context_can_view_request, _workflow_actor_users
+
+        return bool(
+            _actor_context_can_view_request(
+                workflow_request,
+                _workflow_actor_users(),
+            )
+        )
+    except Exception:
+        current_app.logger.exception(
+            "Failed to evaluate workflow visibility for meeting linking"
+        )
+        return False
+
+
+def _meeting_linkable_workflows(row: PortalMeeting) -> list[WorkflowRequest]:
+    """Return existing workflow paths that can be linked to this meeting."""
+    if not _meeting_can_manage(row):
+        return []
+
+    linked_request_ids = {
+        int(request_id)
+        for (request_id,) in (
+            db.session.query(AuditLog.request_id)
+            .filter(AuditLog.target_type == "PORTAL_MEETING")
+            .filter(AuditLog.target_id == row.id)
+            .filter(AuditLog.action.in_(("MEETING_WORKFLOW_START", "MEETING_WORKFLOW_LINK")))
+            .filter(AuditLog.request_id.isnot(None))
+            .all()
+        )
+        if request_id
+    }
+
+    query = (
+        WorkflowRequest.query
+        .join(WorkflowInstance, WorkflowInstance.request_id == WorkflowRequest.id)
+        .order_by(WorkflowRequest.created_at.desc(), WorkflowRequest.id.desc())
+        .distinct()
+    )
+    if linked_request_ids:
+        query = query.filter(~WorkflowRequest.id.in_(linked_request_ids))
+
+    candidates = query.limit(300).all()
+    return [
+        workflow_request
+        for workflow_request in candidates
+        if _meeting_workflow_visible_to_current_user(workflow_request)
+    ]
+
+
 def _start_meeting_workflow(row: PortalMeeting, source_type: str, template_id: str | None, task_id: str | None = None):
     template_id = (template_id or "").strip()
     templates = _active_workflow_templates()
@@ -7677,18 +7732,19 @@ def meeting_view(meeting_id: int):
         AuditLog.query
         .filter(AuditLog.target_type == "PORTAL_MEETING")
         .filter(AuditLog.target_id == row.id)
-        .filter(AuditLog.action == "MEETING_WORKFLOW_START")
+        .filter(AuditLog.action.in_(("MEETING_WORKFLOW_START", "MEETING_WORKFLOW_LINK")))
         .filter(AuditLog.request_id.isnot(None))
         .order_by(AuditLog.created_at.desc())
         .limit(8)
         .all()
     )
+    can_manage = _meeting_can_manage(row)
     return render_template(
         "portal/meetings/view.html",
         row=row,
         users=_meeting_user_options(),
         task_assignees=_meeting_audience_users(row),
-        can_manage=_meeting_can_manage(row),
+        can_manage=can_manage,
         can_manage_permissions=_meeting_can_manage_permissions(row),
         edit_permission_user_ids=_meeting_edit_permission_user_ids(row),
         can_manage_letterhead=_meeting_manage_allowed(),
@@ -7703,6 +7759,7 @@ def meeting_view(meeting_id: int):
         task_status_labels=MEETING_TASK_STATUS_LABELS,
         workflow_source_labels=MEETING_WORKFLOW_SOURCE_LABELS,
         workflow_templates=_active_workflow_templates(),
+        linkable_workflows=_meeting_linkable_workflows(row) if can_manage else [],
         meeting_workflow_logs=meeting_workflow_logs,
         meeting_letterhead=_meeting_letterhead_info(),
         attendance_labels=MEETING_ATTENDANCE_LABELS,
@@ -7745,30 +7802,33 @@ def meeting_delete(meeting_id: int):
     return redirect(url_for("portal.meetings_dashboard"))
 
 
-@portal_bp.route("/meetings/letterhead", methods=["POST"])
+@portal_bp.route("/meetings/settings", methods=["GET", "POST"])
 @login_required
 @_perm(PORTAL_MEETINGS_MANAGE)
-def meeting_upload_letterhead():
-    meeting_id = request.form.get("meeting_id")
-    upload = request.files.get("letterhead_file")
-    if not upload or not getattr(upload, "filename", ""):
-        flash("يرجى اختيار ملف ترويسة Word.", "warning")
-    else:
-        try:
-            _save_meeting_letterhead(upload)
-            db.session.commit()
-            flash("تم حفظ ترويسة محاضر الاجتماعات.", "success")
-        except ValueError:
-            db.session.rollback()
-            flash("يرجى رفع ملف Word صحيح بصيغة DOCX.", "danger")
-        except Exception:
-            db.session.rollback()
-            current_app.logger.exception("Failed to save meeting letterhead")
-            flash("تعذر حفظ ترويسة محاضر الاجتماعات.", "danger")
+def meeting_settings():
+    """Manage the single shared letterhead used by every meeting minute."""
+    if request.method == "POST":
+        upload = request.files.get("letterhead_file")
+        if not upload or not getattr(upload, "filename", ""):
+            flash("يرجى اختيار ملف ترويسة Word.", "warning")
+        else:
+            try:
+                _save_meeting_letterhead(upload)
+                db.session.commit()
+                flash("تم حفظ الترويسة الموحدة لمحاضر الاجتماعات.", "success")
+            except ValueError:
+                db.session.rollback()
+                flash("يرجى رفع ملف Word صحيح بصيغة DOCX.", "danger")
+            except Exception:
+                db.session.rollback()
+                current_app.logger.exception("Failed to save meeting letterhead")
+                flash("تعذر حفظ الترويسة الموحدة لمحاضر الاجتماعات.", "danger")
+        return redirect(url_for("portal.meeting_settings"))
 
-    if meeting_id and str(meeting_id).isdigit():
-        return redirect(url_for("portal.meeting_view", meeting_id=int(meeting_id)))
-    return redirect(url_for("portal.meetings_dashboard"))
+    return render_template(
+        "portal/meetings/settings.html",
+        meeting_letterhead=_meeting_letterhead_info(),
+    )
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/minutes/preview")
@@ -8109,6 +8169,59 @@ def meeting_start_workflow(meeting_id: int):
         db.session.rollback()
         current_app.logger.exception("Failed to start meeting workflow")
         flash("تعذر إنشاء المسار من الاجتماع.", "danger")
+    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+
+
+@portal_bp.route("/meetings/<int:meeting_id>/workflow/link", methods=["POST"])
+@login_required
+def meeting_link_workflow(meeting_id: int):
+    """Link a meeting to an already-running or completed workflow path."""
+    row = PortalMeeting.query.get_or_404(meeting_id)
+    _meeting_require_manager(row)
+
+    raw_request_id = (request.form.get("workflow_request_id") or "").strip()
+    if not raw_request_id.isdigit() or int(raw_request_id) <= 0:
+        flash("يرجى اختيار مسار قائم لربطه بالاجتماع.", "warning")
+        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+
+    workflow_request = db.session.get(WorkflowRequest, int(raw_request_id))
+    if not workflow_request:
+        flash("المسار المحدد غير موجود.", "warning")
+        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+
+    if not _meeting_workflow_visible_to_current_user(workflow_request):
+        abort(403)
+
+    already_linked = (
+        AuditLog.query
+        .filter(AuditLog.target_type == "PORTAL_MEETING")
+        .filter(AuditLog.target_id == row.id)
+        .filter(AuditLog.request_id == workflow_request.id)
+        .filter(AuditLog.action.in_(("MEETING_WORKFLOW_START", "MEETING_WORKFLOW_LINK")))
+        .first()
+    )
+    if already_linked:
+        flash("هذا المسار مرتبط بالاجتماع مسبقًا.", "info")
+        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+
+    db.session.add(AuditLog(
+        request_id=workflow_request.id,
+        user_id=current_user.id,
+        action="MEETING_WORKFLOW_LINK",
+        note=f"meeting_id={row.id} linked_existing_workflow={workflow_request.id}",
+        target_type="PORTAL_MEETING",
+        target_id=row.id,
+        created_at=datetime.utcnow(),
+    ))
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("Failed to link workflow %s to meeting %s", workflow_request.id, row.id)
+        flash("تعذر ربط الاجتماع بالمسار المحدد.", "danger")
+    else:
+        flash("تم ربط الاجتماع بالمسار القائم.", "success")
+
     return redirect(url_for("portal.meeting_view", meeting_id=row.id))
 
 
