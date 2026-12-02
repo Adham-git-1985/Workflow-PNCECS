@@ -15255,6 +15255,13 @@ def _attendance_analysis_duration_text(minutes) -> str:
     return f"{total} دقيقة ({hours} ساعة و{remainder:02d} دقيقة)"
 
 
+def _attendance_analysis_hours_duration_text(minutes) -> str:
+    """Render a carry-over duration with hours first and minutes for precision."""
+    total = max(0, int(minutes or 0))
+    hours, remainder = divmod(total, 60)
+    return f"{hours} ساعة و{remainder:02d} دقيقة ({total} دقيقة)"
+
+
 def _attendance_analysis_view_row(row: dict, out_map: dict) -> dict:
     user_id = int(row.get("user_id") or 0)
     day = row.get("day") or ""
@@ -15500,6 +15507,12 @@ def _attendance_analysis_employee_summary(
         pass
 
     chargeable_duration_text = _attendance_analysis_duration_text(deduction["chargeable_minutes"])
+    deduction_carry_late_hours_text = _attendance_analysis_hours_duration_text(
+        deduction["carry_late"]
+    )
+    deduction_carry_early_hours_text = _attendance_analysis_hours_duration_text(
+        deduction["carry_early"]
+    )
     if deduction["status"] == "FINAL":
         recommendation = (
             f"التوصية: تم خصم {deduction['leave_days']:.2f} يوم "
@@ -15550,6 +15563,9 @@ def _attendance_analysis_employee_summary(
     )
     absence_text = f"غياب بدون إجازة: يوجد {absent} يوم."
     final_numbers_text = (
+        f"أيام الخصم من رصيد الموظف: {deduction['leave_days']:.2f} يوم\n"
+        f"الترحيل للشهر القادم: خروج مبكر {deduction_carry_early_hours_text}، "
+        f"تأخير صباحي {deduction_carry_late_hours_text}\n"
         f"تأخير إجمالي: {late_total} دقيقة\n"
         f"تأخير مبرر: {justified_late} دقيقة — خروج مبكر مبرر: {justified_early} دقيقة\n"
         f"تأخير غير مبرر: {unjustified_late} دقيقة\n"
@@ -15608,6 +15624,8 @@ def _attendance_analysis_employee_summary(
         "deduction_absent_days": deduction["absent_days"],
         "deduction_chargeable_minutes": deduction["chargeable_minutes"],
         "deduction_chargeable_duration_text": chargeable_duration_text,
+        "deduction_carry_late_hours_text": deduction_carry_late_hours_text,
+        "deduction_carry_early_hours_text": deduction_carry_early_hours_text,
         "deduction_carry_departure": deduction["carry_departure"],
         "deduction_carry_late": deduction["carry_late"],
         "deduction_carry_early": deduction["carry_early"],
@@ -15834,6 +15852,9 @@ def _attendance_analysis_excel_response(payload: dict):
                 ["المغادرات الرسمية", analysis["official_duration_text"]],
                 ["بند الغياب للخصم الآلي", analysis["deduction_absent_days"]],
                 ["إجمالي دقائق الخصم الآلي", analysis["deduction_chargeable_duration_text"]],
+                ["أيام الخصم من رصيد الموظف", f"{float(analysis['deduction_leave_days'] or 0):.2f} يوم"],
+                ["ترحيل الخروج المبكر للشهر القادم", analysis["deduction_carry_early_hours_text"]],
+                ["ترحيل التأخير الصباحي للشهر القادم", analysis["deduction_carry_late_hours_text"]],
                 ["التأخير غير المبرر", analysis["unjustified_late_duration_text"]],
                 ["تحت 1/2", analysis["unjustified_under_half_duration_text"]],
                 ["فوق 1/2", analysis["unjustified_over_half_duration_text"]],

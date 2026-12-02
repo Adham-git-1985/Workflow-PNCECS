@@ -253,6 +253,15 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
         add_line(("عدد الدقائق للمغادرات الرسمية: ", False), (analysis.get("official_duration_text") or "0", True), (" — المغادرات الرسمية", False))
         add_line(("بند الغياب (بدون إجازة أو دوام بدون بصمة أو دوام على خلاف جدول الدوام المعتمد): عدد الأيام ", False), (analysis.get("deduction_absent_days") or 0, True))
         add_line(("بند التأخير والخروج المبكر والمغادرة الشخصية: إجمالي دقائق ", False), (analysis.get("deduction_chargeable_duration_text") or "0", True))
+        add_line(
+            ("أيام الخصم من رصيد الموظف: ", False),
+            (f"{float(analysis.get('deduction_leave_days') or 0):.2f}", True),
+            (" يوم، الترحيل للشهر القادم - خروج مبكر: ", False),
+            (analysis.get("deduction_carry_early_hours_text") or "0 ساعة و00 دقيقة", True),
+            ("، وتأخير صباحي: ", False),
+            (analysis.get("deduction_carry_late_hours_text") or "0 ساعة و00 دقيقة", True),
+            (".", False),
+        )
 
         status = analysis.get("deduction_status") or "NONE"
         if status == "FINAL":

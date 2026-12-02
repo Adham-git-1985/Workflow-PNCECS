@@ -94,6 +94,7 @@
     <div class="analysis-line">عدد الدقائق للمغادرات الرسمية: <strong class="analysis-number">{{ analysis.official_duration_text }}</strong> — المغادرات الرسمية</div>
     <div class="analysis-line">بند الغياب (بدون إجازة أو دوام بدون بصمة أو دوام على خلاف جدول الدوام المعتمد): عدد الأيام <strong class="analysis-number">{{ analysis.deduction_absent_days }}</strong></div>
     <div class="analysis-line">بند التأخير والخروج المبكر والمغادرة الشخصية: إجمالي دقائق <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong></div>
+    <div class="analysis-line">أيام الخصم من رصيد الموظف: <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم، الترحيل للشهر القادم — خروج مبكر: <strong class="analysis-number">{{ analysis.deduction_carry_early_hours_text }}</strong>، وتأخير صباحي: <strong class="analysis-number">{{ analysis.deduction_carry_late_hours_text }}</strong>.</div>
     <div class="analysis-line">التوصية:
       {% if analysis.deduction_status == 'FINAL' %}
       تم تنفيذ الخصم النهائي بمقدار <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم، بإجمالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong>، ويُرحّل المتبقي بعد التسوية.
