@@ -99,9 +99,9 @@
       {% if analysis.deduction_status == 'FINAL' %}
       تم تنفيذ الخصم النهائي بمقدار <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم، بإجمالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong>، ويُرحّل المتبقي بعد التسوية.
       {% elif analysis.deduction_status == 'DRAFT' %}
-      الخصم المعدّ غير نهائي؛ المستحق الحالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong> ويُرحّل بعد اعتماد كشف الخصم.
+      تم إعداد خصم إجازة بمقدار <strong class="analysis-number">{{ '%.2f'|format(analysis.deduction_leave_days) }}</strong> يوم في كشف المعاينة، لكنه غير نهائي ولا يُخصم الرصيد فعلياً قبل اعتماد الكشف؛ المستحق الحالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong> ويُرحّل بعد الاعتماد.
       {% else %}
-      لم يتم تنفيذ خصم نهائي لهذا الشهر. المستحق الحالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong>، ويُرحّل بعد اعتماد كشف الخصم.
+      لا يوجد كشف خصم معتمد أو معاينة مرتبطة بهذا الموظف لهذا الشهر. المستحق الحالي <strong class="analysis-number">{{ analysis.deduction_chargeable_duration_text }}</strong>، ويُرحّل بعد اعتماد كشف الخصم.
       {% endif %}
     </div>
   </section>
@@ -110,7 +110,7 @@
     <h3>ثانياً: بند توصية الشؤون الإدارية</h3>
     <div class="analysis-line">التأخير الكلي <strong class="analysis-number">{{ analysis.late_duration_text }}</strong></div>
     <div class="analysis-line">التأخير المبرر <strong class="analysis-number">{{ analysis.justified_late_duration_text }}</strong> — خروج مبكر مبرر <strong class="analysis-number">{{ analysis.justified_early_duration_text }}</strong></div>
-    <div class="analysis-line">التأخير غير المبرر <strong class="analysis-number">{{ analysis.unjustified_late_duration_text }}</strong> يوزع إلى تحت 1/2 <strong class="analysis-number">{{ analysis.unjustified_under_half_duration_text }}</strong>، فوق 1/2 <strong class="analysis-number">{{ analysis.unjustified_over_half_duration_text }}</strong></div>
+    <div class="analysis-line">التأخير غير المبرر <strong class="analysis-number">{{ analysis.unjustified_late_duration_text }}</strong> يوزع حسب الحد المعتمد (<strong class="analysis-number">{{ analysis.unjustified_half_hour_threshold_text }}</strong>) إلى: أقل من نصف ساعة <strong class="analysis-number">{{ analysis.unjustified_under_half_duration_text }}</strong>، أكثر من نصف ساعة <strong class="analysis-number">{{ analysis.unjustified_over_half_duration_text }}</strong></div>
     <div class="analysis-line">التوصية: <span class="analysis-placeholder">........................................................</span></div>
     <div class="analysis-line">التأخير:</div>
     <div class="analysis-line">1- يوجد تأخير عن الدوام المعتمد (<strong class="analysis-number">{{ analysis.late_total }}</strong> دقيقة تأخير صباحي و<strong class="analysis-number">{{ analysis.early_total }}</strong> دقيقة خروج مبكر).</div>

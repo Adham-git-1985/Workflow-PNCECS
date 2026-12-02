@@ -15147,6 +15147,7 @@ _ATTENDANCE_ANALYSIS_STATUS_LABELS = {
     "OFF": "راحة / عطلة",
     "LEAVE_PENDING": "إجازة قيد الاعتماد",
 }
+_ATTENDANCE_ANALYSIS_HALF_HOUR_THRESHOLD_TEXT = "الساعة 08:30"
 
 
 def _attendance_analysis_int_arg(name: str) -> int | None:
@@ -15185,6 +15186,114 @@ def _attendance_analysis_date_range():
         end_day = start_day + timedelta(days=30)
         capped = True
     return start_day, end_day, month_raw, capped
+
+
+def _attendance_analysis_normalize_identity(value) -> str:
+    """Normalize employee identifiers used when linking report data."""
+    return re.sub(
+        r"\s+",
+        " ",
+        unicodedata.normalize("NFKC", str(value or "")).strip(),
+    ).casefold()
+
+
+def _attendance_analysis_identity_values(*values) -> set[str]:
+    result = set()
+    for value in values:
+        normalized = _attendance_analysis_normalize_identity(value)
+        if normalized:
+            result.add(normalized)
+    return result
+
+
+def _attendance_analysis_deduction_item_for_user(user, start_day):
+    """Find the newest deduction item belonging to the selected employee.
+
+    A period may contain an older FINAL run and a newer DRAFT adjustment. The
+    report must use the newest run that actually contains the selected employee
+    instead of preferring any FINAL run before checking the employee. The
+    employee number/name fallbacks keep the report linked when legacy data has
+    a stale user id.
+    """
+    runs = (
+        HRAttendanceDeductionRun.query
+        .filter(HRAttendanceDeductionRun.year == start_day.year)
+        .filter(HRAttendanceDeductionRun.month == start_day.month)
+        .filter(HRAttendanceDeductionRun.status.in_(("FINAL", "DRAFT")))
+        .order_by(HRAttendanceDeductionRun.id.desc())
+        .all()
+    )
+    if not runs:
+        return None, None
+
+    items = (
+        HRAttendanceDeductionItem.query
+        .filter(HRAttendanceDeductionItem.run_id.in_([int(run.id) for run in runs]))
+        .all()
+    )
+    items_by_run = defaultdict(list)
+    for item in items:
+        items_by_run[int(item.run_id)].append(item)
+
+    try:
+        user_id = int(user.id)
+    except (TypeError, ValueError):
+        user_id = 0
+    employee_file = getattr(user, "employee_file", None)
+    employee_no = _attendance_analysis_normalize_identity(
+        getattr(employee_file, "employee_no", None)
+    )
+    employee_names = _attendance_analysis_identity_values(
+        getattr(employee_file, "full_name_quad", None),
+        getattr(user, "full_name", None),
+        getattr(user, "name", None),
+        getattr(user, "email", None),
+    )
+
+    for run in runs:
+        run_items = items_by_run.get(int(run.id), [])
+        item = next(
+            (candidate for candidate in run_items if int(candidate.user_id) == user_id),
+            None,
+        )
+        if item is None and employee_no:
+            item = next(
+                (
+                    candidate
+                    for candidate in run_items
+                    if _attendance_analysis_normalize_identity(
+                        getattr(
+                            getattr(candidate.user, "employee_file", None),
+                            "employee_no",
+                            None,
+                        )
+                    ) == employee_no
+                ),
+                None,
+            )
+        if item is None and employee_names:
+            item = next(
+                (
+                    candidate
+                    for candidate in run_items
+                    if employee_names.intersection(
+                        _attendance_analysis_identity_values(
+                            getattr(
+                                getattr(candidate.user, "employee_file", None),
+                                "full_name_quad",
+                                None,
+                            ),
+                            getattr(candidate.user, "full_name", None),
+                            getattr(candidate.user, "name", None),
+                            getattr(candidate.user, "email", None),
+                        )
+                    )
+                ),
+                None,
+            )
+        if item is not None:
+            return run, item
+    return None, None
 
 
 def _attendance_analysis_time_text(value) -> str:
@@ -15470,6 +15579,7 @@ def _attendance_analysis_employee_summary(
     chargeable_minutes_before_deduction = late_total + early_total + private_minutes
     deduction = {
         "status": "",
+        "run_id": None,
         "leave_days": 0.0,
         "absent_days": absent,
         "chargeable_minutes": chargeable_minutes_before_deduction,
@@ -15478,33 +15588,25 @@ def _attendance_analysis_employee_summary(
         "carry_early": 0,
     }
     try:
-        runs = (
-            HRAttendanceDeductionRun.query
-            .filter(HRAttendanceDeductionRun.year == start_day.year)
-            .filter(HRAttendanceDeductionRun.month == start_day.month)
-            .filter(HRAttendanceDeductionRun.status.in_(("FINAL", "DRAFT")))
-            .order_by(HRAttendanceDeductionRun.id.desc())
-            .all()
-        )
-        run = next((item for item in runs if item.status == "FINAL"), None) or (runs[0] if runs else None)
-        if run:
-            item = (
-                HRAttendanceDeductionItem.query
-                .filter_by(run_id=run.id, user_id=int(user.id))
-                .first()
-            )
-            if item:
-                deduction = {
-                    "status": run.status,
-                    "leave_days": float(item.leave_deduction_days or 0),
-                    "absent_days": int(item.absent_days or 0),
-                    "chargeable_minutes": int(item.chargeable_minutes or 0),
-                    "carry_departure": int(item.carry_departure_minutes or 0),
-                    "carry_late": int(item.carry_late_minutes or 0),
-                    "carry_early": int(item.carry_early_leave_minutes or 0),
-                }
+        run, item = _attendance_analysis_deduction_item_for_user(user, start_day)
+        if run and item:
+            deduction = {
+                "status": (run.status or "").upper(),
+                "run_id": int(run.id),
+                "leave_days": float(item.leave_deduction_days or 0),
+                "absent_days": int(item.absent_days or 0),
+                "chargeable_minutes": int(item.chargeable_minutes or 0),
+                "carry_departure": int(item.carry_departure_minutes or 0),
+                "carry_late": int(item.carry_late_minutes or 0),
+                "carry_early": int(item.carry_early_leave_minutes or 0),
+            }
     except Exception:
-        pass
+        current_app.logger.exception(
+            "Failed to link attendance analysis deduction for user %s, period %s-%02d",
+            getattr(user, "id", None),
+            start_day.year,
+            start_day.month,
+        )
 
     chargeable_duration_text = _attendance_analysis_duration_text(deduction["chargeable_minutes"])
     deduction_carry_late_hours_text = _attendance_analysis_hours_duration_text(
@@ -15523,15 +15625,16 @@ def _attendance_analysis_employee_summary(
         )
     elif deduction["status"] == "DRAFT":
         recommendation = (
-            f"التوصية: الخصم المعدّ غير نهائي: {deduction['leave_days']:.2f} يوم "
-            f"({chargeable_duration_text})، مع ترحيل "
+            f"التوصية: تم إعداد خصم إجازة بمقدار {deduction['leave_days']:.2f} يوم "
+            f"في كشف المعاينة (غير نهائي؛ لا يُخصم الرصيد فعلياً قبل اعتماد الكشف)، "
+            f"بإجمالي {chargeable_duration_text}، مع ترحيل "
             f"{_attendance_analysis_duration_text(deduction['carry_departure'])} للمغادرات، و"
             f"{_attendance_analysis_duration_text(deduction['carry_late'])} للتأخير، و"
             f"{_attendance_analysis_duration_text(deduction['carry_early'])} للخروج المبكر."
         )
     else:
         recommendation = (
-            f"التوصية: لم يتم تنفيذ خصم نهائي لهذا الشهر. المستحق الحالي "
+            f"التوصية: لا يوجد كشف خصم معتمد أو معاينة مرتبطة بهذا الموظف لهذا الشهر. المستحق الحالي "
             f"{chargeable_duration_text}، ويُرحّل بعد اعتماد كشف الخصم."
         )
 
@@ -15569,8 +15672,9 @@ def _attendance_analysis_employee_summary(
         f"تأخير إجمالي: {late_total} دقيقة\n"
         f"تأخير مبرر: {justified_late} دقيقة — خروج مبكر مبرر: {justified_early} دقيقة\n"
         f"تأخير غير مبرر: {unjustified_late} دقيقة\n"
-        f"توزيع التأخير غير المبرر: تحت 1/2: {unjustified_under_half_minutes} دقيقة، "
-        f"فوق 1/2: {unjustified_over_half_minutes} دقيقة\n"
+        f"توزيع التأخير غير المبرر (الحد المعتمد: {_ATTENDANCE_ANALYSIS_HALF_HOUR_THRESHOLD_TEXT}): "
+        f"أقل من نصف ساعة: {unjustified_under_half_minutes} دقيقة، "
+        f"أكثر من نصف ساعة: {unjustified_over_half_minutes} دقيقة\n"
         f"تأخير أعلى من الحد المسموح به: {above_limit_minutes} دقيقة ({above_limit_count} مرة)\n"
         f"تأخير مبرر معتمد: {approved_justified_minutes} دقيقة ({approved_justified_count} مرة)\n"
         f"مغادرات شخصية: {private_minutes} دقيقة، مغادرات رسمية: {official_minutes} دقيقة\n"
@@ -15620,6 +15724,7 @@ def _attendance_analysis_employee_summary(
         "approved_justified_minutes": approved_justified_minutes,
         "approved_justified_duration_text": _attendance_analysis_duration_text(approved_justified_minutes),
         "deduction_status": deduction["status"] or "NONE",
+        "deduction_run_id": deduction["run_id"],
         "deduction_leave_days": deduction["leave_days"],
         "deduction_absent_days": deduction["absent_days"],
         "deduction_chargeable_minutes": deduction["chargeable_minutes"],
@@ -15629,6 +15734,7 @@ def _attendance_analysis_employee_summary(
         "deduction_carry_departure": deduction["carry_departure"],
         "deduction_carry_late": deduction["carry_late"],
         "deduction_carry_early": deduction["carry_early"],
+        "unjustified_half_hour_threshold_text": _ATTENDANCE_ANALYSIS_HALF_HOUR_THRESHOLD_TEXT,
         "leave_balance_verification": leave_balance_verification,
         "note": note,
         "values_text": values_text,
@@ -15856,8 +15962,14 @@ def _attendance_analysis_excel_response(payload: dict):
                 ["ترحيل الخروج المبكر للشهر القادم", analysis["deduction_carry_early_hours_text"]],
                 ["ترحيل التأخير الصباحي للشهر القادم", analysis["deduction_carry_late_hours_text"]],
                 ["التأخير غير المبرر", analysis["unjustified_late_duration_text"]],
-                ["تحت 1/2", analysis["unjustified_under_half_duration_text"]],
-                ["فوق 1/2", analysis["unjustified_over_half_duration_text"]],
+                [
+                    f"أقل من نصف ساعة (حد {_ATTENDANCE_ANALYSIS_HALF_HOUR_THRESHOLD_TEXT})",
+                    analysis["unjustified_under_half_duration_text"],
+                ],
+                [
+                    f"أكثر من نصف ساعة (بعد حد {_ATTENDANCE_ANALYSIS_HALF_HOUR_THRESHOLD_TEXT})",
+                    analysis["unjustified_over_half_duration_text"],
+                ],
                 ["التحقق الإداري", analysis["leave_balance_verification"]],
             ],
         ))

@@ -274,13 +274,15 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
             )
         elif status == "DRAFT":
             add_line(
-                ("التوصية: الخصم المعدّ غير نهائي؛ المستحق الحالي ", False),
+                ("التوصية: تم إعداد خصم إجازة بمقدار ", False),
+                (f"{float(analysis.get('deduction_leave_days') or 0):.2f}", True),
+                (" يوم في كشف المعاينة، لكنه غير نهائي ولا يُخصم الرصيد فعلياً قبل اعتماد الكشف؛ المستحق الحالي ", False),
                 (analysis.get("deduction_chargeable_duration_text") or "0", True),
-                (" ويُرحّل بعد اعتماد كشف الخصم.", False),
+                (" ويُرحّل بعد الاعتماد.", False),
             )
         else:
             add_line(
-                ("التوصية: لم يتم تنفيذ خصم نهائي لهذا الشهر. المستحق الحالي ", False),
+                ("التوصية: لا يوجد كشف خصم معتمد أو معاينة مرتبطة بهذا الموظف لهذا الشهر. المستحق الحالي ", False),
                 (analysis.get("deduction_chargeable_duration_text") or "0", True),
                 ("، ويُرحّل بعد اعتماد كشف الخصم.", False),
             )
@@ -293,8 +295,10 @@ def build_attendance_analysis_pdf(payload: dict) -> bytes:
         )
         add_line(
             ("التأخير غير المبرر ", False), (analysis.get("unjustified_late_duration_text") or "0", True),
-            (" يوزع إلى تحت 1/2 ", False), (analysis.get("unjustified_under_half_duration_text") or "0", True),
-            ("، فوق 1/2 ", False), (analysis.get("unjustified_over_half_duration_text") or "0", True),
+            (" يوزع حسب الحد المعتمد (", False),
+            (analysis.get("unjustified_half_hour_threshold_text") or "الساعة 08:30", True),
+            (") إلى: أقل من نصف ساعة ", False), (analysis.get("unjustified_under_half_duration_text") or "0", True),
+            ("، أكثر من نصف ساعة ", False), (analysis.get("unjustified_over_half_duration_text") or "0", True),
         )
         add_line(("التوصية: ........................................................", False))
         add_line(("التأخير:", False))
