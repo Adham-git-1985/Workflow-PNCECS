@@ -5372,14 +5372,15 @@ def portal_entry():
     """Public entry point from Masar.
 
     - Always visible in Masar sidebar.
-    - If user has PORTAL access → redirect to Portal home.
+    - Administrators → redirect directly to the lightweight admin dashboard.
+    - Other users with PORTAL access → redirect to Portal home.
     - Otherwise → show friendly "no access" page (instead of raw 403).
     """
     try:
-        if current_user.has_perm(PORTAL_READ) or current_user.has_perm(PORTAL_VIEW):
-            return redirect(url_for("portal.index"))
         if any(current_user.has_perm(k) for k in PORTAL_ADMIN_DASHBOARD_PERMS):
             return redirect(url_for("portal.portal_admin_dashboard"))
+        if current_user.has_perm(PORTAL_READ) or current_user.has_perm(PORTAL_VIEW):
+            return redirect(url_for("portal.index"))
     except Exception:
         pass
 
