@@ -353,10 +353,10 @@ def _secretary_followup_reports_page():
 
 
 def _super_admin_followup_reports_page():
-    # Include drafts so a super admin can approve a report even when it has
-    # never received a manager decision.
+    # A draft is private to its employee, including for the super admin.  The
+    # admin queue starts only after the employee has sent the report onward.
     return _paginate_followup_summary(
-        _followup_summary_query(),
+        _followup_summary_query().filter(EmployeeFollowupReport.status != "DRAFT"),
         "admin_page",
         EmployeeFollowupReport.updated_at.desc(),
         EmployeeFollowupReport.id.desc(),
@@ -383,11 +383,18 @@ def _approved_followup_item_counts() -> tuple[int, int]:
 
 def _access_level(report: EmployeeFollowupReport) -> str | None:
     user_id = int(current_user.id)
+    is_employee = int(report.employee_user_id) == user_id
+
+    # DRAFT is a private editing state.  Check it before elevated roles so no
+    # manager, secretary, super admin, or other workflow stage can open the
+    # report until the employee submits it.
+    if report.status == "DRAFT":
+        return "employee" if is_employee else None
     if _is_super_admin_account():
         return "super_admin"
     if _is_secretary_general_account() and report.status == "REVIEWED":
         return "secretary_general"
-    if int(report.employee_user_id) == user_id:
+    if is_employee:
         return "employee"
     if (
         _can_review()
@@ -1430,16 +1437,28 @@ def _followup_attachment_links(
     for attachment in report.attachments or []:
         if supporting_only and attachment.kind != "SUPPORTING":
             continue
+        if report.status == "DRAFT":
+            # Drafts are private to the employee.  Use the authenticated
+            # download route while editing; public signed links are enabled
+            # only after the report leaves the employee.
+            attachment_url = _followup_public_url(
+                "portal.followups_download_attachment",
+                report_id=report.id,
+                attachment_id=attachment.id,
+                inline=1,
+            )
+        else:
+            attachment_url = _followup_public_url(
+                "portal.followups_download_attachment_link",
+                token=_followup_attachment_link_token(report.id, attachment.id),
+                inline=1,
+            )
         links.append({
             "id": int(attachment.id),
             "name": attachment.original_name,
             "kind": attachment.kind,
             "mime_type": attachment.mime_type or "application/octet-stream",
-            "url": _followup_public_url(
-                "portal.followups_download_attachment_link",
-                token=_followup_attachment_link_token(report.id, attachment.id),
-                inline=1,
-            ),
+            "url": attachment_url,
         })
     return links
 
@@ -1687,8 +1706,8 @@ def _consolidated_followup_reports() -> tuple[list[EmployeeFollowupReport], dict
     """Return the consolidated reports visible to the current actor.
 
     The Secretary General and managers receive approved reports only. The
-    super admin follows the existing admin queue and can include every report
-    state, including drafts that still need a direct admin decision.
+    super admin follows the admin queue, but employee drafts remain private
+    until they are sent onward.
     """
     is_super_admin = _is_super_admin_account()
     is_secretary_general = _is_secretary_general_account()
@@ -1698,6 +1717,8 @@ def _consolidated_followup_reports() -> tuple[list[EmployeeFollowupReport], dict
     query = EmployeeFollowupReport.query
     if not is_super_admin:
         query = query.filter(EmployeeFollowupReport.status == "REVIEWED")
+    else:
+        query = query.filter(EmployeeFollowupReport.status != "DRAFT")
     if not is_super_admin and not is_secretary_general:
         user_id = int(current_user.id)
         query = query.filter(
@@ -2516,6 +2537,10 @@ def followups_download_attachment_link(token: str):
     if not payload:
         abort(404)
     report = EmployeeFollowupReport.query.get_or_404(payload["report_id"])
+    # Signed links are intentionally anonymous because they are embedded in
+    # exported documents.  Never let such a link disclose a private draft.
+    if report.status == "DRAFT":
+        abort(404)
     attachment = EmployeeFollowupAttachment.query.filter_by(
         id=payload["attachment_id"],
         report_id=report.id,

@@ -326,7 +326,7 @@ class FollowupFlowTests(unittest.TestCase):
             403,
         )
 
-    def test_super_admin_can_approve_without_manager_and_page_is_paginated(self):
+    def test_super_admin_cannot_see_drafts_and_admin_page_is_paginated(self):
         with self.app.app_context():
             secretary = User(
                 email="followup-secretary-paging@example.test",
@@ -365,24 +365,24 @@ class FollowupFlowTests(unittest.TestCase):
         super_client = self._authenticated_client(super_admin_id)
         self.assertEqual(
             super_client.get(f"/portal/followups/{bypass_report_id}").status_code,
-            200,
+            403,
         )
         response = super_client.post(
             f"/portal/followups/{bypass_report_id}/review",
             data={"action": "approve"},
         )
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 403)
         with self.app.app_context():
             report = db.session.get(EmployeeFollowupReport, bypass_report_id)
-            self.assertEqual(report.status, "REVIEWED")
-            self.assertIsNotNone(report.reviewed_at)
+            self.assertEqual(report.status, "DRAFT")
+            self.assertIsNone(report.reviewed_at)
             self.assertEqual(
                 AuditLog.query.filter_by(
                     target_type="EMPLOYEE_FOLLOWUP_REPORT",
                     target_id=bypass_report_id,
                     action="FOLLOWUP_SUPER_ADMIN_APPROVE",
                 ).count(),
-                1,
+                0,
             )
 
         old_page_size = self.app.config.get("FOLLOWUPS_PAGE_SIZE")
@@ -392,6 +392,13 @@ class FollowupFlowTests(unittest.TestCase):
         finally:
             self.app.config["FOLLOWUPS_PAGE_SIZE"] = old_page_size
         self.assertEqual(dashboard.status_code, 200)
+        self.assertNotIn(b"2026-12-01", dashboard.data)
+
+        secretary_client = self._authenticated_client(secretary_id)
+        self.assertEqual(
+            secretary_client.get(f"/portal/followups/{bypass_report_id}").status_code,
+            403,
+        )
         self.assertIn("صفحة 2 من 2".encode(), dashboard.data)
 
         with self.app.app_context():
@@ -400,7 +407,7 @@ class FollowupFlowTests(unittest.TestCase):
                     user_id=secretary_id,
                     type="FOLLOWUP_REVIEWED",
                 ).count(),
-                1,
+                0,
             )
 
     def test_employee_can_choose_one_direct_manager_for_submission(self):
@@ -882,9 +889,27 @@ class FollowupFlowTests(unittest.TestCase):
             attachment = EmployeeFollowupReport.query.get(report_id).attachments[0]
             token = _followup_attachment_link_token(report_id, attachment.id)
 
-        # This deliberately uses a fresh unauthenticated client: the Word
-        # hyperlink must return the stored file instead of the login/report
-        # HTML page.
+        # A signed link must not disclose an employee's private draft.
+        direct = self.app.test_client().get(
+            f"/portal/followups/attachments/link/{token}?inline=1"
+        )
+        self.assertEqual(direct.status_code, 404)
+
+        # The employee can still open the draft attachment through the
+        # authenticated download route.
+        employee_direct = self.employee_client.get(
+            f"/portal/followups/{report_id}/attachments/{attachment.id}/download?inline=1"
+        )
+        self.assertEqual(employee_direct.status_code, 200)
+        self.assertEqual(employee_direct.data, b"direct attachment bytes")
+
+        # Once the employee submits the report, the exported-document link is
+        # allowed to work without an application session.
+        with self.app.app_context():
+            report = db.session.get(EmployeeFollowupReport, report_id)
+            report.status = "SUBMITTED"
+            db.session.commit()
+
         direct = self.app.test_client().get(
             f"/portal/followups/attachments/link/{token}?inline=1"
         )
