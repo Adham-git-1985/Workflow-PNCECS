@@ -72,7 +72,7 @@ class FollowupServicesTests(unittest.TestCase):
     def test_workflow_rewrite_is_formal_and_ignores_correspondence_comments(self):
         workflow = self._item(
             9,
-            "العمل على المسار رقم #439: مذكرة مشاريع سابقة",
+            "العمل على المسار رقم #439 «مسار المشاريع»: مذكرة مشاريع سابقة",
             source_type="WORKFLOW_AUDIT",
         )
         workflow.source_id = 439
@@ -83,7 +83,7 @@ class FollowupServicesTests(unittest.TestCase):
         suggestion = analysis["suggestions"][9]
         self.assertEqual(
             suggestion,
-            "تم العمل على المسار رقم #439 بشأن مذكرة مشاريع سابقة.",
+            "تم العمل على المسار رقم #439 «مسار المشاريع» بشأن مذكرة مشاريع سابقة.",
         )
         self.assertNotIn("تحياتي", suggestion)
         self.assertNotIn("شروق", suggestion)

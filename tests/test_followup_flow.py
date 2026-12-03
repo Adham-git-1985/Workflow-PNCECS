@@ -35,6 +35,7 @@ from models import (
     WorkflowInstance,
     WorkflowInstanceStep,
     WorkflowRequest,
+    WorkflowTemplate,
 )
 from portal import portal_bp
 from portal.followups import (
@@ -1133,6 +1134,14 @@ class FollowupFlowTests(unittest.TestCase):
             )
             db.session.add(workflow_request)
             db.session.flush()
+            workflow_template = WorkflowTemplate(name="مسار اختبار الإنجاز")
+            db.session.add(workflow_template)
+            db.session.flush()
+            db.session.add(WorkflowInstance(
+                request_id=workflow_request.id,
+                template_id=workflow_template.id,
+                is_completed=False,
+            ))
             db.session.add(AuditLog(
                 request_id=workflow_request.id,
                 user_id=self.employee_id,
@@ -1163,6 +1172,7 @@ class FollowupFlowTests(unittest.TestCase):
             )
             self.assertIn("تم إنشاء المسار", imported_item.title)
             self.assertIn(f"#{workflow_request_id}", imported_item.title)
+            self.assertIn("«مسار اختبار الإنجاز»", imported_item.title)
             self.assertIn("معاملة لاختبار الاستيراد", imported_item.title)
             self.assertNotIn("الإجراءات:", imported_item.title)
             self.assertNotIn("تفاصيل المعاملة من مسار", imported_item.title)

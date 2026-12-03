@@ -192,7 +192,7 @@
                         <span class="badge text-bg-light border">قابلة للتعديل</span>
                       </div>
                       <textarea id="ai_suggestion_{{ item.id }}" class="form-control form-control-sm" name="ai_suggestion_{{ item.id }}" rows="{{ 1 if item.source_type == 'WORKFLOW_AUDIT' else 2 }}" maxlength="{{ 180 if item.source_type == 'WORKFLOW_AUDIT' else 240 }}" aria-describedby="ai_suggestion_help_{{ item.id }}">{{ item.ai_suggestion }}</textarea>
-                      <div class="form-text" id="ai_suggestion_help_{{ item.id }}">{% if item.source_type == 'WORKFLOW_AUDIT' %}سطر واحد مختصر مناسب للتقرير، ويتضمن رقم المسار.{% else %}صياغة مختصرة في سطر أو سطرين؛ عدّلها كما تريد قبل اعتمادها على الإنجاز.{% endif %}</div>
+                      <div class="form-text" id="ai_suggestion_help_{{ item.id }}">{% if item.source_type == 'WORKFLOW_AUDIT' %}سطر واحد مختصر مناسب للتقرير، ويتضمن رقم المسار واسمه.{% else %}صياغة مختصرة في سطر أو سطرين؛ عدّلها كما تريد قبل اعتمادها على الإنجاز.{% endif %}</div>
                     </div>
                     {% endif %}
                   </td>
@@ -257,7 +257,7 @@
                       <div class="alert alert-info py-2 mt-2 mb-0">
                         <label class="small fw-bold mb-2" for="ai_suggestion_{{ item.id }}">إعادة الصياغة المختصرة المقترحة</label>
                         <textarea id="ai_suggestion_{{ item.id }}" class="form-control form-control-sm" name="ai_suggestion_{{ item.id }}" rows="{{ 1 if item.source_type == 'WORKFLOW_AUDIT' else 2 }}" maxlength="{{ 180 if item.source_type == 'WORKFLOW_AUDIT' else 240 }}" aria-describedby="ai_suggestion_help_{{ item.id }}">{{ item.ai_suggestion }}</textarea>
-                        <div class="form-text" id="ai_suggestion_help_{{ item.id }}">{% if item.source_type == 'WORKFLOW_AUDIT' %}سطر واحد مختصر مناسب للتقرير، ويتضمن رقم المسار.{% else %}عدّلها كما تريد قبل اعتمادها.{% endif %}</div>
+                        <div class="form-text" id="ai_suggestion_help_{{ item.id }}">{% if item.source_type == 'WORKFLOW_AUDIT' %}سطر واحد مختصر مناسب للتقرير، ويتضمن رقم المسار واسمه.{% else %}عدّلها كما تريد قبل اعتمادها.{% endif %}</div>
                         {% if item.duplicate_hint %}<div class="small text-warning-emphasis mt-1"><i class="bi bi-exclamation-triangle"></i> {{ item.duplicate_hint }}</div>{% endif %}
                       </div>
                     </details>

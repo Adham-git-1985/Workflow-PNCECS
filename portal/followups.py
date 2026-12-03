@@ -55,6 +55,7 @@ from models import (
     User,
     WorkflowInstance,
     WorkflowInstanceStep,
+    WorkflowTemplate,
     WorkflowRequest,
     WorkflowStepTask,
 )
@@ -888,6 +889,28 @@ def _extract_workflow_accomplishments(report: EmployeeFollowupReport) -> int:
         if audit_log.request_id and getattr(audit_log, "request", None) is not None:
             request_by_id.setdefault(int(audit_log.request_id), audit_log.request)
 
+    workflow_path_names: dict[int, str] = {}
+    if request_ids:
+        path_rows = (
+            db.session.query(
+                WorkflowInstance.request_id,
+                WorkflowInstance.template_id,
+                WorkflowTemplate.name,
+            )
+            .outerjoin(
+                WorkflowTemplate,
+                WorkflowTemplate.id == WorkflowInstance.template_id,
+            )
+            .filter(WorkflowInstance.request_id.in_(request_ids))
+            .all()
+        )
+        for request_id, template_id, template_name in path_rows:
+            path_name = (template_name or "").strip()
+            if not path_name and template_id is None:
+                path_name = "مسار ديناميكي"
+            if path_name:
+                workflow_path_names[int(request_id)] = path_name
+
     workflow_items = EmployeeFollowupItem.query.filter_by(
         report_id=report.id,
         source_type="WORKFLOW_AUDIT",
@@ -968,7 +991,9 @@ def _extract_workflow_accomplishments(report: EmployeeFollowupReport) -> int:
         # copy comments, greetings, or internal action notes into the visible
         # accomplishment title. The report should contain one formal line.
         details = request_description[:5000] or None
-        title = f"{title_prefix} رقم #{request_id}: {request_label}"
+        path_name = workflow_path_names.get(request_id)
+        path_label = f" «{path_name}»" if path_name else ""
+        title = f"{title_prefix} رقم #{request_id}{path_label}: {request_label}"
         activity_dates = [
             audit_log.created_at.date()
             for audit_log in request_audit_logs

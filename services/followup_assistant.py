@@ -37,6 +37,10 @@ _WORKFLOW_COMMENT_MARKERS = re.compile(
     r"(?:$|[\s،؛:])",
     flags=re.IGNORECASE,
 )
+_WORKFLOW_PATH_NAME_RE = re.compile(
+    r"المسار\s+رقم\s*#?\d+\s*[«“\"]([^»”\"]+)[»”\"]",
+    flags=re.IGNORECASE,
+)
 _FEMININE_ACTIONS = {
     "أرشفة",
     "إدارة",
@@ -297,8 +301,8 @@ def _workflow_subject(item) -> str:
     raw_title = str(getattr(item, "title", "") or "")
     first_line = _clean_text(raw_title.splitlines()[0] if raw_title else "")
     patterns = (
-        r"^(?:تم\s+)?إنشاء\s+المسار\s+رقم\s*#?\d+\s*[:：\-–—]\s*(.+)$",
-        r"^(?:متابعة\s+العمل\s+على|العمل\s+على)\s+المسار\s+رقم\s*#?\d+\s*[:：\-–—]\s*(.+)$",
+        r"^(?:تم\s+)?إنشاء\s+المسار\s+رقم\s*#?\d+(?:\s+[«“\"].+?[»”\"])?\s*[:：\-–—]\s*(.+)$",
+        r"^(?:متابعة\s+العمل\s+على|العمل\s+على)\s+المسار\s+رقم\s*#?\d+(?:\s+[«“\"].+?[»”\"])?\s*[:：\-–—]\s*(.+)$",
         r"^مسار\s*[:：\-–—]\s*(.+)$",
     )
     for pattern in patterns:
@@ -313,6 +317,48 @@ def _workflow_subject(item) -> str:
     return first_line or "المعاملة"
 
 
+def _workflow_path_name(item) -> str:
+    """Extract the saved workflow path name from the report item title."""
+    raw_title = str(getattr(item, "title", "") or "")
+    first_line = _clean_text(raw_title.splitlines()[0] if raw_title else "")
+    match = _WORKFLOW_PATH_NAME_RE.search(first_line)
+    if match:
+        return _clean_text(match.group(1))
+
+    # Older reports predate storing the template name in the item title.  The
+    # source id is the workflow request id, so recover the name when the
+    # assistant is running inside the application context.
+    path_id = _workflow_path_id(item)
+    if not path_id:
+        return ""
+    try:
+        from extensions import db
+        from models import WorkflowInstance, WorkflowTemplate
+
+        row = (
+            db.session.query(WorkflowInstance.template_id, WorkflowTemplate.name)
+            .outerjoin(
+                WorkflowTemplate,
+                WorkflowTemplate.id == WorkflowInstance.template_id,
+            )
+            .filter(WorkflowInstance.request_id == path_id)
+            .first()
+        )
+    except Exception:
+        return ""
+    if not row:
+        return ""
+    path_name = _clean_text(row[1] or "")
+    return path_name or ("مسار ديناميكي" if row[0] is None else "")
+
+
+def _workflow_display_label(path_id: int | None, path_name: str = "") -> str:
+    label = f"المسار رقم #{path_id}" if path_id else "المسار"
+    if path_name:
+        label += f" «{path_name}»"
+    return label
+
+
 def _finish_rewrite(value: str, limit: int = _MAX_SUGGESTION_CHARS) -> str:
     value = _shorten(value, max(1, limit - 1))
     return value if value.endswith((".", "؟", "!", "…")) else f"{value}."
@@ -325,6 +371,8 @@ def _rewrite_workflow_item(item, candidate: str | None = None) -> str:
     keep it even when an external model returns a shorter sentence.
     """
     path_id = _workflow_path_id(item)
+    path_name = _workflow_path_name(item)
+    path_label = _workflow_display_label(path_id, path_name)
     if candidate is not None:
         text = _clean_text(candidate)
         if _WORKFLOW_COMMENT_MARKERS.search(text):
@@ -350,9 +398,13 @@ def _rewrite_workflow_item(item, candidate: str | None = None) -> str:
             else None
         )
         if path_pattern and not re.search(path_pattern, text):
-            text = f"المسار رقم #{path_id}: {text}"
+            text = f"{path_label}: {text}"
+        if path_name and _normalise(path_name) not in _normalise(text):
+            # Keep the saved path name visible even when the external model
+            # returns a polished sentence that mentions only the identifier.
+            return _rewrite_workflow_item(item)
         result = _finish_rewrite(
-            text or (f"المسار رقم #{path_id}" if path_id else "متابعة المسار"),
+            text or (path_label if path_id else "متابعة المسار"),
             _MAX_WORKFLOW_SUGGESTION_CHARS,
         )
         if path_pattern and not re.search(path_pattern, result):
@@ -363,7 +415,6 @@ def _rewrite_workflow_item(item, candidate: str | None = None) -> str:
 
     role = _workflow_role(item)
     subject = _workflow_subject(item)
-    path_label = f"المسار رقم #{path_id}" if path_id else "المسار"
     subject_suffix = (
         f" بشأن {subject}"
         if subject and _normalise(subject) not in {"المعاملة", "مسار"}
