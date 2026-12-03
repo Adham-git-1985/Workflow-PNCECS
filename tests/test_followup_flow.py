@@ -1270,7 +1270,7 @@ class FollowupFlowTests(unittest.TestCase):
 
         response = self.employee_client.post(
             "/portal/followups/new",
-            data={"period_start": "2026-09-01", "period_end": "2026-09-05"},
+            data={"period_start": "2026-11-01", "period_end": "2026-11-30"},
         )
 
         self.assertEqual(response.status_code, 302)
@@ -1283,6 +1283,7 @@ class FollowupFlowTests(unittest.TestCase):
             self.assertIn("متابعة العمل على المسار", imported_item.title)
             self.assertIn("مسار مفتوح بلا إجراء حديث", imported_item.title)
             self.assertEqual(imported_item.description, "وصف المسار المفتوح")
+            self.assertEqual(imported_item.completed_on, date(2026, 11, 30))
 
         view = self.employee_client.get(f"/portal/followups/{report.id}")
         self.assertEqual(view.status_code, 200)

@@ -999,8 +999,10 @@ def _extract_workflow_accomplishments(report: EmployeeFollowupReport) -> int:
             for audit_log in request_audit_logs
             if audit_log.created_at
         ]
-        if not activity_dates and getattr(workflow_request, "created_at", None):
-            activity_dates.append(workflow_request.created_at.date())
+        # An open path may have started before the selected period and still
+        # needs to appear as in progress. Do not leak its historical creation
+        # date into the report; when there is no activity in this period, use
+        # the period end as the report-facing date.
         completed_on = max(activity_dates) if activity_dates else report.period_end
         request_status = (getattr(workflow_request, "status", None) or "").strip().upper()
         if request_status in {"APPROVED", "CLOSED"}:
