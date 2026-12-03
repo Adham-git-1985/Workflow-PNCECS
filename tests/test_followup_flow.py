@@ -32,6 +32,8 @@ from models import (
     PortalMeetingTask,
     User,
     UserPermission,
+    WorkflowInstance,
+    WorkflowInstanceStep,
     WorkflowRequest,
 )
 from portal import portal_bp
@@ -1225,6 +1227,51 @@ class FollowupFlowTests(unittest.TestCase):
             self.assertIn("متابعة المنشن والاستجابة له", imported_item.title)
             self.assertIn("معاملة استجابة المنشن", imported_item.title)
             self.assertEqual(imported_item.completed_on.isoformat(), "2026-09-04")
+
+    def test_new_report_imports_open_workflow_as_in_progress(self):
+        with self.app.app_context():
+            workflow_request = WorkflowRequest(
+                requester_id=self.manager_id,
+                title="مسار مفتوح بلا إجراء حديث",
+                description="وصف المسار المفتوح",
+                status="IN_PROGRESS",
+                created_at=datetime(2026, 9, 2, 8, 0),
+            )
+            db.session.add(workflow_request)
+            db.session.flush()
+            instance = WorkflowInstance(
+                request_id=workflow_request.id,
+                current_step_order=1,
+                is_completed=False,
+            )
+            db.session.add(instance)
+            db.session.flush()
+            db.session.add(WorkflowInstanceStep(
+                instance_id=instance.id,
+                step_order=1,
+                mode="SEQUENTIAL",
+                approver_kind="USER",
+                approver_user_id=self.employee_id,
+                status="PENDING",
+            ))
+            db.session.commit()
+            workflow_request_id = workflow_request.id
+
+        response = self.employee_client.post(
+            "/portal/followups/new",
+            data={"period_start": "2026-09-01", "period_end": "2026-09-05"},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        with self.app.app_context():
+            report = EmployeeFollowupReport.query.one()
+            self.assertEqual(len(report.items), 1)
+            imported_item = report.items[0]
+            self.assertEqual(imported_item.source_id, workflow_request_id)
+            self.assertEqual(imported_item.status, "IN_PROGRESS")
+            self.assertIn("متابعة العمل على المسار", imported_item.title)
+            self.assertIn("مسار مفتوح بلا إجراء حديث", imported_item.title)
+            self.assertEqual(imported_item.description, "وصف المسار المفتوح")
 
     def test_word_export_filename_uses_the_requested_period_format(self):
         report = EmployeeFollowupReport(

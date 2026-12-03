@@ -53,6 +53,10 @@ from models import (
     PortalMeetingParticipant,
     PortalMeetingTask,
     User,
+    WorkflowInstance,
+    WorkflowInstanceStep,
+    WorkflowRequest,
+    WorkflowStepTask,
 )
 from services.followup_assistant import build_followup_analysis
 from services.followup_docx import (
@@ -670,6 +674,10 @@ def _extract_completed_meetings(report: EmployeeFollowupReport) -> int:
         meeting_id = int(meeting.id)
         if meeting_id in excluded_meeting_ids:
             continue
+        is_organizer = (
+            meeting.created_by_user_id is not None
+            and int(meeting.created_by_user_id) == int(report.employee_user_id)
+        )
         description_parts = []
         if (meeting.description or "").strip():
             description_parts.append(f"الوصف: {meeting.description.strip()}")
@@ -678,7 +686,13 @@ def _extract_completed_meetings(report: EmployeeFollowupReport) -> int:
         if (meeting.decisions_text or "").strip():
             description_parts.append(f"القرارات: {meeting.decisions_text.strip()}")
         values = {
-            "title": f"اجتماع: {meeting.title or 'اجتماع'}",
+            # Organising a meeting and participating in one are separate
+            # accomplishments in the employee report.
+            "title": (
+                f"الدعوة إلى اجتماع: {meeting.title or 'اجتماع'}"
+                if is_organizer
+                else f"المشاركة في اجتماع: {meeting.title or 'اجتماع'}"
+            ),
             "description": "\n".join(description_parts)[:5000] or None,
             "completed_on": meeting.start_at.date() if meeting.start_at else report.period_start,
             "status": "COMPLETED",
@@ -707,6 +721,127 @@ def _extract_completed_meetings(report: EmployeeFollowupReport) -> int:
         ))
         synchronized += 1
     return synchronized
+
+
+def _is_workflow_mention_task(task: WorkflowStepTask) -> bool:
+    note = (getattr(task, "note", None) or "").strip()
+    return (
+        note == "MENTION_TASK"
+        or note.startswith("MENTION_TASK")
+        or note == "تمت الإضافة عبر المنشن"
+    )
+
+
+def _active_workflow_requests_for_employee(
+    report: EmployeeFollowupReport,
+    end_at: datetime,
+    delay_request_ids,
+) -> tuple[dict[int, WorkflowRequest], set[int]]:
+    """Return open paths associated with the employee.
+
+    Audit rows are enough for completed actions, but an open path can have no
+    action by this employee during the selected period yet: it may still be
+    waiting for their step, or they may be following a current mention task.
+    Include those live assignments so the report can show them as in progress.
+    """
+    active_rows = (
+        db.session.query(WorkflowRequest, WorkflowInstance)
+        .join(WorkflowInstance, WorkflowInstance.request_id == WorkflowRequest.id)
+        .filter(
+            or_(
+                WorkflowInstance.is_completed.is_(False),
+                WorkflowInstance.is_completed.is_(None),
+            ),
+            or_(
+                WorkflowRequest.status.is_(None),
+                ~WorkflowRequest.status.in_(
+                    ("APPROVED", "REJECTED", "CLOSED", "CANCELLED"),
+                ),
+            ),
+            or_(
+                WorkflowRequest.created_at.is_(None),
+                WorkflowRequest.created_at < end_at,
+            ),
+            ~WorkflowRequest.id.in_(delay_request_ids),
+        )
+        .all()
+    )
+    if not active_rows:
+        return {}, set()
+
+    instance_ids = [int(instance.id) for _request, instance in active_rows]
+    steps_by_instance: dict[int, list[WorkflowInstanceStep]] = {}
+    for step in (
+        WorkflowInstanceStep.query
+        .filter(WorkflowInstanceStep.instance_id.in_(instance_ids))
+        .order_by(WorkflowInstanceStep.instance_id.asc(), WorkflowInstanceStep.step_order.asc())
+        .all()
+    ):
+        steps_by_instance.setdefault(int(step.instance_id), []).append(step)
+
+    employee_tasks = (
+        WorkflowStepTask.query
+        .filter(
+            WorkflowStepTask.instance_id.in_(instance_ids),
+            WorkflowStepTask.assignee_user_id == report.employee_user_id,
+        )
+        .all()
+    )
+    tasks_by_step: dict[tuple[int, int], list[WorkflowStepTask]] = {}
+    for task in employee_tasks:
+        tasks_by_step.setdefault(
+            (int(task.instance_id), int(task.step_order)),
+            [],
+        ).append(task)
+
+    from workflow.engine import resolve_step_approver_user_ids
+
+    step_assignee_cache: dict[tuple, set[int]] = {}
+
+    def regular_assignees(step: WorkflowInstanceStep) -> set[int]:
+        signature = (
+            (step.approver_kind or "").strip().upper(),
+            step.approver_user_id,
+            (step.approver_role or "").strip().casefold(),
+            step.approver_department_id,
+            step.approver_directorate_id,
+            step.approver_unit_id,
+            step.approver_section_id,
+            step.approver_division_id,
+            step.approver_org_node_id,
+            step.approver_committee_id,
+            (step.committee_delivery_mode or "").strip().upper(),
+        )
+        if signature not in step_assignee_cache:
+            try:
+                step_assignee_cache[signature] = set(
+                    resolve_step_approver_user_ids(step),
+                )
+            except Exception:
+                step_assignee_cache[signature] = set()
+        return step_assignee_cache[signature]
+
+    employee_id = int(report.employee_user_id)
+    active_requests: dict[int, WorkflowRequest] = {}
+    mention_request_ids: set[int] = set()
+    for workflow_request, instance in active_rows:
+        request_id = int(workflow_request.id)
+        if int(getattr(workflow_request, "requester_id", 0) or 0) == employee_id:
+            active_requests[request_id] = workflow_request
+
+        for step in steps_by_instance.get(int(instance.id), []):
+            if employee_id in regular_assignees(step):
+                active_requests[request_id] = workflow_request
+
+            for task in tasks_by_step.get(
+                (int(instance.id), int(step.step_order)),
+                [],
+            ):
+                active_requests[request_id] = workflow_request
+                if _is_workflow_mention_task(task):
+                    mention_request_ids.add(request_id)
+
+    return active_requests, mention_request_ids
 
 
 def _extract_workflow_accomplishments(report: EmployeeFollowupReport) -> int:
@@ -739,7 +874,20 @@ def _extract_workflow_accomplishments(report: EmployeeFollowupReport) -> int:
         request_id = int(audit_log.request_id)
         grouped_logs.setdefault(request_id, []).append(audit_log)
 
-    request_ids = set(grouped_logs)
+    active_requests, active_mention_request_ids = _active_workflow_requests_for_employee(
+        report,
+        end_at,
+        delay_request_ids,
+    )
+    request_ids = set(grouped_logs).union(active_requests)
+    request_by_id = {
+        request_id: request
+        for request_id, request in active_requests.items()
+    }
+    for audit_log in audit_logs:
+        if audit_log.request_id and getattr(audit_log, "request", None) is not None:
+            request_by_id.setdefault(int(audit_log.request_id), audit_log.request)
+
     workflow_items = EmployeeFollowupItem.query.filter_by(
         report_id=report.id,
         source_type="WORKFLOW_AUDIT",
@@ -785,39 +933,85 @@ def _extract_workflow_accomplishments(report: EmployeeFollowupReport) -> int:
     db.session.flush()
 
     synchronized = 0
-    for request_id, request_audit_logs in grouped_logs.items():
-        first_audit_log = request_audit_logs[0]
-        request_title = (getattr(first_audit_log.request, "title", None) or "").strip()
+    for request_id in sorted(request_ids):
+        request_audit_logs = grouped_logs.get(request_id, [])
+        workflow_request = request_by_id.get(request_id)
+        if workflow_request is None:
+            workflow_request = db.session.get(WorkflowRequest, request_id)
+        if workflow_request is None:
+            continue
+
+        request_title = (getattr(workflow_request, "title", None) or "").strip()
         request_label = request_title or f"معاملة #{request_id}"
         request_description = (
-            getattr(first_audit_log.request, "description", None) or ""
+            getattr(workflow_request, "description", None) or ""
         ).strip()
-        step_lines = []
+        action_codes = {
+            (audit_log.action or "").strip().upper()
+            for audit_log in request_audit_logs
+        }
+        is_requester = (
+            getattr(workflow_request, "requester_id", None) is not None
+            and int(workflow_request.requester_id) == int(report.employee_user_id)
+        )
+        if is_requester or "WORKFLOW_STARTED" in action_codes:
+            title_prefix = "تم إنشاء المسار"
+        elif (
+            request_id in active_mention_request_ids
+            or "WORKFLOW_MENTION_TASK_COMPLETED" in action_codes
+        ):
+            title_prefix = "العمل على المسار"
+        else:
+            title_prefix = "متابعة العمل على المسار"
+
+        detail_lines = []
         for audit_log in request_audit_logs:
+            action_code = (audit_log.action or "").strip().upper()
             action_label = WORKFLOW_ACCOMPLISHMENT_ACTIONS.get(
-                audit_log.action,
+                action_code,
                 audit_log.action or "تنفيذ خطوة",
             )
-            step_date = (
-                audit_log.created_at.date().isoformat()
-                if audit_log.created_at
-                else "بدون تاريخ"
-            )
-            step_line = f"- {step_date}: {action_label}"
             action_note = (audit_log.note or "").strip()
-            if action_note:
-                step_line += f"\n  ملاحظة الإجراء: {action_note}"
-            step_lines.append(step_line)
-        title_parts = [f"مسار: {request_label}", "الخطوات المنجزة:", *step_lines]
+            # The start audit note is an internal template marker, not useful
+            # report content. Keep actual action notes as path details.
+            if action_note and not action_note.startswith(("Template:", "Dynamic workflow:")):
+                detail_lines.append(f"{action_label}: {action_note}")
+            else:
+                detail_lines.append(action_label)
+        # Keep the persisted description compatible with existing reports;
+        # the action history is already visible in the title details below.
+        details = request_description[:5000] or None
+        # Keep the first line short and role-specific, while retaining the
+        # useful path details for the normal report view. The rewrite helper
+        # deliberately uses only the first line and the path description, so
+        # the generated version remains one compact line.
+        title_parts = [f"{title_prefix} رقم #{request_id}: {request_label}"]
+        if detail_lines:
+            title_parts.append("الإجراءات: " + "؛ ".join(detail_lines))
         if request_description:
-            title_parts.append(f"تفاصيل المعاملة: {request_description}")
+            title_parts.append(f"تفاصيل المسار: {request_description}")
         title = "\n".join(title_parts)
-        completed_dates = [
+        activity_dates = [
             audit_log.created_at.date()
             for audit_log in request_audit_logs
             if audit_log.created_at
         ]
-        completed_on = max(completed_dates) if completed_dates else report.period_end
+        if not activity_dates and getattr(workflow_request, "created_at", None):
+            activity_dates.append(workflow_request.created_at.date())
+        completed_on = max(activity_dates) if activity_dates else report.period_end
+        request_status = (getattr(workflow_request, "status", None) or "").strip().upper()
+        if request_status in {"APPROVED", "CLOSED"}:
+            item_status = "COMPLETED"
+        elif request_status in {"REJECTED", "CANCELLED"}:
+            item_status = "INCOMPLETE"
+        elif request_status:
+            item_status = "IN_PROGRESS"
+        else:
+            item_status = (
+                "COMPLETED"
+                if "WORKFLOW_COMPLETED" in action_codes
+                else "IN_PROGRESS"
+            )
         existing = existing_by_request.get(request_id)
         if existing:
             changed = any(
@@ -825,16 +1019,16 @@ def _extract_workflow_accomplishments(report: EmployeeFollowupReport) -> int:
                 for field, value in {
                     "source_id": request_id,
                     "title": title,
-                    "description": request_description or None,
+                    "description": details,
                     "completed_on": completed_on,
-                    "status": "COMPLETED",
+                    "status": item_status,
                 }.items()
             )
             existing.source_id = request_id
             existing.title = title
-            existing.description = request_description or None
+            existing.description = details
             existing.completed_on = completed_on
-            existing.status = "COMPLETED"
+            existing.status = item_status
             if changed:
                 synchronized += 1
             continue
@@ -843,9 +1037,9 @@ def _extract_workflow_accomplishments(report: EmployeeFollowupReport) -> int:
             source_type="WORKFLOW_AUDIT",
             source_id=request_id,
             title=title,
-            description=request_description or None,
+            description=details,
             completed_on=completed_on,
-            status="COMPLETED",
+            status=item_status,
             is_included=True,
         ))
         synchronized += 1
@@ -1030,6 +1224,9 @@ def _apply_employee_changes(report: EmployeeFollowupReport) -> None:
         item.title = (request.form.get(f"title_{item.id}") or "").strip() or item.title
         suggestion_field = f"ai_suggestion_{item.id}"
         if suggestion_field in request.form:
+            # User edits are intentional; generated workflow suggestions are
+            # normalised before they reach the form, but a later edit should
+            # be stored exactly as entered.
             item.ai_suggestion = (request.form.get(suggestion_field) or "").strip() or None
         description_field = f"description_{item.id}"
         if description_field in request.form:
@@ -2010,7 +2207,7 @@ def followups_update(report_id: int):
         if action == "ai":
             _run_followup_assistant(report)
             db.session.commit()
-            flash("تمت إعادة صياغة الإنجازات في سطر أو سطرين. راجع الصياغة المختصرة وعدّلها ثم احفظ التقرير.", "success")
+            flash("تمت إعادة صياغة الإنجازات؛ صيغ المسارات في سطر واحد. راجع الصياغة المختصرة وعدّلها ثم احفظ التقرير.", "success")
         elif action == "apply_ai":
             applied_count = _apply_assistant_suggestions(report)
             # The generated summary is posted back in employee_summary from

@@ -18,6 +18,7 @@ from flask import current_app
 # rendered at different widths on desktop and mobile; 240 characters keeps
 # the result to roughly one or two lines in the report.
 _MAX_SUGGESTION_CHARS = 240
+_MAX_WORKFLOW_SUGGESTION_CHARS = 180
 _MAX_REPORT_SUMMARY_CHARS = 240
 _MAX_SUMMARY_ITEM_CHARS = 70
 _DETAIL_LABEL = re.compile(
@@ -100,6 +101,9 @@ _FOLLOWUP_REWRITE_INSTRUCTIONS = """
 2. احذف الحشو والتكرار والعبارات العامية وصيغة المتكلم، واجعل النتيجة جملة واحدة
    قصيرة تصلح للعرض في تقرير إنجاز، ولا تتجاوز تقريباً 240 حرفاً (سطر واحد أو
    سطرين كحد أقصى).
+   إذا كان نوع البند WORKFLOW_AUDIT فاكتب سطراً واحداً فقط (نحو 180 حرفاً)، واجعل رقم المسار
+   الظاهر في source_id موجوداً بصيغة «المسار رقم #...»، واذكر عنوان المسار أو
+   وصفه المفيد فقط، دون سرد الخطوات أو الملاحظات الداخلية.
 3. إذا كانت الحالة COMPLETED فاكتب الإنجاز بصيغة ماضية مناسبة. وإذا كانت
    IN_PROGRESS أو INCOMPLETE فحافظ على معنى أن العمل قيد التنفيذ أو غير مكتمل.
 4. لا تستخدم عناوين مثل «الصياغة المقترحة»، ولا ترقيماً، ولا علامات Markdown، ولا
@@ -264,7 +268,138 @@ def _completed_headline(headline: str) -> str:
     return f"تم إنجاز {cleaned}" if cleaned else "تم إنجاز المهمة"
 
 
+def _workflow_path_id(item) -> int | None:
+    try:
+        value = int(getattr(item, "source_id", 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _workflow_role(item) -> str:
+    """Return the employee's role in a workflow accomplishment item."""
+    title = str(getattr(item, "title", "") or "")
+    if "تم إنشاء المسار" in title or "بدء معاملة" in title:
+        return "CREATOR"
+    if "متابعة المنشن" in title or re.search(r"(?:^|\n)\s*العمل على المسار", title):
+        return "MENTION"
+    return "FOLLOWER"
+
+
+def _workflow_subject(item) -> str:
+    """Extract only the useful request title from old or new item formats."""
+    raw_title = str(getattr(item, "title", "") or "")
+    first_line = _clean_text(raw_title.splitlines()[0] if raw_title else "")
+    patterns = (
+        r"^(?:تم\s+)?إنشاء\s+المسار\s+رقم\s*#?\d+\s*[:：\-–—]\s*(.+)$",
+        r"^(?:متابعة\s+العمل\s+على|العمل\s+على)\s+المسار\s+رقم\s*#?\d+\s*[:：\-–—]\s*(.+)$",
+        r"^مسار\s*[:：\-–—]\s*(.+)$",
+    )
+    for pattern in patterns:
+        match = re.match(pattern, first_line)
+        if match:
+            return _clean_text(match.group(1)) or "المعاملة"
+
+    for label in _WORKFLOW_HEADLINES:
+        match = re.match(rf"^{re.escape(label)}\s*[:：\-–—]\s*(.+)$", first_line)
+        if match:
+            return _clean_text(match.group(1)) or "المعاملة"
+    return first_line or "المعاملة"
+
+
+def _workflow_description(item) -> str:
+    """Keep the request description while dropping internal action metadata."""
+    raw_description = str(getattr(item, "description", "") or "")
+    for raw_line in raw_description.splitlines():
+        line = _clean_text(raw_line)
+        if not line:
+            continue
+        match = re.match(
+            r"^(?:تفاصيل\s+(?:المسار|المعاملة))\s*[:：\-–—]\s*(.+)$",
+            line,
+        )
+        if match:
+            return _clean_text(match.group(1))
+        if not line.startswith("الإجراءات:"):
+            return line
+    return ""
+
+
+def _finish_rewrite(value: str, limit: int = _MAX_SUGGESTION_CHARS) -> str:
+    value = _shorten(value, max(1, limit - 1))
+    return value if value.endswith((".", "؟", "!", "…")) else f"{value}."
+
+
+def _rewrite_workflow_item(item, candidate: str | None = None) -> str:
+    """Rewrite a workflow item as one useful A4-friendly line.
+
+    Workflow items are the one source where the request number is essential;
+    keep it even when an external model returns a shorter sentence.
+    """
+    path_id = _workflow_path_id(item)
+    if candidate is not None:
+        text = _clean_text(candidate)
+        if any(
+            marker in text
+            for marker in (
+                "الخطوات المنجزة",
+                "الإجراءات:",
+                "ملاحظة الإجراء",
+                "تفاصيل المعاملة:",
+                "تفاصيل المسار:",
+            )
+        ):
+            # Keep internal audit narration out of the one-line report text.
+            return _rewrite_workflow_item(item)
+        path_pattern = (
+            rf"(?:#\s*{re.escape(str(path_id))}\b|رقم\s+"
+            rf"(?:المسار\s+)?#?\s*{re.escape(str(path_id))}\b)"
+            if path_id
+            else None
+        )
+        if path_pattern and not re.search(path_pattern, text):
+            text = f"المسار رقم #{path_id}: {text}"
+        result = _finish_rewrite(
+            text or (f"المسار رقم #{path_id}" if path_id else "متابعة المسار"),
+            _MAX_WORKFLOW_SUGGESTION_CHARS,
+        )
+        if path_pattern and not re.search(path_pattern, result):
+            # A long model response may have been truncated before its
+            # identifier. Fall back to the deterministic role-aware line.
+            return _rewrite_workflow_item(item)
+        return result
+
+    role = _workflow_role(item)
+    subject = _workflow_subject(item)
+    number = f" رقم #{path_id}" if path_id else ""
+    status = (getattr(item, "status", "") or "").upper()
+    if status == "COMPLETED":
+        if role == "CREATOR":
+            headline = f"تم إنشاء المسار{number}: {subject}"
+        elif role == "MENTION":
+            headline = f"تم العمل على المسار{number}: {subject}"
+        else:
+            headline = f"تمت متابعة العمل على المسار{number}: {subject}"
+    else:
+        if role == "CREATOR":
+            headline = f"قيد متابعة إنشاء المسار{number}: {subject}"
+        elif role == "MENTION":
+            headline = f"قيد العمل على المسار{number}: {subject}"
+        else:
+            headline = f"قيد متابعة العمل على المسار{number}: {subject}"
+
+    description = _workflow_description(item)
+    if description and _normalise(description) not in _normalise(headline):
+        headline += f"؛ {description}"
+    return _finish_rewrite(headline, _MAX_WORKFLOW_SUGGESTION_CHARS)
+
+
 def _rewrite_item(item) -> str:
+    if (
+        (getattr(item, "source_type", "") or "").upper() == "WORKFLOW_AUDIT"
+        and _workflow_path_id(item)
+    ):
+        return _rewrite_workflow_item(item)
     parts = _content_parts(item)
     headline = parts[0] if parts else "مهمة"
     status = (getattr(item, "status", "") or "").upper()
@@ -408,9 +543,16 @@ def _followup_ai_input(items, max_items: int) -> tuple[list[dict[str, object]], 
         except (TypeError, ValueError):
             continue
         index = len(rows) + 1
+        source_type = str(getattr(item, "source_type", "") or "").upper()
+        try:
+            source_id = int(getattr(item, "source_id", 0) or 0)
+        except (TypeError, ValueError):
+            source_id = None
         rows.append({
             "index": index,
             "status": str(getattr(item, "status", "") or "").upper(),
+            "source_type": source_type,
+            "source_id": source_id if source_type == "WORKFLOW_AUDIT" else None,
             "title": title,
             "description": description,
         })
@@ -622,6 +764,19 @@ def build_followup_analysis(items, *, user: Any | None = None) -> dict[str, obje
         analysis["provider"] = "openai"
     else:
         analysis["provider"] = "local"
+    # External suggestions can be elegant but omit the identifier or contain
+    # a line break. Workflow rewrites have a stricter contract: one line and a
+    # visible path number.
+    for item in items:
+        if (
+            (getattr(item, "source_type", "") or "").upper() == "WORKFLOW_AUDIT"
+            and getattr(item, "id", None) in analysis["suggestions"]
+        ):
+            item_id = int(item.id)
+            analysis["suggestions"][item_id] = _rewrite_workflow_item(
+                item,
+                analysis["suggestions"][item_id],
+            )
     # Rebuild the report-level text after applying model suggestions so the
     # visible summary is concise regardless of which provider was used.
     analysis["summary"] = _build_report_summary(
