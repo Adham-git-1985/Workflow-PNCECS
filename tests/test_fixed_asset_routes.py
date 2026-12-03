@@ -14,9 +14,12 @@ from models import (
     InvFixedAsset,
     InvFixedAssetCycle,
     InvFixedAssetEntry,
+    InvInboundVoucher,
+    InvInboundVoucherLine,
     InvItem,
     InvItemAttribute,
     InvItemCategory,
+    InvRoom,
     InvWarehouse,
     User,
     UserPermission,
@@ -212,6 +215,68 @@ class FixedAssetRouteTests(unittest.TestCase):
         self.assertNotIn(b"FA-FILTER-002", response.data)
         self.assertIn(b'name="custodian_user_id"', response.data)
         self.assertIn("موظف الأصول الأول".encode("utf-8"), response.data)
+
+    def test_unified_inventory_search_shows_consumable_balance_and_fixed_location(self):
+        category = InvItemCategory(name="Office equipment")
+        item = InvItem(
+            name="Printer paper",
+            code="CONS-001",
+            unit="ream",
+            variant="A4",
+            note="White paper",
+            category=category,
+            is_active=True,
+        )
+        room = InvRoom(name="Room 101", code="R-101", is_active=True)
+        db.session.add_all([category, item, room])
+        db.session.flush()
+
+        inbound = InvInboundVoucher(
+            voucher_no="IN-SEARCH-001",
+            voucher_date="2026-12-01",
+            to_warehouse_id=self.warehouse.id,
+            created_by_id=self.admin.id,
+        )
+        asset = InvFixedAsset(
+            asset_tag="FA-SEARCH-001",
+            name="Laser printer",
+            item_id=item.id,
+            category_id=category.id,
+            serial_number="SER-SEARCH-001",
+            description="Printer in the meeting room",
+            warehouse_id=self.warehouse.id,
+            room_id=room.id,
+            asset_condition="GOOD",
+            lifecycle_status="ACTIVE",
+            is_active=True,
+            created_by_id=self.admin.id,
+        )
+        db.session.add(inbound)
+        db.session.flush()
+        db.session.add(InvInboundVoucherLine(
+            voucher_id=inbound.id,
+            item_id=item.id,
+            qty=12,
+            details="Opening balance",
+        ))
+        db.session.add(asset)
+        db.session.commit()
+
+        consumable_response = self.client.get("/portal/inventory/search?q=Printer%20paper")
+        self.assertEqual(consumable_response.status_code, 200)
+        consumable_body = consumable_response.get_data(as_text=True)
+        self.assertIn("Printer paper", consumable_body)
+        self.assertIn("12", consumable_body)
+        self.assertIn("Office equipment", consumable_body)
+        self.assertIn("المستهلك", consumable_body)
+
+        fixed_response = self.client.get("/portal/inventory/search?q=FA-SEARCH-001")
+        self.assertEqual(fixed_response.status_code, 200)
+        fixed_body = fixed_response.get_data(as_text=True)
+        self.assertIn("FA-SEARCH-001", fixed_body)
+        self.assertIn("Room 101", fixed_body)
+        self.assertIn("Printer in the meeting room", fixed_body)
+        self.assertIn("أصل ثابت", fixed_body)
 
     def test_optional_asset_image_is_served_and_returned_with_qr_lookup(self):
         image_data = io.BytesIO()

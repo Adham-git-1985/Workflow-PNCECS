@@ -359,6 +359,11 @@ from models import (
     InvCustodyVoucherAttachment,
     InvRoomRequester,
     InvWarehousePermission,
+    InvFixedAsset,
+)
+from services.fixed_asset_inventory import (
+    ASSET_CONDITIONS,
+    ASSET_LIFECYCLE_STATUSES,
 )
 from workflow.engine import (
     decide_step,
@@ -55337,6 +55342,248 @@ def hr_report_overtime_leaves():
 @_perm_any(STORE_READ, STORE_MANAGE)
 def inventory_home():
     return render_template("portal/inventory/home.html")
+
+
+@portal_bp.route("/inventory/search")
+@login_required
+@_perm_any(STORE_READ, STORE_MANAGE)
+def inventory_search():
+    """Search the consumable catalogue and fixed-asset register together."""
+
+    def _positive_int(value):
+        try:
+            parsed = int(str(value or "").strip())
+        except (TypeError, ValueError):
+            return None
+        return parsed if parsed > 0 else None
+
+    def _join_details(parts):
+        return "؛ ".join(str(part).strip() for part in parts if str(part or "").strip())
+
+    def _quantity_display(value):
+        number = float(value or 0)
+        return f"{number:g}"
+
+    search = (request.args.get("q") or "").strip()
+    kind = (request.args.get("kind") or "all").strip().lower()
+    if kind not in {"all", "consumable", "fixed"}:
+        kind = "all"
+    category_id = _positive_int(request.args.get("category_id"))
+    warehouse_id = _positive_int(request.args.get("warehouse_id"))
+    room_id = _positive_int(request.args.get("room_id"))
+
+    categories = (
+        InvItemCategory.query
+        .filter(InvItemCategory.is_active.is_(True))
+        .order_by(InvItemCategory.name.asc())
+        .all()
+    )
+    warehouses = (
+        InvWarehouse.query
+        .filter(InvWarehouse.is_active.is_(True))
+        .order_by(InvWarehouse.name.asc())
+        .all()
+    )
+    rooms = (
+        InvRoom.query
+        .filter(InvRoom.is_active.is_(True))
+        .order_by(InvRoom.name.asc())
+        .all()
+    )
+
+    # An empty page is intentional: it prevents a broad all-records query when
+    # the user only opens the search screen. Selecting a type is itself a
+    # useful search and will list that type (up to the safe result cap).
+    searched = bool(search or category_id or warehouse_id or room_id or kind != "all")
+    rows = []
+    truncated = False
+    result_limit = 200
+
+    if searched and kind in {"all", "consumable"} and not room_id:
+        item_query = InvItem.query.filter(InvItem.is_active.is_(True))
+        if search:
+            like = f"%{search}%"
+            item_filters = [
+                InvItem.name.ilike(like),
+                InvItem.code.ilike(like),
+                InvItem.variant.ilike(like),
+                InvItem.note.ilike(like),
+                InvItem.category.has(InvItemCategory.name.ilike(like)),
+                InvItem.attributes.any(or_(
+                    InvItemAttribute.name.ilike(like),
+                    InvItemAttribute.value.ilike(like),
+                )),
+            ]
+            numeric_id = _positive_int(search)
+            if numeric_id is not None:
+                item_filters.append(InvItem.id == numeric_id)
+            item_query = item_query.filter(or_(*item_filters))
+        if category_id:
+            item_query = item_query.filter(InvItem.category_id == category_id)
+
+        items = (
+            item_query
+            .order_by(InvItem.name.asc(), InvItem.code.asc(), InvItem.id.asc())
+            .limit(result_limit)
+            .all()
+        )
+        truncated = truncated or len(items) == result_limit
+
+        item_ids = [item.id for item in items]
+        balances = _inv_build_balances(
+            warehouse_ids=[warehouse_id] if warehouse_id else None,
+            item_ids=item_ids,
+        ) if item_ids else {}
+        balance_warehouse_ids = {warehouse for warehouse, _item in balances}
+        if warehouse_id:
+            balance_warehouse_ids.add(warehouse_id)
+        balance_warehouses = (
+            InvWarehouse.query
+            .filter(InvWarehouse.id.in_(balance_warehouse_ids))
+            .all()
+            if balance_warehouse_ids
+            else []
+        )
+        warehouses_by_id = {warehouse.id: warehouse for warehouse in balance_warehouses}
+
+        for item in items:
+            item_balances = [
+                (wh_id, quantity)
+                for (wh_id, item_id), quantity in balances.items()
+                if item_id == item.id
+            ]
+            if not item_balances:
+                # Keep catalogue-only items visible with a zero balance. When
+                # a warehouse filter is selected, attach that warehouse so the
+                # result explains exactly what was searched.
+                item_balances = [(warehouse_id, 0.0)]
+
+            category = item.category.name if item.category else ""
+            details = _join_details([
+                f"النوع: {item.variant}" if item.variant else "",
+                item.attributes_text,
+                item.note,
+            ])
+            for wh_id, quantity in item_balances:
+                warehouse = warehouses_by_id.get(wh_id) if wh_id else None
+                rows.append({
+                    "kind": "consumable",
+                    "kind_label": "مستهلك",
+                    "name": item.name,
+                    "code": item.code or "",
+                    "category": category,
+                    "quantity": float(quantity or 0),
+                    "quantity_display": _quantity_display(quantity),
+                    "unit": item.unit or "—",
+                    "details": details,
+                    "warehouse": warehouse.label if warehouse else "—",
+                    "room": "—",
+                    "status": "نشط",
+                    "url": url_for("portal.inventory_report_item_card", item_id=item.id),
+                })
+
+    if searched and kind in {"all", "fixed"}:
+        asset_query = InvFixedAsset.query.filter(InvFixedAsset.is_active.is_(True))
+        if search:
+            like = f"%{search}%"
+            asset_filters = [
+                InvFixedAsset.asset_tag.ilike(like),
+                InvFixedAsset.name.ilike(like),
+                InvFixedAsset.serial_number.ilike(like),
+                InvFixedAsset.manufacturer.ilike(like),
+                InvFixedAsset.model.ilike(like),
+                InvFixedAsset.description.ilike(like),
+                InvFixedAsset.note.ilike(like),
+                InvFixedAsset.category.has(InvItemCategory.name.ilike(like)),
+                InvFixedAsset.warehouse.has(InvWarehouse.name.ilike(like)),
+                InvFixedAsset.room.has(InvRoom.name.ilike(like)),
+                InvFixedAsset.item.has(or_(
+                    InvItem.name.ilike(like),
+                    InvItem.code.ilike(like),
+                    InvItem.variant.ilike(like),
+                    InvItem.note.ilike(like),
+                    InvItem.category.has(InvItemCategory.name.ilike(like)),
+                    InvItem.attributes.any(or_(
+                        InvItemAttribute.name.ilike(like),
+                        InvItemAttribute.value.ilike(like),
+                    )),
+                )),
+            ]
+            asset_query = asset_query.filter(or_(*asset_filters))
+        if category_id:
+            asset_query = asset_query.filter(or_(
+                InvFixedAsset.category_id == category_id,
+                InvFixedAsset.item.has(InvItem.category_id == category_id),
+            ))
+        if warehouse_id:
+            asset_query = asset_query.filter(InvFixedAsset.warehouse_id == warehouse_id)
+        if room_id:
+            asset_query = asset_query.filter(InvFixedAsset.room_id == room_id)
+
+        assets = (
+            asset_query
+            .order_by(InvFixedAsset.asset_tag.asc(), InvFixedAsset.id.asc())
+            .limit(result_limit)
+            .all()
+        )
+        truncated = truncated or len(assets) == result_limit
+
+        for asset in assets:
+            category = asset.category or (asset.item.category if asset.item else None)
+            details = _join_details([
+                f"الرقم التسلسلي: {asset.serial_number}" if asset.serial_number else "",
+                f"الشركة: {asset.manufacturer}" if asset.manufacturer else "",
+                f"الموديل: {asset.model}" if asset.model else "",
+                asset.description,
+                asset.note,
+            ])
+            rows.append({
+                "kind": "fixed",
+                "kind_label": "أصل ثابت",
+                "name": asset.name,
+                "code": asset.asset_tag,
+                "category": category.name if category else "",
+                "quantity": 1.0,
+                "quantity_display": "1",
+                "unit": "قطعة",
+                "details": details,
+                "warehouse": asset.warehouse.label if asset.warehouse else "—",
+                "room": asset.room.label if asset.room else "—",
+                "status": _join_details([
+                    ASSET_LIFECYCLE_STATUSES.get(asset.lifecycle_status, asset.lifecycle_status),
+                    ASSET_CONDITIONS.get(asset.asset_condition, asset.asset_condition),
+                ]),
+                "url": url_for("portal.fixed_asset_view", asset_id=asset.id),
+            })
+
+    rows.sort(key=lambda row: (
+        0 if row["kind"] == "consumable" else 1,
+        (row["name"] or "").casefold(),
+        (row["code"] or "").casefold(),
+    ))
+    summary = {
+        "total": len(rows),
+        "consumable": sum(row["kind"] == "consumable" for row in rows),
+        "fixed": sum(row["kind"] == "fixed" for row in rows),
+    }
+    return render_template(
+        "portal/inventory/search.html",
+        rows=rows,
+        categories=categories,
+        warehouses=warehouses,
+        rooms=rooms,
+        selected={
+            "q": search,
+            "kind": kind,
+            "category_id": category_id,
+            "warehouse_id": warehouse_id,
+            "room_id": room_id,
+        },
+        searched=searched,
+        summary=summary,
+        truncated=truncated,
+        room_limits_to_fixed=bool(room_id and kind == "all"),
+    )
 
 
 @portal_bp.route("/inventory/_p/<key>")

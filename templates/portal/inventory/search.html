@@ -1,0 +1,176 @@
+{% extends "portal/inventory/base.html" %}
+
+{% block title %}بحث عن الموجودات{% endblock %}
+
+{% block head %}
+{{ super() }}
+<style>
+  .inventory-search-table th,
+  .inventory-search-table td { vertical-align: middle; }
+  .inventory-search-table .search-details { min-width: 260px; max-width: 430px; white-space: normal; }
+  .inventory-search-table .search-name { min-width: 190px; }
+  .inventory-search-table .search-location { min-width: 130px; }
+  .inventory-search-stat { border-inline-start: 4px solid var(--bs-primary); }
+</style>
+{% endblock %}
+
+{% block inv_content %}
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+  <div>
+    <h4 class="m-0">بحث عن الموجودات</h4>
+    <div class="text-muted small mt-1">ابحث عن صنف مستهلك أو أصل ثابت واعرض التصنيف والكمية والتفاصيل والموقع.</div>
+  </div>
+  <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('portal.inventory_home') }}">
+    <i class="bi bi-arrow-right"></i> لوحة المستودع
+  </a>
+</div>
+
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <form method="get" action="{{ url_for('portal.inventory_search') }}" class="row g-3 align-items-end">
+      <div class="col-12 col-lg-5">
+        <label class="form-label" for="inventorySearchQuery">كلمة البحث</label>
+        <input
+          id="inventorySearchQuery"
+          class="form-control"
+          type="search"
+          name="q"
+          value="{{ selected.q }}"
+          placeholder="اسم الصنف، الكود، رقم الأصل، السيريال أو التفاصيل"
+          autocomplete="off"
+          autofocus
+        >
+      </div>
+      <div class="col-12 col-sm-6 col-lg-2">
+        <label class="form-label" for="inventorySearchKind">نوع الموجود</label>
+        <select id="inventorySearchKind" class="form-select" name="kind">
+          <option value="all" {% if selected.kind == 'all' %}selected{% endif %}>الكل</option>
+          <option value="consumable" {% if selected.kind == 'consumable' %}selected{% endif %}>مستهلك</option>
+          <option value="fixed" {% if selected.kind == 'fixed' %}selected{% endif %}>أصل ثابت</option>
+        </select>
+      </div>
+      <div class="col-12 col-sm-6 col-lg-2">
+        <label class="form-label" for="inventorySearchCategory">التصنيف</label>
+        <select id="inventorySearchCategory" class="form-select" name="category_id">
+          <option value="">كل التصنيفات</option>
+          {% for category in categories %}
+          <option value="{{ category.id }}" {% if selected.category_id == category.id %}selected{% endif %}>{{ category.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-12 col-sm-6 col-lg-2">
+        <label class="form-label" for="inventorySearchWarehouse">المخزن</label>
+        <select id="inventorySearchWarehouse" class="form-select" name="warehouse_id">
+          <option value="">كل المخازن</option>
+          {% for warehouse in warehouses %}
+          <option value="{{ warehouse.id }}" {% if selected.warehouse_id == warehouse.id %}selected{% endif %}>{{ warehouse.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-12 col-sm-6 col-lg-2">
+        <label class="form-label" for="inventorySearchRoom">الغرفة</label>
+        <select id="inventorySearchRoom" class="form-select" name="room_id">
+          <option value="">كل الغرف</option>
+          {% for room in rooms %}
+          <option value="{{ room.id }}" {% if selected.room_id == room.id %}selected{% endif %}>{{ room.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-12 d-flex flex-wrap gap-2">
+        <button class="btn btn-primary" type="submit"><i class="bi bi-search"></i> بحث</button>
+        <a class="btn btn-outline-secondary" href="{{ url_for('portal.inventory_search') }}">مسح الفلاتر</a>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% if room_limits_to_fixed %}
+<div class="alert alert-info py-2">اختيار الغرفة يعرض الأصول الثابتة الموجودة فيها؛ أما المستهلك فيُتابع حسب المخزن.</div>
+{% elif selected.room_id and selected.kind == 'consumable' %}
+<div class="alert alert-warning py-2">الغرفة مرتبطة بسجل الأصول الثابتة، لذلك لا توجد نتائج للمستهلك عند اختيار غرفة.</div>
+{% endif %}
+
+{% if not searched %}
+<div class="card shadow-sm">
+  <div class="card-body text-center text-muted py-5">
+    <i class="bi bi-search fs-1 d-block mb-3"></i>
+    اكتب اسمًا أو كودًا أو رقم أصل، أو اختر أحد الفلاتر لبدء البحث.
+  </div>
+</div>
+{% elif rows %}
+<div class="row g-3 mb-3">
+  <div class="col-12 col-md-4">
+    <div class="card shadow-sm h-100 inventory-search-stat">
+      <div class="card-body"><div class="text-muted small">إجمالي النتائج</div><div class="fs-4 fw-bold">{{ summary.total }}</div></div>
+    </div>
+  </div>
+  <div class="col-12 col-md-4">
+    <div class="card shadow-sm h-100 inventory-search-stat border-success">
+      <div class="card-body"><div class="text-muted small">المستهلك</div><div class="fs-4 fw-bold">{{ summary.consumable }}</div></div>
+    </div>
+  </div>
+  <div class="col-12 col-md-4">
+    <div class="card shadow-sm h-100 inventory-search-stat border-info">
+      <div class="card-body"><div class="text-muted small">الأصول الثابتة</div><div class="fs-4 fw-bold">{{ summary.fixed }}</div></div>
+    </div>
+  </div>
+</div>
+
+{% if truncated %}
+<div class="alert alert-warning py-2">تم عرض أول 200 نتيجة من كل نوع. ضيّق البحث باسم أو كود أو مخزن للوصول إلى النتيجة المطلوبة.</div>
+{% endif %}
+
+<div class="card shadow-sm">
+  <div class="card-header fw-bold"><i class="bi bi-list-ul"></i> نتائج البحث</div>
+  <div class="table-responsive">
+    <table class="table table-hover table-striped mb-0 inventory-search-table">
+      <thead>
+        <tr>
+          <th>النوع</th>
+          <th class="search-name">الصنف / الأصل</th>
+          <th>الكود / رقم الأصل</th>
+          <th>التصنيف</th>
+          <th>الكمية</th>
+          <th>الوحدة</th>
+          <th class="search-details">التفاصيل</th>
+          <th class="search-location">المخزن</th>
+          <th class="search-location">الغرفة</th>
+          <th>الحالة</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>
+            {% if row.kind == 'fixed' %}
+            <span class="badge text-bg-info">{{ row.kind_label }}</span>
+            {% else %}
+            <span class="badge text-bg-success">{{ row.kind_label }}</span>
+            {% endif %}
+          </td>
+          <td class="search-name fw-semibold">{{ row.name }}</td>
+          <td>{{ row.code or '—' }}</td>
+          <td>{{ row.category or '—' }}</td>
+          <td class="fw-bold">{{ row.quantity_display }}</td>
+          <td>{{ row.unit }}</td>
+          <td class="search-details">{{ row.details or '—' }}</td>
+          <td class="search-location">{{ row.warehouse }}</td>
+          <td class="search-location">{{ row.room }}</td>
+          <td>{{ row.status or '—' }}</td>
+          <td><a class="btn btn-sm btn-outline-primary text-nowrap" href="{{ row.url }}"><i class="bi bi-box-arrow-up-left"></i> التفاصيل</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% else %}
+<div class="card shadow-sm">
+  <div class="card-body text-center text-muted py-5">
+    <i class="bi bi-search fs-1 d-block mb-3"></i>
+    لا توجد موجودات مطابقة للبحث الحالي.
+  </div>
+</div>
+{% endif %}
+{% endblock %}
