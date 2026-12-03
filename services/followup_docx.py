@@ -14,6 +14,14 @@ DEFAULT_PAGE_MARGIN_INCHES = 0.65
 TABLE_MAX_WIDTH_INCHES = 7.0
 
 
+def _followup_item_title(item, fallback: str) -> str:
+    """Return the report-facing title without legacy workflow comment lines."""
+    title = str(getattr(item, "title", None) or fallback).strip()
+    if (getattr(item, "source_type", "") or "").upper() == "WORKFLOW_AUDIT":
+        title = title.splitlines()[0].strip()
+    return title or fallback
+
+
 def is_valid_docx(path: str | Path) -> bool:
     try:
         with zipfile.ZipFile(path) as archive:
@@ -321,7 +329,7 @@ def _append_pending_followup_items(document, items) -> None:
     _paragraph(document, "المهام المتأخرة أو قيد التنفيذ", bold=True)
     rows = [
         (
-            getattr(item, "title", None) or "مهمة متابعة",
+            _followup_item_title(item, "مهمة متابعة"),
             _date_label(getattr(item, "completed_on", None)),
             _status_label(getattr(item, "status", None)),
         )
@@ -460,7 +468,7 @@ def build_followup_docx(
     ]
     accomplishment_rows = [
         (
-            getattr(item, "title", None) or "مهمة منجزة",
+            _followup_item_title(item, "مهمة منجزة"),
             _date_label(getattr(item, "completed_on", None)),
         )
         for item in completed_items
@@ -616,7 +624,7 @@ def _append_bundle_report(
     ]
     accomplishment_rows = [
         (
-            getattr(item, "title", None) or "مهمة منجزة",
+            _followup_item_title(item, "مهمة منجزة"),
             _date_label(getattr(item, "completed_on", None)),
         )
         for item in completed_items

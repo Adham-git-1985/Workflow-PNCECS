@@ -69,6 +69,25 @@ class FollowupServicesTests(unittest.TestCase):
         self.assertLessEqual(len(analysis["summary"]), 240)
         self.assertLessEqual(len(analysis["suggestions"][2]), 240)
 
+    def test_workflow_rewrite_is_formal_and_ignores_correspondence_comments(self):
+        workflow = self._item(
+            9,
+            "العمل على المسار رقم #439: مذكرة مشاريع سابقة",
+            source_type="WORKFLOW_AUDIT",
+        )
+        workflow.source_id = 439
+        workflow.description = "تحياتي شروق وادهم"
+
+        analysis = build_followup_analysis([workflow])
+
+        suggestion = analysis["suggestions"][9]
+        self.assertEqual(
+            suggestion,
+            "تم العمل على المسار رقم #439 بشأن مذكرة مشاريع سابقة.",
+        )
+        self.assertNotIn("تحياتي", suggestion)
+        self.assertNotIn("شروق", suggestion)
+
     def test_analysis_uses_openai_for_natural_rewrites_when_explicitly_enabled(self):
         app = Flask(__name__)
         app.config.update(

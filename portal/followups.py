@@ -964,33 +964,11 @@ def _extract_workflow_accomplishments(report: EmployeeFollowupReport) -> int:
         else:
             title_prefix = "متابعة العمل على المسار"
 
-        detail_lines = []
-        for audit_log in request_audit_logs:
-            action_code = (audit_log.action or "").strip().upper()
-            action_label = WORKFLOW_ACCOMPLISHMENT_ACTIONS.get(
-                action_code,
-                audit_log.action or "تنفيذ خطوة",
-            )
-            action_note = (audit_log.note or "").strip()
-            # The start audit note is an internal template marker, not useful
-            # report content. Keep actual action notes as path details.
-            if action_note and not action_note.startswith(("Template:", "Dynamic workflow:")):
-                detail_lines.append(f"{action_label}: {action_note}")
-            else:
-                detail_lines.append(action_label)
-        # Keep the persisted description compatible with existing reports;
-        # the action history is already visible in the title details below.
+        # Keep the source description persisted for traceability, but do not
+        # copy comments, greetings, or internal action notes into the visible
+        # accomplishment title. The report should contain one formal line.
         details = request_description[:5000] or None
-        # Keep the first line short and role-specific, while retaining the
-        # useful path details for the normal report view. The rewrite helper
-        # deliberately uses only the first line and the path description, so
-        # the generated version remains one compact line.
-        title_parts = [f"{title_prefix} رقم #{request_id}: {request_label}"]
-        if detail_lines:
-            title_parts.append("الإجراءات: " + "؛ ".join(detail_lines))
-        if request_description:
-            title_parts.append(f"تفاصيل المسار: {request_description}")
-        title = "\n".join(title_parts)
+        title = f"{title_prefix} رقم #{request_id}: {request_label}"
         activity_dates = [
             audit_log.created_at.date()
             for audit_log in request_audit_logs

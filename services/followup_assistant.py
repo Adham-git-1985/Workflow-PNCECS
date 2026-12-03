@@ -32,6 +32,11 @@ _WORKFLOW_HEADLINES = {
     "متابعة خطوة متزامنة": "تمت متابعة خطوة متزامنة في «{subject}»",
     "إكمال مسار معاملة": "تم إكمال مسار معاملة «{subject}»",
 }
+_WORKFLOW_COMMENT_MARKERS = re.compile(
+    r"(?:^|[\s،؛:])(?:تحياتي|مع\s+التحية|السلام\s+عليكم|شكراً?|شكرا|للإحاطة|للعلم)"
+    r"(?:$|[\s،؛:])",
+    flags=re.IGNORECASE,
+)
 _FEMININE_ACTIONS = {
     "أرشفة",
     "إدارة",
@@ -103,7 +108,8 @@ _FOLLOWUP_REWRITE_INSTRUCTIONS = """
    سطرين كحد أقصى).
    إذا كان نوع البند WORKFLOW_AUDIT فاكتب سطراً واحداً فقط (نحو 180 حرفاً)، واجعل رقم المسار
    الظاهر في source_id موجوداً بصيغة «المسار رقم #...»، واذكر عنوان المسار أو
-   وصفه المفيد فقط، دون سرد الخطوات أو الملاحظات الداخلية.
+   وصفه المفيد فقط، دون سرد الخطوات أو الملاحظات الداخلية أو التحيات والتعليقات.
+   اعتمد على عنوان المسار لهذا النوع، وتجاهل حقل الوصف لأنه قد يحتوي على تعليق مراسلة.
 3. إذا كانت الحالة COMPLETED فاكتب الإنجاز بصيغة ماضية مناسبة. وإذا كانت
    IN_PROGRESS أو INCOMPLETE فحافظ على معنى أن العمل قيد التنفيذ أو غير مكتمل.
 4. لا تستخدم عناوين مثل «الصياغة المقترحة»، ولا ترقيماً، ولا علامات Markdown، ولا
@@ -307,24 +313,6 @@ def _workflow_subject(item) -> str:
     return first_line or "المعاملة"
 
 
-def _workflow_description(item) -> str:
-    """Keep the request description while dropping internal action metadata."""
-    raw_description = str(getattr(item, "description", "") or "")
-    for raw_line in raw_description.splitlines():
-        line = _clean_text(raw_line)
-        if not line:
-            continue
-        match = re.match(
-            r"^(?:تفاصيل\s+(?:المسار|المعاملة))\s*[:：\-–—]\s*(.+)$",
-            line,
-        )
-        if match:
-            return _clean_text(match.group(1))
-        if not line.startswith("الإجراءات:"):
-            return line
-    return ""
-
-
 def _finish_rewrite(value: str, limit: int = _MAX_SUGGESTION_CHARS) -> str:
     value = _shorten(value, max(1, limit - 1))
     return value if value.endswith((".", "؟", "!", "…")) else f"{value}."
@@ -339,6 +327,10 @@ def _rewrite_workflow_item(item, candidate: str | None = None) -> str:
     path_id = _workflow_path_id(item)
     if candidate is not None:
         text = _clean_text(candidate)
+        if _WORKFLOW_COMMENT_MARKERS.search(text):
+            # A model can accidentally repeat a correspondence comment. The
+            # deterministic report sentence below is safer and more useful.
+            return _rewrite_workflow_item(item)
         if any(
             marker in text
             for marker in (
@@ -371,26 +363,29 @@ def _rewrite_workflow_item(item, candidate: str | None = None) -> str:
 
     role = _workflow_role(item)
     subject = _workflow_subject(item)
-    number = f" رقم #{path_id}" if path_id else ""
+    path_label = f"المسار رقم #{path_id}" if path_id else "المسار"
+    subject_suffix = (
+        f" بشأن {subject}"
+        if subject and _normalise(subject) not in {"المعاملة", "مسار"}
+        else ""
+    )
     status = (getattr(item, "status", "") or "").upper()
     if status == "COMPLETED":
         if role == "CREATOR":
-            headline = f"تم إنشاء المسار{number}: {subject}"
+            headline = f"تم إنشاء {path_label}{subject_suffix}"
         elif role == "MENTION":
-            headline = f"تم العمل على المسار{number}: {subject}"
+            headline = f"تم العمل على {path_label}{subject_suffix}"
         else:
-            headline = f"تمت متابعة العمل على المسار{number}: {subject}"
+            headline = f"تمت متابعة العمل على {path_label}{subject_suffix}"
+    elif status == "INCOMPLETE":
+        headline = f"لم يكتمل العمل على {path_label}{subject_suffix}"
     else:
         if role == "CREATOR":
-            headline = f"قيد متابعة إنشاء المسار{number}: {subject}"
+            headline = f"جارٍ استكمال إنشاء {path_label}{subject_suffix}"
         elif role == "MENTION":
-            headline = f"قيد العمل على المسار{number}: {subject}"
+            headline = f"جارٍ العمل على {path_label}{subject_suffix}"
         else:
-            headline = f"قيد متابعة العمل على المسار{number}: {subject}"
-
-    description = _workflow_description(item)
-    if description and _normalise(description) not in _normalise(headline):
-        headline += f"؛ {description}"
+            headline = f"جارٍ متابعة العمل على {path_label}{subject_suffix}"
     return _finish_rewrite(headline, _MAX_WORKFLOW_SUGGESTION_CHARS)
 
 
@@ -534,8 +529,17 @@ def _followup_ai_input(items, max_items: int) -> tuple[list[dict[str, object]], 
         item_id = getattr(item, "id", None)
         if not item_id or len(rows) >= max_items:
             continue
-        title = _shorten(getattr(item, "title", ""), max_item_chars)
-        description = _shorten(getattr(item, "description", ""), max_item_chars)
+        source_type = str(getattr(item, "source_type", "") or "").upper()
+        raw_title = getattr(item, "title", "") or ""
+        if source_type == "WORKFLOW_AUDIT":
+            raw_title = str(raw_title).splitlines()[0]
+        title = _shorten(raw_title, max_item_chars)
+        # Workflow descriptions are often correspondence comments or greeting
+        # text. They are intentionally excluded from the rewrite input.
+        description = "" if source_type == "WORKFLOW_AUDIT" else _shorten(
+            getattr(item, "description", ""),
+            max_item_chars,
+        )
         if not title and not description:
             continue
         try:
@@ -543,7 +547,6 @@ def _followup_ai_input(items, max_items: int) -> tuple[list[dict[str, object]], 
         except (TypeError, ValueError):
             continue
         index = len(rows) + 1
-        source_type = str(getattr(item, "source_type", "") or "").upper()
         try:
             source_id = int(getattr(item, "source_id", 0) or 0)
         except (TypeError, ValueError):

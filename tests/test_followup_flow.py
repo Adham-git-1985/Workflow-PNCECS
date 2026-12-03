@@ -1070,6 +1070,7 @@ class FollowupFlowTests(unittest.TestCase):
         self.assertIn(f'name="ai_suggestion_{manual_item_id}"'.encode(), view.data)
         self.assertIn(f'name="ai_suggestion_{system_item_id}"'.encode(), view.data)
         self.assertIn(ai_summary.encode(), view.data)
+        self.assertNotIn("تفاصيل المعاملة: مراجعة المواصفات".encode(), view.data)
         self.assertIn('value="apply_ai"'.encode(), view.data)
         self.assertLess(
             view.data.find(b'name="action" value="ai"'),
@@ -1160,12 +1161,12 @@ class FollowupFlowTests(unittest.TestCase):
             imported_item = next(
                 item for item in report.items if item.source_type == "WORKFLOW_AUDIT"
             )
-            self.assertIn("متابعة واعتماد خطوة", imported_item.title)
-            self.assertIn("إكمال مسار معاملة", imported_item.title)
+            self.assertIn("تم إنشاء المسار", imported_item.title)
+            self.assertIn(f"#{workflow_request_id}", imported_item.title)
             self.assertIn("معاملة لاختبار الاستيراد", imported_item.title)
-            self.assertIn("تفاصيل المعاملة من مسار", imported_item.title)
-            self.assertIn("ملاحظة الإجراء من مسار", imported_item.title)
-            self.assertIn("اكتملت المعاملة من مسار", imported_item.title)
+            self.assertNotIn("الإجراءات:", imported_item.title)
+            self.assertNotIn("تفاصيل المعاملة من مسار", imported_item.title)
+            self.assertNotIn("ملاحظة الإجراء من مسار", imported_item.title)
             self.assertEqual(imported_item.source_id, workflow_request_id)
             self.assertEqual(imported_item.description, "تفاصيل المعاملة من مسار")
             self.assertEqual(imported_item.completed_on.isoformat(), "2026-09-04")
@@ -1189,7 +1190,7 @@ class FollowupFlowTests(unittest.TestCase):
                 len(EmployeeFollowupReport.query.one().items),
                 1,
             )
-            self.assertIn(
+            self.assertNotIn(
                 "ملاحظة محدّثة من مسار",
                 EmployeeFollowupReport.query.one().items[0].title,
             )
@@ -1224,7 +1225,7 @@ class FollowupFlowTests(unittest.TestCase):
             self.assertEqual(len(report.items), 1)
             imported_item = report.items[0]
             self.assertEqual(imported_item.source_type, "WORKFLOW_AUDIT")
-            self.assertIn("متابعة المنشن والاستجابة له", imported_item.title)
+            self.assertIn("العمل على المسار", imported_item.title)
             self.assertIn("معاملة استجابة المنشن", imported_item.title)
             self.assertEqual(imported_item.completed_on.isoformat(), "2026-09-04")
 
@@ -1272,6 +1273,10 @@ class FollowupFlowTests(unittest.TestCase):
             self.assertIn("متابعة العمل على المسار", imported_item.title)
             self.assertIn("مسار مفتوح بلا إجراء حديث", imported_item.title)
             self.assertEqual(imported_item.description, "وصف المسار المفتوح")
+
+        view = self.employee_client.get(f"/portal/followups/{report.id}")
+        self.assertEqual(view.status_code, 200)
+        self.assertNotIn("وصف المسار المفتوح".encode(), view.data)
 
     def test_word_export_filename_uses_the_requested_period_format(self):
         report = EmployeeFollowupReport(
