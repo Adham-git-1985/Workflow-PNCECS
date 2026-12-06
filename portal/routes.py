@@ -399,7 +399,10 @@ from services.workflow_cycles import (
     cycle_color,
     cycle_root,
     cycles_for,
+    grant_previous_cycle_view_access,
     next_cycle_number,
+    WORKFLOW_CYCLE_PREVIOUS_VIEW_ACTION,
+    workflow_request_participant_ids,
 )
 from services.circulars import (
     CIRCULAR_SCOPE_ALL,
@@ -2702,6 +2705,9 @@ def _start_corr_workflow(
     parent_request = None
     cycle_number = 1
     cycle_participant_ids: set[int] = set()
+    allow_previous_cycle_view = (
+        request.form.get("allow_previous_cycle_view") or ""
+    ).strip().lower() in {"1", "true", "on", "yes"}
     if parent_request_id:
         parent_request = _corr_cycle_parent_request(parent_request_id, item=item)
         if not parent_request:
@@ -2889,6 +2895,23 @@ def _start_corr_workflow(
         initial_parallel_user_ids=initial_parallel_user_ids,
         runtime_steps=runtime_steps,
     )
+    if parent_request and allow_previous_cycle_view:
+        try:
+            new_cycle_recipient_ids = _corr_notification_recipient_ids(
+                item,
+                workflow_request_participant_ids(int(req.id)),
+            )
+            grant_previous_cycle_view_access(
+                parent_request,
+                req,
+                new_cycle_recipient_ids,
+                actor_user_id=current_user.id,
+            )
+        except Exception:
+            current_app.logger.exception(
+                "Unable to grant previous-cycle view access for correspondence workflow %s",
+                req.id,
+            )
     sync_correspondence_from_workflow(
         req,
         actor_user_id=current_user.id,
@@ -4781,6 +4804,7 @@ def _meeting_linkable_workflows(row: PortalMeeting) -> list[WorkflowRequest]:
                 HIERARCHY_BYPASS_FOLLOWER_ACTION,
                 ASSISTANT_SECRETARY_REDIRECT_FOLLOWER_ACTION,
                 WORKFLOW_CYCLE_FOLLOWER_ACTION,
+                WORKFLOW_CYCLE_PREVIOUS_VIEW_ACTION,
             ),
             mention_task_notes=MENTION_TASK_NOTES,
             mention_task_prefix=MENTION_TASK_NOTE,

@@ -95,7 +95,10 @@ from services.workflow_cycles import (
     cycle_color,
     cycle_participant_ids,
     cycles_for,
+    grant_previous_cycle_view_access,
     next_cycle_number,
+    WORKFLOW_CYCLE_PREVIOUS_VIEW_ACTION,
+    workflow_request_participant_ids,
 )
 from services.correspondence_procedure import (
     ACTION_LABELS as CORR_ACTION_LABELS,
@@ -4005,6 +4008,7 @@ def _user_can_view_request(user, req: WorkflowRequest) -> bool:
                     HIERARCHY_BYPASS_FOLLOWER_ACTION,
                     ASSISTANT_SECRETARY_REDIRECT_FOLLOWER_ACTION,
                     WORKFLOW_CYCLE_FOLLOWER_ACTION,
+                    WORKFLOW_CYCLE_PREVIOUS_VIEW_ACTION,
                 )
             ))
             .first()
@@ -4723,6 +4727,9 @@ def new_request():
         link_old_workflow = (request.form.get("link_old_workflow") or "").strip().lower() in {
             "1", "true", "on", "yes"
         }
+        allow_previous_cycle_view = (
+            request.form.get("allow_previous_cycle_view") or ""
+        ).strip().lower() in {"1", "true", "on", "yes"}
         if link_old_workflow and (request.form.get("parent_workflow_id") or "").strip():
             try:
                 selected_parent_id = int(request.form.get("parent_workflow_id"))
@@ -4849,6 +4856,19 @@ def new_request():
         )
 
         if parent_request:
+            if allow_previous_cycle_view:
+                try:
+                    grant_previous_cycle_view_access(
+                        parent_request,
+                        req,
+                        workflow_request_participant_ids(int(req.id)),
+                        actor_user_id=working_user.id,
+                    )
+                except Exception:
+                    current_app.logger.exception(
+                        "Unable to grant previous-cycle view access for request %s",
+                        req.id,
+                    )
             new_instance = WorkflowInstance.query.filter_by(request_id=req.id).first()
             first_step_user_ids = {
                 int(step.approver_user_id)
@@ -5956,6 +5976,7 @@ def inbox():
             HIERARCHY_BYPASS_FOLLOWER_ACTION,
             ASSISTANT_SECRETARY_REDIRECT_FOLLOWER_ACTION,
             WORKFLOW_CYCLE_FOLLOWER_ACTION,
+            WORKFLOW_CYCLE_PREVIOUS_VIEW_ACTION,
         ),
         mention_task_notes=MENTION_TASK_NOTES,
         mention_task_prefix=MENTION_TASK_NOTE,
@@ -6224,6 +6245,7 @@ def work_dashboard():
             HIERARCHY_BYPASS_FOLLOWER_ACTION,
             ASSISTANT_SECRETARY_REDIRECT_FOLLOWER_ACTION,
             WORKFLOW_CYCLE_FOLLOWER_ACTION,
+            WORKFLOW_CYCLE_PREVIOUS_VIEW_ACTION,
         ),
         mention_task_notes=MENTION_TASK_NOTES,
         mention_task_prefix=MENTION_TASK_NOTE,
@@ -7171,6 +7193,7 @@ def _following_page(
             HIERARCHY_BYPASS_FOLLOWER_ACTION,
             ASSISTANT_SECRETARY_REDIRECT_FOLLOWER_ACTION,
             WORKFLOW_CYCLE_FOLLOWER_ACTION,
+            WORKFLOW_CYCLE_PREVIOUS_VIEW_ACTION,
         ),
         mention_task_notes=MENTION_TASK_NOTES,
         mention_task_prefix=MENTION_TASK_NOTE,
@@ -7959,6 +7982,7 @@ def view_request(request_id):
         "WORKFLOW_COMMENT_DELETED",
         ASSISTANT_SECRETARY_REDIRECT_FOLLOWER_ACTION,
         WORKFLOW_CYCLE_FOLLOWER_ACTION,
+        WORKFLOW_CYCLE_PREVIOUS_VIEW_ACTION,
     }
     action_labels = {
         "WORKFLOW_STARTED": "تم بدء المسار",
@@ -7968,6 +7992,7 @@ def view_request(request_id):
         "CORR_WORKFLOW_CYCLE_LINKED": "تم ربط الإيميل الجديد بالمسار",
         "WORKFLOW_CYCLE_LINKED": "تم ربط الطلب الجديد بالمسار",
         WORKFLOW_CYCLE_FOLLOWER_ACTION: "تمت إضافة متابع للدورة",
+        WORKFLOW_CYCLE_PREVIOUS_VIEW_ACTION: "تم السماح بالاطلاع على الدورة السابقة",
         "CORR_WORKFLOW_START": "تم ربط البريد الإلكتروني وبدء الدورة",
         ASSISTANT_SECRETARY_STEP_REDIRECT_ACTION: "تمت إعادة التوجيه من مساعد الأمين العام",
         "STEP_APPROVED": "تم الاطلاع والمتابعة",
@@ -8240,6 +8265,7 @@ def view_request(request_id):
         "WORKFLOW_CYCLE_OPENED",
         "CORR_WORKFLOW_CYCLE_LINKED",
         "WORKFLOW_CYCLE_LINKED",
+        WORKFLOW_CYCLE_PREVIOUS_VIEW_ACTION,
         "WORKFLOW_STARTED",
         "WORKFLOW_COMPLETED",
         "WORKFLOW_REOPENED_TO_STEP",

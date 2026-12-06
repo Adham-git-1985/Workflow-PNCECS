@@ -29,6 +29,24 @@
     <input type="hidden" name="parent_workflow_id" data-cycle-value
            value="{{ request.form.get('parent_workflow_id', '') }}">
     <div class="small mt-2 d-none" data-cycle-selected role="status" aria-live="polite"></div>
+    <div class="alert alert-warning py-2 px-3 mt-3 mb-0 d-none" data-cycle-previous-view-choice>
+      <div class="fw-semibold small">
+        <i class="bi bi-eye"></i>
+        هل تريد السماح للأطراف المستقبلة للدورة الجديدة بالاطلاع على الدورة السابقة؟
+      </div>
+      <div class="small mt-1">
+        عند التفعيل، سيتم منحهم صلاحية استعراض الدورة السابقة للقراءة فقط، دون صلاحية التعديل أو اتخاذ إجراء عليها، مع بقاء ضوابط السرية مطبقة.
+      </div>
+      <div class="form-check mt-2">
+        <input class="form-check-input" type="checkbox" value="1"
+               id="allowPreviousCycleView{{ cycle_picker_key }}"
+               name="allow_previous_cycle_view" data-cycle-previous-view
+               {% if request.form.get('allow_previous_cycle_view') in ['1', 'true', 'on', 'yes'] %}checked{% endif %}>
+        <label class="form-check-label small fw-semibold" for="allowPreviousCycleView{{ cycle_picker_key }}">
+          نعم، السماح بالاطلاع على الدورة السابقة
+        </label>
+      </div>
+    </div>
     <div class="d-flex justify-content-between align-items-center gap-2 mt-2">
       <span class="small text-muted">يمكنك تغيير الاختيار أو إلغاء الربط في أي وقت.</span>
       <button class="btn btn-outline-secondary btn-sm" type="button" data-cycle-clear>إلغاء الربط</button>
@@ -88,6 +106,8 @@
   var panel = picker.querySelector("[data-cycle-panel]");
   var value = picker.querySelector("[data-cycle-value]");
   var selected = picker.querySelector("[data-cycle-selected]");
+  var previousViewChoice = picker.querySelector("[data-cycle-previous-view-choice]");
+  var previousViewCheckbox = picker.querySelector("[data-cycle-previous-view]");
   var openButton = picker.querySelector("[data-cycle-open-search]");
   var clearButton = picker.querySelector("[data-cycle-clear]");
   var modal = document.getElementById(picker.dataset.modalId || "");
@@ -154,9 +174,19 @@
   }
 
   function showStoredSelection() {
-    if (!value.value) return;
+    if (!value.value) {
+      setPreviousViewChoiceVisible(false);
+      return;
+    }
+    setPreviousViewChoiceVisible(true);
     selected.className = "small mt-2 alert alert-primary py-2 px-3 mb-0";
     selected.textContent = "تم اختيار المسار #" + value.value + " — يمكنك فتح البحث لتغييره.";
+  }
+
+  function setPreviousViewChoiceVisible(visible) {
+    if (!previousViewChoice) return;
+    previousViewChoice.classList.toggle("d-none", !visible);
+    if (!visible && previousViewCheckbox) previousViewCheckbox.checked = false;
   }
 
   function showSelected(row) {
@@ -164,9 +194,15 @@
       value.value = "";
       selected.textContent = "";
       selected.classList.add("d-none");
+      setPreviousViewChoiceVisible(false);
       return;
     }
-    value.value = String(row.id || "");
+    var nextValue = String(row.id || "");
+    if (value.value && value.value !== nextValue && previousViewCheckbox) {
+      previousViewCheckbox.checked = false;
+    }
+    value.value = nextValue;
+    setPreviousViewChoiceVisible(Boolean(value.value));
     selected.className = "small mt-2 alert alert-primary py-2 px-3 mb-0";
     selected.textContent = "تم اختيار المسار #" + row.id + " — " +
       (row.title || "بدون عنوان") + " — " +
