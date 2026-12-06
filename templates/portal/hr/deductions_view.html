@@ -9,6 +9,9 @@
   {% set total_minutes = (value or 0)|int %}
   {{ "%.2f"|format(total_minutes / 60) }} ساعة ({{ total_minutes }} دقيقة)
 {%- endmacro %}
+{% macro employee_label(user) -%}
+  م- {{ user.full_name or user.name or '—' }}
+{%- endmacro %}
 <div class="p-4 bg-white rounded-3 shadow-sm mb-3">
   <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
     <div>
@@ -128,7 +131,7 @@
           {% set departure_deduction_days = (departure_consumed_total // minutes_per_day) if source_summary else 0 %}
           {% set total_deduction_days = full_day_minutes // minutes_per_day %}
           <tr>
-            <td style="min-width:170px"><div class="fw-bold">{{ item.user.full_name or item.user.name or '—' }}</div><div class="text-muted small">{{ item.user.email or '' }}</div></td>
+            <td style="min-width:170px"><div class="fw-bold">{{ employee_label(item.user) }}</div><div class="text-muted small">{{ item.user.email or '' }}</div></td>
             <td>
               <div class="fw-semibold">{{ duration_pair(departure_minutes) }}</div>
               {% if live_departure and live_departure.get('minutes', 0) != departure_minutes %}<div class="small text-success">المسجل حالياً: {{ duration_pair(live_departure.get('minutes', 0)) }}</div>{% endif %}
@@ -369,7 +372,7 @@
           {% if total_carry > 0 %}
             {% set carry_rows.count = carry_rows.count + 1 %}
             <tr>
-              <td style="min-width:170px"><div class="fw-bold">{{ item.user.full_name or item.user.name or '—' }}</div><div class="text-muted small">{{ item.user.email or '' }}</div></td>
+              <td style="min-width:170px"><div class="fw-bold">{{ employee_label(item.user) }}</div><div class="text-muted small">{{ item.user.email or '' }}</div></td>
               <td>{{ duration_pair(departure_carry) }}</td>
               <td>{{ duration_pair(late_carry) }}</td>
               <td>{{ duration_pair(early_carry) }}</td>
