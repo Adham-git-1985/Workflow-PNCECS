@@ -23756,6 +23756,13 @@ def hr_work_schedule():
     target_is_visible_report = int(target_user.id) in report_ids
     if is_super_admin:
         editor_mode = "SUPER_ADMIN"
+    elif int(target_user.id) == int(current_user.id):
+        # An employee must keep the self-service schedule workflow even when
+        # they also have Administrative Affairs/HR permissions.  Otherwise
+        # the HR editor hides the weekly/permanent change scope and the
+        # employee note, and the employee cannot submit a request for their
+        # own schedule.
+        editor_mode = "EMPLOYEE"
     elif review_stage == "MANAGER":
         editor_mode = "MANAGER"
     elif review_stage == "GENERAL_DIRECTOR":
@@ -23764,8 +23771,6 @@ def hr_work_schedule():
         editor_mode = "SECRETARY_GENERAL"
     elif is_hr_manager:
         editor_mode = "HR"
-    elif int(target_user.id) == int(current_user.id):
-        editor_mode = "EMPLOYEE"
     elif is_final_approver:
         editor_mode = "SECRETARY_GENERAL"
     elif is_general_director and target_is_visible_report:
@@ -24000,6 +24005,12 @@ def _attendance_schedule_update_weekly_workflow():
     if is_super_admin:
         editor_mode = "SUPER_ADMIN"
         allowed_actions = {"super_publish", "hr_publish", "final_approve", "final_reject"}
+    elif int(target_user.id) == int(current_user.id):
+        # Keep self-service requests separate from the HR administration mode.
+        # This is important for users such as Administrative Affairs staff
+        # who are also regular employees of the organization.
+        editor_mode = "EMPLOYEE"
+        allowed_actions = {"request_change", "cancel_change"}
     elif review_stage == "MANAGER":
         editor_mode = "MANAGER"
         allowed_actions = {"manager_approve", "manager_reject"}
@@ -24012,9 +24023,6 @@ def _attendance_schedule_update_weekly_workflow():
     elif is_hr_manager:
         editor_mode = "HR"
         allowed_actions = {"hr_save", "hr_publish"}
-    elif int(target_user.id) == int(current_user.id):
-        editor_mode = "EMPLOYEE"
-        allowed_actions = {"request_change", "cancel_change"}
     elif is_final_approver:
         editor_mode = "SECRETARY_GENERAL"
         allowed_actions = {"final_approve", "final_reject"}

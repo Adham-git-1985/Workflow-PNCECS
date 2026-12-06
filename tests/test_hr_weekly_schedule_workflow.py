@@ -207,6 +207,47 @@ class WeeklyScheduleWorkflowTests(unittest.TestCase):
         self.assertEqual(attendance_schedule_cycle_start(date(2026, 9, 19)), date(2026, 9, 13))
         self.assertEqual(len(attendance_schedule_cycle_days(date(2026, 9, 6))), 7)
 
+    def test_hr_employee_can_request_a_change_to_their_own_schedule(self):
+        db.session.add(EmployeeFile(
+            user_id=self.hr.id,
+            direct_manager_user_id=self.manager.id,
+        ))
+        db.session.commit()
+        period_start = self._future_period_start()
+        changed_day = period_start + timedelta(days=1)
+        changed_day_key = changed_day.strftime("%Y_%m_%d")
+
+        context = self._view_context(self.hr, self.hr, period_start)
+        self.assertEqual(context["editor_mode"], "EMPLOYEE")
+        self.assertTrue(context["employee_can_request"])
+        self.assertTrue(context["can_edit_days"])
+        self.assertEqual(set(context["change_scope_meta"]), {"WEEKLY", "PERMANENT"})
+
+        response = self._post(self.hr, {
+            "target_user_id": str(self.hr.id),
+            "period_start": period_start.isoformat(),
+            "action": "request_change",
+            "change_scope": "WEEKLY",
+            "employee_note": "أطلب تغيير دوامي لهذا الأسبوع.",
+            **self._week_form(period_start),
+            f"start_time_{changed_day_key}": "09:00",
+            f"end_time_{changed_day_key}": "16:00",
+            f"note_{changed_day_key}": "ملاحظة خاصة بالدوام",
+        })
+
+        self.assertEqual(response.status_code, 302)
+        change = HRAttendanceSchedulePlan.query.filter_by(
+            user_id=self.hr.id,
+        ).one()
+        self.assertEqual(change.request_type, "CHANGE_REQUEST")
+        self.assertEqual(change.change_scope, "WEEKLY")
+        self.assertEqual(change.employee_note, "أطلب تغيير دوامي لهذا الأسبوع.")
+        self.assertEqual(change.status, "SUBMITTED")
+        self.assertEqual(
+            next(day for day in change.days if day.work_date == changed_day.isoformat()).note,
+            "ملاحظة خاصة بالدوام",
+        )
+
     def test_hr_publishes_baseline_and_employee_request_is_not_effective_before_final_approval(self):
         period_start = self._future_period_start()
         changed_day = period_start + timedelta(days=1)
