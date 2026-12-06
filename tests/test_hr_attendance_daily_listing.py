@@ -722,6 +722,24 @@ class AttendanceManualEditPermissionTests(unittest.TestCase):
         self.assertEqual(result["early_leave_minutes"], 0)
         self.assertEqual(result["status"], "INCOMPLETE")
 
+    def test_checkout_only_punch_is_not_reused_as_checkin(self):
+        employee = User(email="checkout-only@example.test", name="Checkout Only", password_hash="x", role="USER")
+        db.session.add(employee)
+        db.session.flush()
+        db.session.add(AttendanceEvent(
+            user_id=employee.id,
+            event_dt=datetime(2026, 9, 12, 14, 49),
+            event_type="O",
+        ))
+        db.session.commit()
+
+        result = _summary_compute_one(employee.id, "2026-09-12")
+
+        self.assertIsNone(result["first_in"])
+        self.assertEqual(result["last_out"], datetime(2026, 9, 12, 14, 49))
+        self.assertEqual(result["late_minutes"], 0)
+        self.assertEqual(result["status"], "INCOMPLETE")
+
     def test_submitted_personal_departure_is_visible_without_affecting_calculation(self):
         employee = User(email="pending-departure@example.test", name="Employee", password_hash="x", role="USER")
         permission_type = HRPermissionType(

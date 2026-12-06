@@ -44474,10 +44474,18 @@ def _summary_compute_one(user_id: int, day_str: str, departure_records=None):
     # selected as the day's final checkout.
     normal_events = [e for e in evs if _attendance_event_code(e) not in {'C', 'D', 'E', 'F'}]
     all_times = [e.event_dt for e in normal_events if e.event_dt]
-    ins = [e.event_dt for e in normal_events if e.event_dt and _attendance_event_code(e) in {'A', 'I', 'IN', 'CHECKIN'}]
-    outs = [e.event_dt for e in normal_events if e.event_dt and _attendance_event_code(e) in {'B', 'O', 'OUT', 'CHECKOUT'}]
+    in_codes = {'A', 'I', 'IN', 'CHECKIN'}
+    out_codes = {'B', 'O', 'OUT', 'CHECKOUT'}
+    ins = [e.event_dt for e in normal_events if e.event_dt and _attendance_event_code(e) in in_codes]
+    outs = [e.event_dt for e in normal_events if e.event_dt and _attendance_event_code(e) in out_codes]
 
-    first_in = ins[0] if ins else (all_times[0] if all_times else None)
+    # Do not turn an explicit checkout into a fake check-in.  A few clock files
+    # contain only the employee's final ``O`` punch for a day; using the generic
+    # fallback in that case produced rows such as ``14:49 - 14:49`` and marked
+    # the day complete with a huge morning delay.  Keep the legacy fallback only
+    # for rows that have no recognizable direction at all.
+    has_direction = bool(ins or outs)
+    first_in = ins[0] if ins else (None if has_direction else (all_times[0] if all_times else None))
     last_out = outs[-1] if outs else None
     # A personal/official departure is a temporary movement, not proof of the
     # employee's final checkout.  ``last_out`` must come from an actual B/O
