@@ -2,9 +2,9 @@
 
 This module intentionally lives beside the existing Masar reports instead of
 changing the current Diwan report.  The report is a read-only weekly view of
-the published schedule.  A schedule plan becomes effective on its
-``period_start`` date and keeps recurring until a later published plan
-replaces it; ``period_end`` is only the stored seven-day preview boundary.
+the published schedule.  A plan becomes effective on its ``period_start``
+date; permanent plans recur until a later published plan replaces them, while
+weekly plans stop at ``period_end`` and reveal the previous approved plan.
 """
 
 from __future__ import annotations
@@ -13,6 +13,12 @@ import re
 import unicodedata
 from datetime import date, timedelta
 
+from sqlalchemy import and_, or_
+
+from services.attendance_schedule import (
+    ATTENDANCE_SCHEDULE_PERIOD_DAYS,
+    ATTENDANCE_SCHEDULE_PUBLISHED_STATUSES,
+)
 from models import (
     Department,
     Directorate,
@@ -64,7 +70,9 @@ LEADERSHIP_ROLE_CODES = frozenset(
     }
 )
 
-PUBLISHED_SCHEDULE_STATUSES = ("ADMIN_APPROVED", "FINAL_APPROVED")
+PUBLISHED_SCHEDULE_STATUSES = tuple(ATTENDANCE_SCHEDULE_PUBLISHED_STATUSES)
+CHANGE_REQUEST_TYPE = "CHANGE_REQUEST"
+WEEKLY_CHANGE_SCOPE = "WEEKLY"
 
 FINANCE_CONTEXT_TOKENS = (
     "الشؤون الماليه",
@@ -143,6 +151,60 @@ def parse_week_start(raw_value: str | None = None, *, today: date | None = None)
         except (TypeError, ValueError):
             selected = None
     return _sunday_on_or_before(selected or today or date.today())
+
+
+def _parse_schedule_date(value) -> date | None:
+    """Parse a stored schedule date without letting malformed legacy data fail the report."""
+
+    try:
+        return date.fromisoformat(_clean_value(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _published_schedule_condition():
+    """Return the same publication rule used by the schedule screen.
+
+    Baseline plans may be published administratively or finally.  A change
+    request is not effective at the administrative step; it only becomes part
+    of the actual schedule after final approval.
+    """
+
+    request_type_is_baseline = or_(
+        HRAttendanceSchedulePlan.request_type.is_(None),
+        HRAttendanceSchedulePlan.request_type != CHANGE_REQUEST_TYPE,
+    )
+    return or_(
+        and_(
+            request_type_is_baseline,
+            HRAttendanceSchedulePlan.status.in_(PUBLISHED_SCHEDULE_STATUSES),
+        ),
+        and_(
+            HRAttendanceSchedulePlan.request_type == CHANGE_REQUEST_TYPE,
+            HRAttendanceSchedulePlan.status == "FINAL_APPROVED",
+        ),
+    )
+
+
+def _schedule_plan_applies_on_date(plan, work_day: date) -> bool:
+    """Return whether a published plan is effective for a concrete date."""
+
+    if not plan or not work_day:
+        return False
+    plan_start = _parse_schedule_date(getattr(plan, "period_start", None))
+    if not plan_start or work_day < plan_start:
+        return False
+
+    scope = (
+        _clean_value(getattr(plan, "change_scope", None)) or "PERMANENT"
+    ).upper()
+    if scope != WEEKLY_CHANGE_SCOPE:
+        return True
+
+    plan_end = _parse_schedule_date(getattr(plan, "period_end", None))
+    if plan_end is None:
+        plan_end = plan_start + timedelta(days=ATTENDANCE_SCHEDULE_PERIOD_DAYS - 1)
+    return work_day <= plan_end
 
 
 def _classify_group_from_context(
@@ -575,7 +637,7 @@ def _effective_schedule_days(users: list[User], days: list[date]) -> dict[str, d
         HRAttendanceSchedulePlan.query
         .filter(HRAttendanceSchedulePlan.user_id.in_(user_ids))
         .filter(HRAttendanceSchedulePlan.period_start <= period_end)
-        .filter(HRAttendanceSchedulePlan.status.in_(PUBLISHED_SCHEDULE_STATUSES))
+        .filter(_published_schedule_condition())
         .order_by(
             HRAttendanceSchedulePlan.user_id.asc(),
             HRAttendanceSchedulePlan.period_start.desc(),
@@ -597,7 +659,7 @@ def _effective_schedule_days(users: list[User], days: list[date]) -> dict[str, d
                 (
                     plan
                     for plan in user_plans
-                    if _clean_value(getattr(plan, "period_start", "")) <= day_key
+                    if _schedule_plan_applies_on_date(plan, work_day)
                 ),
                 None,
             )
@@ -626,7 +688,14 @@ def build_actual_attendance_report(
     day_keys = [item.isoformat() for item in days]
 
     all_employee_files = EmployeeFile.query.all()
-    all_users = User.query.all()
+    # Keep the report roster identical to the approved schedule's employee
+    # roster.  System users without an employee file are not schedule rows.
+    all_users = (
+        User.query
+        .join(EmployeeFile, EmployeeFile.user_id == User.id)
+        .order_by(User.id.asc())
+        .all()
+    )
     employee_file_map = {int(item.user_id): item for item in all_employee_files}
     lookup_labels = _lookup_labels(all_employee_files)
     user_legacy_contexts = _user_legacy_contexts(all_users)

@@ -1,6 +1,7 @@
 /**
  * Masar / Portal - Smart Print Helpers
- * - wfPrintSmart(selector): prints target area if selector exists, otherwise prints full page.
+ * - wfPrintSmart(selector, orientation): prints target area if selector exists,
+ *   otherwise prints full page.  Orientation may be "portrait" or "landscape".
  * - wfGuideOpenAll(containerSel): open all <details> inside container.
  * - wfGuideCloseAll(containerSel): close all <details> inside container.
  * Notes:
@@ -46,9 +47,20 @@
     _closeAllDetails(root);
   };
 
-  window.wfPrintSmart = function (selector) {
+  window.wfPrintSmart = function (selector, orientation) {
     // 1) Try print target area only
     var target = selector ? _q(selector) : null;
+    var normalizedOrientation = String(orientation || '').trim().toLowerCase();
+    if (normalizedOrientation !== 'portrait' && normalizedOrientation !== 'landscape') {
+      normalizedOrientation = '';
+    }
+    var orientationStyle = null;
+    var cleanupOrientation = function () {
+      if (orientationStyle && orientationStyle.parentNode) {
+        orientationStyle.parentNode.removeChild(orientationStyle);
+      }
+      orientationStyle = null;
+    };
 
     // remember current open states of <details>
     var details = _qa('details');
@@ -62,6 +74,16 @@
         _markTargetOnly(target);
       }
 
+      // @page cannot be set from an element selector.  Add a short-lived,
+      // validated rule after the page styles so the browser honours the
+      // orientation selected by the user for this print operation only.
+      if (normalizedOrientation) {
+        orientationStyle = document.createElement('style');
+        orientationStyle.setAttribute('data-wf-print-orientation', normalizedOrientation);
+        orientationStyle.textContent = '@media print { @page { size: A4 ' + normalizedOrientation + '; } }';
+        document.head.appendChild(orientationStyle);
+      }
+
       // Let layout settle before print
       setTimeout(function () {
         window.print();
@@ -69,10 +91,12 @@
           // restore
           details.forEach(function (d, i) { d.open = prev[i]; });
           _unmarkTargetOnly(target);
+          cleanupOrientation();
         }, 300);
       }, 120);
     } catch (e) {
       // fallback
+      cleanupOrientation();
       try { window.print(); } catch (_) {}
     }
   };

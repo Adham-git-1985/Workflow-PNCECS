@@ -56,15 +56,26 @@ class ActualAttendanceScheduleReportTests(unittest.TestCase):
         db.session.add(EmployeeFile(user_id=user.id, full_name_quad=name))
         return user
 
-    def _add_plan(self, user, start_day, *, off_offsets=(), day_types=None):
+    def _add_plan(
+        self,
+        user,
+        start_day,
+        *,
+        off_offsets=(),
+        day_types=None,
+        status="FINAL_APPROVED",
+        request_type="BASELINE",
+        change_scope="PERMANENT",
+    ):
         day_types = day_types or {}
         plan = HRAttendanceSchedulePlan(
             user_id=user.id,
             period_start=start_day.isoformat(),
             period_end=(start_day + timedelta(days=6)).isoformat(),
             version_no=1,
-            status="FINAL_APPROVED",
-            request_type="BASELINE",
+            status=status,
+            request_type=request_type,
+            change_scope=change_scope,
         )
         db.session.add(plan)
         db.session.flush()
@@ -123,6 +134,55 @@ class ActualAttendanceScheduleReportTests(unittest.TestCase):
 
         replaced_report = build_actual_attendance_report("2026-11-01")
         self.assertEqual(replaced_report["total_counts"], [1, 1, 0, 1, 1])
+
+    def test_finally_approved_weekly_change_matches_schedule_effective_dates(self):
+        user = self._add_user()
+        self._add_plan(user, date(2026, 10, 18))
+        self._add_plan(
+            user,
+            date(2026, 10, 20),
+            off_offsets=(0, 6),
+            request_type="CHANGE_REQUEST",
+            change_scope="WEEKLY",
+        )
+        db.session.commit()
+
+        report = build_actual_attendance_report("2026-10-18")
+        self.assertEqual(report["total_counts"], [1, 1, 0, 1, 1])
+
+        following_report = build_actual_attendance_report("2026-11-01")
+        self.assertEqual(following_report["total_counts"], [1, 1, 1, 1, 1])
+
+    def test_administratively_approved_change_request_is_not_effective(self):
+        user = self._add_user()
+        self._add_plan(user, date(2026, 10, 18))
+        self._add_plan(
+            user,
+            date(2026, 10, 20),
+            off_offsets=(0,),
+            status="ADMIN_APPROVED",
+            request_type="CHANGE_REQUEST",
+            change_scope="PERMANENT",
+        )
+        db.session.commit()
+
+        report = build_actual_attendance_report("2026-10-18")
+        self.assertEqual(report["total_counts"], [1, 1, 1, 1, 1])
+
+    def test_users_without_employee_files_are_not_in_the_schedule_roster(self):
+        user = User(
+            email="without-file@example.test",
+            name="Without Employee File",
+            password_hash="not-used-in-test",
+            role="EMPLOYEE",
+        )
+        db.session.add(user)
+        db.session.flush()
+        self._add_plan(user, date(2026, 10, 18))
+        db.session.commit()
+
+        report = build_actual_attendance_report("2026-10-18")
+        self.assertEqual(report["total_counts"], [0, 0, 0, 0, 0])
 
     def test_current_hierarchy_labels_map_the_report_groups(self):
         self.assertEqual(
