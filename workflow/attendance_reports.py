@@ -14,6 +14,7 @@ import unicodedata
 from datetime import date, timedelta
 
 from sqlalchemy import and_, or_
+from sqlalchemy.orm import noload, selectinload
 
 from services.attendance_schedule import (
     ATTENDANCE_SCHEDULE_PERIOD_DAYS,
@@ -340,6 +341,11 @@ def _dynamic_org_contexts(users: list[User]) -> dict[int, tuple[str, ...]]:
 
     assignments = (
         OrgNodeAssignment.query
+        .with_entities(
+            OrgNodeAssignment.user_id,
+            OrgNodeAssignment.node_id,
+            OrgNodeAssignment.title,
+        )
         .filter(OrgNodeAssignment.user_id.in_(user_ids))
         .order_by(
             OrgNodeAssignment.user_id.asc(),
@@ -348,20 +354,37 @@ def _dynamic_org_contexts(users: list[User]) -> dict[int, tuple[str, ...]]:
         )
         .all()
     )
+    node_rows = (
+        OrgNode.query
+        .with_entities(OrgNode.id, OrgNode.parent_id, OrgNode.name_ar)
+        .all()
+    )
+    nodes_by_id = {
+        int(node_id): (
+            int(parent_id) if parent_id is not None else None,
+            _clean_value(name_ar),
+        )
+        for node_id, parent_id, name_ar in node_rows
+    }
     assigned_user_ids = set()
 
-    def add_node_chain(user_id: int, node) -> None:
+    def add_node_chain(user_id: int, node_id) -> None:
         seen_node_ids = set()
-        while node is not None:
-            node_id = getattr(node, "id", None)
-            if node_id in seen_node_ids:
+        try:
+            current_node_id = int(node_id)
+        except (TypeError, ValueError):
+            return
+        while current_node_id:
+            if current_node_id in seen_node_ids:
                 break
-            if node_id is not None:
-                seen_node_ids.add(node_id)
-            label = _clean_value(getattr(node, "name_ar", ""))
+            seen_node_ids.add(current_node_id)
+            node_data = nodes_by_id.get(current_node_id)
+            if node_data is None:
+                break
+            parent_id, label = node_data
             if label and label not in contexts[user_id]:
                 contexts[user_id].append(label)
-            node = getattr(node, "parent", None)
+            current_node_id = parent_id or 0
 
     for assignment in assignments:
         user_id = int(assignment.user_id)
@@ -373,7 +396,7 @@ def _dynamic_org_contexts(users: list[User]) -> dict[int, tuple[str, ...]]:
         assignment_title = _clean_value(getattr(assignment, "title", ""))
         if assignment_title and assignment_title not in contexts[user_id]:
             contexts[user_id].append(assignment_title)
-        add_node_chain(user_id, getattr(assignment, "node", None))
+        add_node_chain(user_id, getattr(assignment, "node_id", None))
 
     # Older records may keep only users.org_node_id without an assignment row.
     # Include that node as a fallback so the report still follows the current
@@ -386,18 +409,10 @@ def _dynamic_org_contexts(users: list[User]) -> dict[int, tuple[str, ...]]:
         and getattr(user, "org_node_id", None)
     }
     if fallback_node_ids:
-        fallback_nodes = (
-            OrgNode.query
-            .filter(OrgNode.id.in_(fallback_node_ids))
-            .all()
-        )
-        nodes_by_id = {int(node.id): node for node in fallback_nodes}
         for user in users:
             if not getattr(user, "id", None) or int(user.id) in assigned_user_ids:
                 continue
-            node = nodes_by_id.get(int(getattr(user, "org_node_id", 0) or 0))
-            if node is not None:
-                add_node_chain(int(user.id), node)
+            add_node_chain(int(user.id), getattr(user, "org_node_id", None))
 
     return {user_id: tuple(labels) for user_id, labels in contexts.items()}
 
@@ -687,15 +702,25 @@ def build_actual_attendance_report(
     days = [period_start + timedelta(days=offset) for offset in range(5)]
     day_keys = [item.isoformat() for item in days]
 
-    all_employee_files = EmployeeFile.query.all()
     # Keep the report roster identical to the approved schedule's employee
     # roster.  System users without an employee file are not schedule rows.
     all_users = (
         User.query
+        .options(
+            noload(User.permissions),
+            noload(User.shared_files),
+            selectinload(User.employee_file),
+        )
         .join(EmployeeFile, EmployeeFile.user_id == User.id)
         .order_by(User.id.asc())
         .all()
     )
+    all_employee_files = [
+        employee_file
+        for user in all_users
+        for employee_file in (getattr(user, "employee_file", None),)
+        if employee_file is not None
+    ]
     employee_file_map = {int(item.user_id): item for item in all_employee_files}
     lookup_labels = _lookup_labels(all_employee_files)
     user_legacy_contexts = _user_legacy_contexts(all_users)

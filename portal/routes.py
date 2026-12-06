@@ -1535,108 +1535,15 @@ def _attendance_approval_pending_count(user=None) -> int:
         return 0
 
 
-def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
-    """Return the actionable approval counts used by the portal home page."""
-    selected_user = user or current_user
-    breakdown = {
-        "leaves": 0,
-        "permissions": 0,
-        "schedule_changes": 0,
-        "attendance_corrections": 0,
-        "maternity": 0,
-        "attendance_delays": 0,
-        "material_requests": 0,
-    }
-    try:
-        breakdown["leaves"] = len(_hr_request_ids_for_user(selected_user, KIND_LEAVE))
-        breakdown["permissions"] = len(_hr_request_ids_for_user(selected_user, KIND_PERMISSION))
-    except Exception:
-        pass
-    try:
-        breakdown["schedule_changes"] = _safe_count(
-            HRAttendanceSchedulePlan.query
-            .filter(HRAttendanceSchedulePlan.request_type == "CHANGE_REQUEST")
-            .filter(_attendance_schedule_pending_condition(selected_user))
-        )
-    except Exception:
-        pass
-    try:
-        breakdown["attendance_corrections"] = _safe_count(
-            HRAttendanceSpecialCase.query
-            .filter(
-                HRAttendanceSpecialCase.kind == "MANUAL_ATTENDANCE",
-                HRAttendanceSpecialCase.approval_status == "PENDING",
-                _manual_attendance_pending_condition(selected_user),
-            )
-        )
-    except Exception:
-        pass
-    try:
-        breakdown["maternity"] = len(_visible_maternity_departures("PENDING", user=selected_user))
-    except Exception:
-        pass
-    try:
-        breakdown["attendance_delays"] = len(
-            _attendance_delay_approval_rows("SUBMITTED", selected_user)
-        )
-    except Exception:
-        pass
-    try:
-        from .supply_requests import material_request_pending_count
-
-        breakdown["material_requests"] = material_request_pending_count(selected_user)
-    except Exception:
-        pass
-    breakdown["total"] = _approval_inbox_pending_count(selected_user)
-    return breakdown
-
-
-def _approval_inbox_pending_count(user=None) -> int:
-    """Return the number of requests currently awaiting this user's decision."""
+def _hrss_approval_pending_count(user=None) -> int:
+    """Count HRSS approvals without reloading the other inbox categories."""
     selected_user = user or current_user
     try:
         user_id = int(selected_user.id)
     except (AttributeError, TypeError, ValueError):
         return 0
 
-    cache = None
-    cache_key = None
-    if has_request_context():
-        request_marker = request._get_current_object()
-        cache_markers = getattr(g, "_portal_context_request_markers", None)
-        if cache_markers is None:
-            cache_markers = {}
-            g._portal_context_request_markers = cache_markers
-        cache = getattr(g, "_approval_inbox_pending_counts", None)
-        if cache is None or cache_markers.get("approval_inbox_counts") is not request_marker:
-            cache = {}
-            g._approval_inbox_pending_counts = cache
-            cache_markers["approval_inbox_counts"] = request_marker
-        cache_key = user_id
-        if cache_key in cache:
-            return int(cache[cache_key])
-
     total = 0
-    try:
-        total += len(_hr_request_ids_for_user(selected_user, KIND_LEAVE))
-        total += len(_hr_request_ids_for_user(selected_user, KIND_PERMISSION))
-    except Exception:
-        pass
-    total += _attendance_approval_pending_count(selected_user)
-    try:
-        total += len(_visible_maternity_departures("PENDING", user=selected_user))
-    except Exception:
-        pass
-    try:
-        total += len(_attendance_delay_approval_rows("SUBMITTED", selected_user))
-    except Exception:
-        pass
-    try:
-        from .supply_requests import material_request_pending_count
-
-        total += material_request_pending_count(selected_user)
-    except Exception:
-        pass
     try:
         can_manage_hr_ss = bool(
             selected_user.has_perm(HR_SS_WORKFLOWS_MANAGE)
@@ -1693,6 +1600,114 @@ def _approval_inbox_pending_count(user=None) -> int:
                 total += direct_count + role_count
     except Exception:
         pass
+    return total
+
+
+def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
+    """Return the actionable approval counts used by the portal home page."""
+    selected_user = user or current_user
+    breakdown = {
+        "leaves": 0,
+        "permissions": 0,
+        "schedule_changes": 0,
+        "attendance_corrections": 0,
+        "maternity": 0,
+        "attendance_delays": 0,
+        "material_requests": 0,
+    }
+    try:
+        breakdown["leaves"] = len(_hr_request_ids_for_user(selected_user, KIND_LEAVE))
+        breakdown["permissions"] = len(_hr_request_ids_for_user(selected_user, KIND_PERMISSION))
+    except Exception:
+        pass
+    try:
+        breakdown["schedule_changes"] = _safe_count(
+            HRAttendanceSchedulePlan.query
+            .filter(HRAttendanceSchedulePlan.request_type == "CHANGE_REQUEST")
+            .filter(_attendance_schedule_pending_condition(selected_user))
+        )
+    except Exception:
+        pass
+    try:
+        breakdown["attendance_corrections"] = _safe_count(
+            HRAttendanceSpecialCase.query
+            .filter(
+                HRAttendanceSpecialCase.kind == "MANUAL_ATTENDANCE",
+                HRAttendanceSpecialCase.approval_status == "PENDING",
+                _manual_attendance_pending_condition(selected_user),
+            )
+        )
+    except Exception:
+        pass
+    try:
+        breakdown["maternity"] = len(_visible_maternity_departures("PENDING", user=selected_user))
+    except Exception:
+        pass
+    try:
+        breakdown["attendance_delays"] = len(
+            _attendance_delay_approval_rows("SUBMITTED", selected_user)
+        )
+    except Exception:
+        pass
+    try:
+        from .supply_requests import material_request_pending_count
+
+        breakdown["material_requests"] = material_request_pending_count(selected_user)
+    except Exception:
+        pass
+    breakdown["total"] = (
+        sum(breakdown.values()) + _hrss_approval_pending_count(selected_user)
+    )
+    return breakdown
+
+
+def _approval_inbox_pending_count(user=None) -> int:
+    """Return the number of requests currently awaiting this user's decision."""
+    selected_user = user or current_user
+    try:
+        user_id = int(selected_user.id)
+    except (AttributeError, TypeError, ValueError):
+        return 0
+
+    cache = None
+    cache_key = None
+    if has_request_context():
+        request_marker = request._get_current_object()
+        cache_markers = getattr(g, "_portal_context_request_markers", None)
+        if cache_markers is None:
+            cache_markers = {}
+            g._portal_context_request_markers = cache_markers
+        cache = getattr(g, "_approval_inbox_pending_counts", None)
+        if cache is None or cache_markers.get("approval_inbox_counts") is not request_marker:
+            cache = {}
+            g._approval_inbox_pending_counts = cache
+            cache_markers["approval_inbox_counts"] = request_marker
+        cache_key = user_id
+        if cache_key in cache:
+            return int(cache[cache_key])
+
+    total = 0
+    try:
+        total += len(_hr_request_ids_for_user(selected_user, KIND_LEAVE))
+        total += len(_hr_request_ids_for_user(selected_user, KIND_PERMISSION))
+    except Exception:
+        pass
+    total += _attendance_approval_pending_count(selected_user)
+    try:
+        total += len(_visible_maternity_departures("PENDING", user=selected_user))
+    except Exception:
+        pass
+    try:
+        total += len(_attendance_delay_approval_rows("SUBMITTED", selected_user))
+    except Exception:
+        pass
+    try:
+        from .supply_requests import material_request_pending_count
+
+        total += material_request_pending_count(selected_user)
+    except Exception:
+        pass
+    total += _hrss_approval_pending_count(selected_user)
 
     if cache is not None and cache_key is not None:
         cache[cache_key] = total
@@ -5484,8 +5499,8 @@ def index():
             pass
 
     if flags.get('can_open_approvals'):
-        stats['approvals_pending'] = _approval_inbox_pending_count(current_user)
         approval_breakdown = _approval_inbox_pending_breakdown(current_user)
+        stats['approvals_pending'] = approval_breakdown['total']
         stats['approval_leaves'] = approval_breakdown['leaves']
         stats['approval_permissions'] = approval_breakdown['permissions']
         stats['approval_schedule_changes'] = approval_breakdown['schedule_changes']
@@ -25090,9 +25105,34 @@ def hr_me_home():
     approval_breakdown = _approval_inbox_pending_breakdown(current_user)
     approvals_pending = approval_breakdown['total']
 
-    achievements_total = HREmployeeAchievement.query.filter_by(user_id=uid).count()
-    achievements_pending = HREmployeeAchievement.query.filter_by(user_id=uid, status="PENDING").count()
-    achievements_approved = HREmployeeAchievement.query.filter_by(user_id=uid, status="APPROVED").count()
+    achievements_total = 0
+    achievements_pending = 0
+    achievements_approved = 0
+    try:
+        achievement_counts = (
+            db.session.query(
+                func.count(HREmployeeAchievement.id),
+                func.coalesce(
+                    func.sum(
+                        case((HREmployeeAchievement.status == "PENDING", 1), else_=0)
+                    ),
+                    0,
+                ),
+                func.coalesce(
+                    func.sum(
+                        case((HREmployeeAchievement.status == "APPROVED", 1), else_=0)
+                    ),
+                    0,
+                ),
+            )
+            .filter(HREmployeeAchievement.user_id == uid)
+            .one()
+        )
+        achievements_total = int(achievement_counts[0] or 0)
+        achievements_pending = int(achievement_counts[1] or 0)
+        achievements_approved = int(achievement_counts[2] or 0)
+    except Exception:
+        pass
 
     # Payslips
     payslips_count = 0
@@ -25127,13 +25167,39 @@ def hr_me_home():
     permissions_total = permissions_pending = 0
     if can_hr:
         try:
-            leaves_total = HRLeaveRequest.query.filter_by(user_id=uid).count()
-            leaves_pending = HRLeaveRequest.query.filter_by(user_id=uid, status="SUBMITTED").count()
+            leave_counts = (
+                db.session.query(
+                    func.count(HRLeaveRequest.id),
+                    func.coalesce(
+                        func.sum(
+                            case((HRLeaveRequest.status == "SUBMITTED", 1), else_=0)
+                        ),
+                        0,
+                    ),
+                )
+                .filter(HRLeaveRequest.user_id == uid)
+                .one()
+            )
+            leaves_total = int(leave_counts[0] or 0)
+            leaves_pending = int(leave_counts[1] or 0)
         except Exception:
             pass
         try:
-            permissions_total = HRPermissionRequest.query.filter_by(user_id=uid).count()
-            permissions_pending = HRPermissionRequest.query.filter_by(user_id=uid, status="SUBMITTED").count()
+            permission_counts = (
+                db.session.query(
+                    func.count(HRPermissionRequest.id),
+                    func.coalesce(
+                        func.sum(
+                            case((HRPermissionRequest.status == "SUBMITTED", 1), else_=0)
+                        ),
+                        0,
+                    ),
+                )
+                .filter(HRPermissionRequest.user_id == uid)
+                .one()
+            )
+            permissions_total = int(permission_counts[0] or 0)
+            permissions_pending = int(permission_counts[1] or 0)
         except Exception:
             pass
 
@@ -25142,15 +25208,40 @@ def hr_me_home():
     trainings_upcoming = 0
     if can_training:
         try:
-            trainings_total = HRTrainingEnrollment.query.filter_by(user_id=uid).count()
             today = date.today()
-            trainings_upcoming = (
-                HRTrainingEnrollment.query
-                .join(HRTrainingProgram, HRTrainingProgram.id == HRTrainingEnrollment.program_id)
+            today_text = today.strftime('%Y-%m-%d')
+            training_counts = (
+                db.session.query(
+                    func.count(HRTrainingEnrollment.id),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    and_(
+                                        HRTrainingProgram.id.isnot(None),
+                                        or_(
+                                            HRTrainingProgram.start_date.is_(None),
+                                            HRTrainingProgram.start_date >= today_text,
+                                        ),
+                                    ),
+                                    1,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                )
+                .select_from(HRTrainingEnrollment)
+                .outerjoin(
+                    HRTrainingProgram,
+                    HRTrainingProgram.id == HRTrainingEnrollment.program_id,
+                )
                 .filter(HRTrainingEnrollment.user_id == uid)
-                .filter(or_(HRTrainingProgram.start_date == None, HRTrainingProgram.start_date >= today.strftime('%Y-%m-%d')))
-                .count()
+                .one()
             )
+            trainings_total = int(training_counts[0] or 0)
+            trainings_upcoming = int(training_counts[1] or 0)
         except Exception:
             trainings_total = 0
             trainings_upcoming = 0
@@ -25161,14 +25252,41 @@ def hr_me_home():
     if can_att:
         try:
             today = date.today()
-            attendance_events_today = AttendanceEvent.query.filter(
-                AttendanceEvent.user_id == uid,
-                func.date(AttendanceEvent.event_dt) == today,
-            ).count()
-            attendance_events_month = AttendanceEvent.query.filter(
-                AttendanceEvent.user_id == uid,
-                func.strftime('%Y-%m', AttendanceEvent.event_dt) == today.strftime('%Y-%m')
-            ).count()
+            today_start = datetime.combine(today, dt_time.min)
+            tomorrow_start = today_start + timedelta(days=1)
+            month_start = datetime(today.year, today.month, 1)
+            if today.month == 12:
+                next_month = datetime(today.year + 1, 1, 1)
+            else:
+                next_month = datetime(today.year, today.month + 1, 1)
+            attendance_counts = (
+                db.session.query(
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    and_(
+                                        AttendanceEvent.event_dt >= today_start,
+                                        AttendanceEvent.event_dt < tomorrow_start,
+                                    ),
+                                    1,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.count(AttendanceEvent.id),
+                )
+                .filter(
+                    AttendanceEvent.user_id == uid,
+                    AttendanceEvent.event_dt >= month_start,
+                    AttendanceEvent.event_dt < next_month,
+                )
+                .one()
+            )
+            attendance_events_today = int(attendance_counts[0] or 0)
+            attendance_events_month = int(attendance_counts[1] or 0)
         except Exception:
             pass
 
@@ -30874,6 +30992,9 @@ def hr_approval_permission(req_id: int):
     )
 
 
+_EMPLOYEE_ATTACHMENT_PAYSLIP_SCHEMA_READY: set[str] = set()
+
+
 def _ensure_employee_attachment_payslip_schema() -> None:
     """Runtime DB upgrade (SQLite): make sure payslip fields exist.
 
@@ -30892,6 +31013,13 @@ def _ensure_employee_attachment_payslip_schema() -> None:
         if getattr(db.engine.dialect, "name", "") != "sqlite":
             return
     except Exception:
+        return
+
+    try:
+        schema_cache_key = str(db.engine.url)
+    except Exception:
+        schema_cache_key = ""
+    if schema_cache_key and schema_cache_key in _EMPLOYEE_ATTACHMENT_PAYSLIP_SCHEMA_READY:
         return
 
     def _cols() -> set[str]:
@@ -30918,6 +31046,8 @@ def _ensure_employee_attachment_payslip_schema() -> None:
             if "is_published" in cols:
                 db.session.execute(text("UPDATE employee_attachment SET is_published=1 WHERE is_published IS NULL"))
                 db.session.commit()
+            if schema_cache_key:
+                _EMPLOYEE_ATTACHMENT_PAYSLIP_SCHEMA_READY.add(schema_cache_key)
         except Exception:
             db.session.rollback()
         return
@@ -30938,6 +31068,8 @@ def _ensure_employee_attachment_payslip_schema() -> None:
                 db.session.execute(text("UPDATE employee_attachment SET is_published=1 WHERE is_published IS NULL"))
 
             db.session.commit()
+            if schema_cache_key:
+                _EMPLOYEE_ATTACHMENT_PAYSLIP_SCHEMA_READY.add(schema_cache_key)
             return
         except Exception as e:
             db.session.rollback()
