@@ -30853,7 +30853,12 @@ def _attendance_delay_current_steps_for_cases(cases):
         return None
 
 
-def _attendance_delay_standalone_can_act(case, user) -> bool:
+def _attendance_delay_standalone_can_act(
+    case,
+    user,
+    *,
+    secretary_user_ids=None,
+) -> bool:
     try:
         user_id = int(user.id)
     except (AttributeError, TypeError, ValueError):
@@ -30865,18 +30870,31 @@ def _attendance_delay_standalone_can_act(case, user) -> bool:
         ATTENDANCE_DELAY_CASE_PENDING_SECRETARY,
         ATTENDANCE_DELAY_CASE_RETURNED_SECRETARY,
     }:
-        return user_id in set(attendance_delay_secretary_user_ids())
+        if secretary_user_ids is None:
+            secretary_user_ids = attendance_delay_secretary_user_ids()
+        return user_id in set(secretary_user_ids)
     if case_status == ATTENDANCE_DELAY_CASE_ASSIGNED_ADMIN_FINANCE:
         return int(getattr(case, "current_assignee_id", 0) or 0) == user_id
     return False
 
 
-def _attendance_delay_user_can_act(case, user, instance=None, step=None) -> bool:
+def _attendance_delay_user_can_act(
+    case,
+    user,
+    instance=None,
+    step=None,
+    *,
+    secretary_user_ids=None,
+) -> bool:
     """Check either the standalone case stage or the legacy runtime route."""
     if not instance and not step:
         case_status = (getattr(case, "case_status", None) or "").strip().upper()
         if case_status:
-            return _attendance_delay_standalone_can_act(case, user)
+            return _attendance_delay_standalone_can_act(
+                case,
+                user,
+                secretary_user_ids=secretary_user_ids,
+            )
     try:
         user_id = int(user.id)
     except (AttributeError, TypeError, ValueError):
@@ -30949,6 +30967,18 @@ def _attendance_delay_approval_rows(status: str, user=None, *, can_view_all=None
         .all()
     )
     current_steps_by_request_id = _attendance_delay_current_steps_for_cases(cases)
+    secretary_user_ids = None
+    if not can_view_all and normalized_status == "SUBMITTED":
+        secretary_statuses = {
+            ATTENDANCE_DELAY_CASE_PENDING_SECRETARY,
+            ATTENDANCE_DELAY_CASE_RETURNED_SECRETARY,
+        }
+        if any(
+            (getattr(case, "case_status", None) or "").strip().upper()
+            in secretary_statuses
+            for case in cases
+        ):
+            secretary_user_ids = attendance_delay_secretary_user_ids()
     visible = []
     for case in cases:
         request_row = getattr(case, "workflow_request", None)
@@ -30967,6 +30997,7 @@ def _attendance_delay_approval_rows(status: str, user=None, *, can_view_all=None
             selected_user,
             instance=instance,
             step=step,
+            secretary_user_ids=secretary_user_ids,
         )
         if normalized_status == "SUBMITTED":
             if standalone:
@@ -30989,7 +31020,11 @@ def _attendance_delay_approval_rows(status: str, user=None, *, can_view_all=None
         elif normalized_status == "CANCELLED" and request_status != "CANCELLED":
             continue
 
-        if not _attendance_delay_case_visible_to_user(
+        # For the actionable inbox, can_act already proves visibility: the
+        # employee, assigned approver, secretary, or pending parallel task is
+        # itself a workflow participant. Avoid rebuilding all participants for
+        # every pending row just to calculate the home-page badge.
+        if normalized_status != "SUBMITTED" and not _attendance_delay_case_visible_to_user(
             case,
             selected_user,
             can_view_all=can_view_all,
