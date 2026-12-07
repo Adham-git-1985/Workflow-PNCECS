@@ -58,6 +58,7 @@ HR_DEDUCTION_EMAIL_MODE = "HR_DEDUCTION"
 TRANSPORT_MOVEMENT_EMAIL_MODE = "TRANSPORT_MOVEMENT"
 PORTAL_APPROVAL_EMAIL_MODE = "PORTAL_APPROVAL"
 ATTENDANCE_DELAY_EMAIL_MODE = "ATTENDANCE_DELAY"
+WORKFLOW_CLOSED_EMAIL_MODE = "WORKFLOW_CLOSED"
 _EMAIL_DELIVERY_MODES = {
     ATTENDANCE_SCHEDULE_EMAIL_MODE,
     DELEGATION_SENSITIVE_EMAIL_MODE,
@@ -68,6 +69,7 @@ _EMAIL_DELIVERY_MODES = {
     TRANSPORT_MOVEMENT_EMAIL_MODE,
     PORTAL_APPROVAL_EMAIL_MODE,
     ATTENDANCE_DELAY_EMAIL_MODE,
+    WORKFLOW_CLOSED_EMAIL_MODE,
 }
 NOTIFICATION_EMAILS_DISABLED_REASON = "Notification emails are disabled; the notification remains available in the system."
 EMAIL_UNAVAILABLE_CANCELLED_REASON = "Skipped: recipient has no configured delivery email address."
@@ -229,6 +231,10 @@ def _email_content(user: User, notification: Notification) -> tuple[str, str, st
         (notification.email_delivery_mode or "").strip().upper()
         == ATTENDANCE_DELAY_EMAIL_MODE
     )
+    is_workflow_closed_notification = (
+        (notification.email_delivery_mode or "").strip().upper()
+        == WORKFLOW_CLOSED_EMAIL_MODE
+    )
     if is_calendar_reminder:
         heading = "تذكير بموعد في نظام مسار"
     elif is_meeting_notification:
@@ -237,6 +243,8 @@ def _email_content(user: User, notification: Notification) -> tuple[str, str, st
         heading = "إشعار طلب حركة في نظام مسار"
     elif is_attendance_delay_notification:
         heading = "إشعار تأخير الدوام في نظام مسار"
+    elif is_workflow_closed_notification:
+        heading = "إشعار إغلاق المسار في نظام مسار"
     else:
         heading = "تحديث جديد في نظام مسار"
     subject = f"{heading} — {message}"[:200]
@@ -248,6 +256,8 @@ def _email_content(user: User, notification: Notification) -> tuple[str, str, st
         action_text = "فتح طلب الحركة"
     elif is_attendance_delay_notification:
         action_text = "فتح إشعار التأخير"
+    elif is_workflow_closed_notification:
+        action_text = "فتح المسار المغلق"
     else:
         action_text = "فتح التحديث في النظام"
 

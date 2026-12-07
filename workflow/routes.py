@@ -237,6 +237,10 @@ from services.attendance_delay_workflow import (
     get_delay_case_for_request,
     is_attendance_delay_workflow,
 )
+from services.notification_email import (
+    WORKFLOW_CLOSED_EMAIL_MODE,
+    enqueue_notification_email,
+)
 from services.hr_request_workflow import (
     resolve_responsible_managers,
     secretary_general_user_ids,
@@ -1248,6 +1252,152 @@ def _workflow_update_recipient_ids(
             .filter(User.id.in_(recipient_ids))
             .all()
         )
+_WORKFLOW_REACHED_STEP_STATUSES = frozenset({"APPROVED", "REJECTED"})
+
+
+def _workflow_closure_recipient_ids(
+    req: WorkflowRequest,
+    inst: WorkflowInstance | None,
+) -> set[int]:
+    """Return users who actually received or participated in this path.
+
+    A workflow instance contains future steps as ``PENDING`` rows from the
+    moment it is created.  Resolving every instance step at close time would
+    therefore notify users whose step was never reached.  Sequential steps
+    are included only after a terminal decision; parallel steps use their
+    concrete runtime tasks, which preserves the selected subset instead of
+    re-expanding the template candidate pool.
+    """
+    recipient_ids: set[int] = set()
+    if getattr(req, "requester_id", None):
+        recipient_ids.add(int(req.requester_id))
+
+    if not inst:
+        return filter_confidential_workflow_user_ids(req, recipient_ids)
+
+    # Keep users who already acted, were retained as followers, or were
+    # explicitly added through a live mention.  These sources represent
+    # actual access/participation rather than merely being configured in a
+    # template.
+    recipient_ids.update(_get_request_followers_user_ids(req.id))
+    recipient_ids.update(_mentioned_user_ids_for_request(req.id))
+
+    steps = (
+        WorkflowInstanceStep.query
+        .filter_by(instance_id=inst.id)
+        .order_by(WorkflowInstanceStep.step_order.asc())
+        .all()
+    )
+    for step in steps:
+        status = (getattr(step, "status", None) or "").strip().upper()
+        if status not in _WORKFLOW_REACHED_STEP_STATUSES:
+            # ``SKIPPED`` means the route did not arrive at this target.  Any
+            # intentionally retained hierarchy follower was already added by
+            # _get_request_followers_user_ids above.
+            continue
+
+        if getattr(step, "decided_by_id", None):
+            recipient_ids.add(int(step.decided_by_id))
+
+        if (getattr(step, "mode", None) or "").strip().upper() == "PARALLEL_SYNC":
+            # Parallel authorization creates one task per actual recipient;
+            # do not call the broad candidate resolver here.
+            task_rows = (
+                WorkflowStepTask.query
+                .filter_by(instance_id=inst.id, step_order=step.step_order)
+                .all()
+            )
+            active_mentions = _mentioned_user_ids_for_request(req.id)
+            for task in task_rows:
+                user_id = getattr(task, "assignee_user_id", None)
+                if not user_id:
+                    continue
+                if _is_mention_task(task) and int(user_id) not in active_mentions:
+                    continue
+                recipient_ids.add(int(user_id))
+            continue
+
+        # The sequential assignment notification is sent to the users
+        # resolved for the reached runtime step.  Future ``PENDING`` steps
+        # never enter this branch.
+        recipient_ids.update(resolve_step_approver_user_ids(step))
+
+    # The notification history is an additional exact record for legacy or
+    # dynamic routes whose current resolver may no longer reproduce the users
+    # who received the assignment at the time the step was active.
+    historical_recipient_rows = (
+        db.session.query(Notification.user_id)
+        .filter(
+            Notification.source == "workflow",
+            Notification.is_mirror.is_(False),
+            Notification.target_type == "WorkflowRequest",
+            Notification.target_id == req.id,
+            Notification.user_id.isnot(None),
+        )
+        .distinct()
+        .all()
+    )
+    recipient_ids.update(
+        int(user_id)
+        for (user_id,) in historical_recipient_rows
+        if user_id
+    )
+
+    recipient_ids = filter_confidential_workflow_user_ids(req, recipient_ids)
+    if not recipient_ids:
+        return set()
+    return {
+        int(user_id)
+        for (user_id,) in (
+            db.session.query(User.id)
+            .filter(User.id.in_(recipient_ids))
+            .all()
+        )
+        if user_id
+    }
+
+
+def _send_workflow_closed_notifications(
+    req: WorkflowRequest,
+    inst: WorkflowInstance | None,
+    *,
+    actor_id: int | None,
+) -> list[int]:
+    """Notify reached workflow participants and queue one email per user."""
+    recipient_ids = _workflow_closure_recipient_ids(req, inst)
+    if not recipient_ids:
+        return []
+
+    message = f"تم إغلاق مسار الطلب #{req.id}."
+    if (req.title or "").strip():
+        message += f" العنوان: {(req.title or '').strip()[:120]}"
+    link_url = safe_local_notification_url(
+        url_for("workflow.view_request", request_id=req.id)
+    ) or notification_target_path("WorkflowRequest", req.id)
+    event_key = uuid.uuid4().hex
+    notifications = [
+        Notification(
+            user_id=int(user_id),
+            type="WORKFLOW",
+            message=message,
+            is_read=False,
+            created_at=datetime.utcnow(),
+            actor_id=actor_id,
+            event_key=event_key,
+            is_mirror=False,
+            source="workflow",
+            link_url=link_url,
+            target_type="WorkflowRequest",
+            target_id=req.id,
+            email_delivery_mode=WORKFLOW_CLOSED_EMAIL_MODE,
+        )
+        for user_id in sorted(recipient_ids)
+    ]
+    db.session.add_all(notifications)
+    db.session.flush()
+    for notification in notifications:
+        enqueue_notification_email(notification)
+    return sorted(recipient_ids)
         if user_id
     }
 
@@ -9126,6 +9276,7 @@ def close_request(request_id):
         return redirect(url_for("workflow.view_request", request_id=req.id))
 
     req.status = "CLOSED"
+    inst = WorkflowInstance.query.filter_by(request_id=req.id).first()
     record_execution_audit(
         action="REQUEST_CLOSED",
         actual_user_id=current_user.id,
@@ -9139,6 +9290,11 @@ def close_request(request_id):
             if execution.get("execution_context") == "SELF"
             else "أُغلق الطلب بصلاحية تشغيلية بالنيابة."
         ),
+    )
+    _send_workflow_closed_notifications(
+        req,
+        inst,
+        actor_id=int(getattr(current_user, "id", 0) or 0) or None,
     )
     if explicit_decision:
         notify_principal_of_execution(
