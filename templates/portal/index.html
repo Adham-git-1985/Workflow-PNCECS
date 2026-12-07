@@ -214,7 +214,7 @@
               {% if meeting_open_tasks %}
                 <div class="list-group list-group-flush">
                   {% for t in meeting_open_tasks %}
-                    <a class="list-group-item list-group-item-action px-0 py-2" href="{{ url_for('portal.meeting_view', meeting_id=t.meeting_id) }}">
+                    <a class="list-group-item list-group-item-action px-0 py-2" href="{{ url_for('portal.meeting_view', meeting_id=t.meeting_id, task_id=t.id) }}#meeting-task-{{ t.id }}">
                       <div class="fw-semibold">{{ t.title }}</div>
                       <div class="small text-muted">
                         {{ t.meeting.title if t.meeting else '' }}

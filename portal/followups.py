@@ -52,6 +52,7 @@ from models import (
     PortalMeeting,
     PortalMeetingParticipant,
     PortalMeetingTask,
+    PortalMeetingTaskAssignee,
     User,
     WorkflowInstance,
     WorkflowInstanceStep,
@@ -563,7 +564,12 @@ def _extract_completed_meeting_tasks(report: EmployeeFollowupReport) -> int:
     )
     tasks = (
         PortalMeetingTask.query
-        .filter(PortalMeetingTask.assignee_user_id == report.employee_user_id)
+        .filter(or_(
+            PortalMeetingTask.assignee_user_id == report.employee_user_id,
+            PortalMeetingTask.assignee_links.any(
+                PortalMeetingTaskAssignee.user_id == report.employee_user_id,
+            ),
+        ))
         .filter(or_(
             and_(
                 PortalMeetingTask.status == "DONE",
@@ -1948,7 +1954,12 @@ def followups_dashboard():
             metric_scope_label = "فريقك"
         else:
             overdue_count = PortalMeetingTask.query.filter(
-                PortalMeetingTask.assignee_user_id == current_user.id,
+                or_(
+                    PortalMeetingTask.assignee_user_id == current_user.id,
+                    PortalMeetingTask.assignee_links.any(
+                        PortalMeetingTaskAssignee.user_id == current_user.id,
+                    ),
+                ),
                 PortalMeetingTask.status.in_(("OPEN", "IN_PROGRESS")),
                 PortalMeetingTask.due_date.isnot(None),
                 PortalMeetingTask.due_date < date.today(),

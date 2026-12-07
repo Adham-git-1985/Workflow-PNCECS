@@ -289,6 +289,7 @@
           {% endif %}
 
           {% if can_manage %}
+            {% if not focused_task_id %}
             <form method="post" action="{{ url_for('portal.meeting_link_workflow', meeting_id=row.id) }}" class="row g-2 align-items-end">
               <div class="col-12 col-md-8">
                 <label class="form-label small">ربط الاجتماع بمسار قائم</label>
@@ -312,9 +313,11 @@
                 <div class="col-12 small text-muted">سيتم ربط الاجتماع بالمسار المختار دون إنشاء مسار أو طلب جديد.</div>
               {% endif %}
             </form>
+            {% endif %}
           {% endif %}
         </div>
 
+        {% if not focused_task_id %}
         <div class="border rounded-3 bg-light p-3 mt-3">
           <div class="fw-semibold small mb-2"><i class="bi bi-diagram-3"></i> تحويل إلى المسارات</div>
           <form method="post" action="{{ url_for('portal.meeting_start_workflow', meeting_id=row.id) }}" class="row g-2 align-items-end">
@@ -376,6 +379,7 @@
             </div>
           {% endif %}
         </div>
+        {% endif %}
       {% else %}
         <div class="mb-3">
           <div class="fw-bold mb-1">محضر الاجتماع</div>
@@ -517,12 +521,18 @@
       {% if row.tasks %}
         <div class="vstack gap-2 mb-3">
           {% for t in row.tasks %}
-            <div class="border rounded-3 p-2">
+            <div id="meeting-task-{{ t.id }}" class="border rounded-3 p-2 {% if focused_task_id == t.id %}border-primary bg-primary-subtle{% endif %}">
               <div class="d-flex justify-content-between align-items-start gap-2">
                 <div>
                   <div class="fw-bold">{{ t.title }}</div>
                   <div class="small text-muted">
-                    {{ t.assignee.name if t.assignee else 'بدون مسؤول' }}
+                    {% if t.assigned_users %}
+                      {% for assignee in t.assigned_users %}
+                        {{ assignee.name or assignee.email }}{% if not loop.last %}، {% endif %}
+                      {% endfor %}
+                    {% else %}
+                      بدون مسؤول
+                    {% endif %}
                     {% if t.due_date %}<span class="mx-1">|</span>{{ t.due_date.strftime('%Y-%m-%d') }}{% endif %}
                   </div>
                 </div>
@@ -531,7 +541,7 @@
               {% if t.description %}
                 <div class="small mt-2">{{ t.description }}</div>
               {% endif %}
-              {% if can_manage or t.assignee_user_id == current_user.id %}
+              {% if can_manage or current_user.id in t.assigned_user_ids %}
                 <form method="post" action="{{ url_for('portal.meeting_task_status', meeting_id=row.id, task_id=t.id) }}" class="d-flex gap-2 mt-2">
                   <select class="form-select form-select-sm" name="status">
                     {% for key, label in task_status_labels.items() %}
@@ -551,12 +561,12 @@
       {% if can_manage %}
         <form method="post" action="{{ url_for('portal.meeting_add_task', meeting_id=row.id) }}" class="vstack gap-2">
           <input class="form-control" type="text" name="task_title" maxlength="255" placeholder="عنوان المهمة">
-          <select class="form-select" name="task_assignee_user_id">
-            <option value="">بدون مسؤول</option>
+          <select class="form-select" name="task_assignee_user_ids" multiple size="5">
             {% for u in task_assignees %}
               <option value="{{ u.id }}">{{ u.name or u.email }}</option>
             {% endfor %}
           </select>
+          <div class="form-text">يمكن اختيار أكثر من شخص باستخدام Ctrl أو Shift.</div>
           <input class="form-control" type="date" name="task_due_date">
           <textarea class="form-control" name="task_description" rows="3" placeholder="تفاصيل المهمة"></textarea>
           <button class="btn btn-outline-primary" type="submit">إضافة مهمة</button>

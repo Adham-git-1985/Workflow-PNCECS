@@ -21,6 +21,7 @@ from models import (
     PortalMeeting,
     PortalMeetingParticipant,
     PortalMeetingTask,
+    PortalMeetingTaskAssignee,
     SystemSetting,
     User,
     WorkflowRequest,
@@ -785,7 +786,12 @@ def compute_employee_evaluation(
 
         task_rows = (
             PortalMeetingTask.query
-            .filter(PortalMeetingTask.assignee_user_id == user_id)
+            .filter(or_(
+                PortalMeetingTask.assignee_user_id == user_id,
+                PortalMeetingTask.assignee_links.any(
+                    PortalMeetingTaskAssignee.user_id == user_id,
+                ),
+            ))
             .filter(
                 or_(
                     and_(PortalMeetingTask.created_at >= start, PortalMeetingTask.created_at < observed_end),

@@ -113,8 +113,8 @@
                 </div>
                 <div class="d-flex gap-1 flex-wrap">
                   <span class="badge text-bg-secondary">{{ status_labels.get(m.status, m.status) }}</span>
-                  <span class="badge text-bg-light border">{{ m.participants|length }} مشارك</span>
-                  {% set _open_tasks = (m.tasks|selectattr('status', 'equalto', 'OPEN')|list|length) + (m.tasks|selectattr('status', 'equalto', 'IN_PROGRESS')|list|length) %}
+                  <span class="badge text-bg-light border">{{ participant_counts.get(m.id, 0) }} مشارك</span>
+                  {% set _open_tasks = meeting_open_task_counts.get(m.id, 0) %}
                   {% if _open_tasks %}
                     <span class="badge text-bg-warning">{{ _open_tasks }} مهمة</span>
                   {% endif %}
@@ -135,7 +135,7 @@
       {% if open_tasks %}
         <div class="list-group list-group-flush">
           {% for t in open_tasks %}
-            <a class="list-group-item list-group-item-action px-0" href="{{ url_for('portal.meeting_view', meeting_id=t.meeting_id) }}">
+            <a class="list-group-item list-group-item-action px-0" href="{{ url_for('portal.meeting_view', meeting_id=t.meeting_id, task_id=t.id) }}#meeting-task-{{ t.id }}">
               <div class="fw-bold">{{ t.title }}</div>
               <div class="small text-muted">
                 {{ t.meeting.title if t.meeting else '' }}

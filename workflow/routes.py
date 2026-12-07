@@ -1252,6 +1252,8 @@ def _workflow_update_recipient_ids(
             .filter(User.id.in_(recipient_ids))
             .all()
         )
+        if user_id
+    }
 _WORKFLOW_REACHED_STEP_STATUSES = frozenset({"APPROVED", "REJECTED"})
 
 
@@ -1398,8 +1400,6 @@ def _send_workflow_closed_notifications(
     for notification in notifications:
         enqueue_notification_email(notification)
     return sorted(recipient_ids)
-        if user_id
-    }
 
 
 def _send_workflow_step_update(
@@ -5470,11 +5470,20 @@ def _correspondence_inbox_tasks(actor_users, search: str = "") -> list[dict]:
     return tasks
 
 
-def _workflow_user_summary(req, step):
+def _workflow_user_summary(req, step, audit_rows=None):
     """Small, non-technical status summary for request owners and assignees."""
-    log = (AuditLog.query.filter_by(request_id=req.id)
-           .filter(~AuditLog.action.in_(("PAGE_VIEW", "VIEW_PAGE", "REQUEST_VIEWED", "USER_ACTION")))
-           .order_by(AuditLog.created_at.desc()).first())
+    if audit_rows is None:
+        log = (AuditLog.query.filter_by(request_id=req.id)
+               .filter(~AuditLog.action.in_(("PAGE_VIEW", "VIEW_PAGE", "REQUEST_VIEWED", "USER_ACTION")))
+               .order_by(AuditLog.created_at.desc()).first())
+    else:
+        log = next(
+            (
+                row for row in audit_rows
+                if (row.action or "") not in {"PAGE_VIEW", "VIEW_PAGE", "REQUEST_VIEWED", "USER_ACTION"}
+            ),
+            None,
+        )
     display_actor = audit_display_actor(log) if log else None
     actor = (
         display_actor.full_name
@@ -5689,7 +5698,20 @@ def _meeting_workflow_audit_details(log) -> dict:
     if meeting_id <= 0:
         return {}
 
-    meeting = db.session.get(PortalMeeting, meeting_id)
+    # Only the title and id are needed for the audit card.  ``db.session.get``
+    # would load every eager meeting collection while rendering a workflow
+    # page, including participants, files, tasks, permissions and agenda.
+    meeting_cache = getattr(g, "_workflow_meeting_audit_cache", None)
+    if meeting_cache is None:
+        meeting_cache = {}
+        g._workflow_meeting_audit_cache = meeting_cache
+    if meeting_id not in meeting_cache:
+        meeting_cache[meeting_id] = (
+            db.session.query(PortalMeeting.id, PortalMeeting.title)
+            .filter(PortalMeeting.id == meeting_id)
+            .first()
+        )
+    meeting = meeting_cache[meeting_id]
     title = str(getattr(meeting, "title", "") or "").strip() if meeting else ""
     note = f"تم ربط الاجتماع رقم {meeting_id} بالمسار"
     if title:
@@ -8074,6 +8096,7 @@ def view_request(request_id):
     audit_viewer = view_as_user or current_user
     audit = (
         AuditLog.query
+        .options(joinedload(AuditLog.user))
         .filter_by(request_id=req.id)
         .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
         .all()
@@ -8104,7 +8127,7 @@ def view_request(request_id):
             "is_workflow_comment": (log.action or "").upper()
             in {"WORKFLOW_COMMENT", "WORKFLOW_REPLY"},
         })
-    simple_audit = _workflow_user_summary(req, current_step)
+    simple_audit = _workflow_user_summary(req, current_step, audit_rows=audit)
     can_delete_workflow_comments = _is_admin(current_user)
     simple_comments = []
     for log in audit:
@@ -9275,6 +9298,26 @@ def close_request(request_id):
         flash("يمكن إغلاق الطلب بعد انتهاء مساره فقط.", "warning")
         return redirect(url_for("workflow.view_request", request_id=req.id))
 
+    # Keep the audience based on the notifications that were actually
+    # delivered for this workflow.  This is more precise than rebuilding the
+    # route from the current organisation structure, which may have changed
+    # since the workflow started.
+    close_notification_recipient_ids = {
+        int(user_id)
+        for (user_id,) in (
+            db.session.query(Notification.user_id)
+            .filter(
+                Notification.target_type == "WorkflowRequest",
+                Notification.target_id == req.id,
+                Notification.source == "workflow",
+                Notification.is_mirror.is_(False),
+            )
+            .distinct()
+            .all()
+        )
+        if user_id
+    }
+
     req.status = "CLOSED"
     inst = WorkflowInstance.query.filter_by(request_id=req.id).first()
     record_execution_audit(
@@ -9306,6 +9349,14 @@ def close_request(request_id):
             link_url=url_for("workflow.view_request", request_id=req.id),
             source="workflow",
             sensitive=True,
+        )
+    if close_notification_recipient_ids:
+        _notify_users(
+            close_notification_recipient_ids,
+            message=f"تم إغلاق المسار المرتبط بالطلب #{req.id}.",
+            ntype="WORKFLOW",
+            actor_id=current_user.id,
+            req=req,
         )
     db.session.commit()
 

@@ -51,7 +51,7 @@ from werkzeug.utils import secure_filename
 from . import portal_bp
 from extensions import db
 from sqlalchemy import or_, and_, text, func, case, false, literal_column
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, noload, selectinload
 from sqlalchemy.sql import exists
 from sqlalchemy.exc import IntegrityError, OperationalError
 from utils.perms import perm_required
@@ -284,6 +284,7 @@ from models import (
     PortalMeetingAgendaItem,
     PortalMeetingAttachment,
     PortalMeetingTask,
+    PortalMeetingTaskAssignee,
     Delegation,
     UserPermission,
     Role,
@@ -1830,7 +1831,7 @@ def _inject_portal_context():
             meeting_tasks_open = _safe_count_column(
                 PortalMeetingTask.query
                 .join(PortalMeeting, PortalMeeting.id == PortalMeetingTask.meeting_id)
-                .filter(PortalMeetingTask.assignee_user_id == current_user.id)
+                .filter(_meeting_task_assignment_condition(current_user.id))
                 .filter(PortalMeetingTask.status.in_(('OPEN', 'IN_PROGRESS')))
                 .filter(_meeting_access_condition(current_user.id)),
                 PortalMeetingTask.id,
@@ -3561,9 +3562,13 @@ def _meeting_minutes_context(row: PortalMeeting) -> dict:
 
     tasks = []
     for task in (row.tasks or []):
+        assignee_names = [
+            _meeting_user_label(user, "")
+            for user in (getattr(task, "assigned_users", None) or [])
+        ]
         tasks.append({
             "title": getattr(task, "title", None) or "",
-            "assignee": _meeting_user_label(getattr(task, "assignee", None), "بدون مسؤول"),
+            "assignee": ", ".join(name for name in assignee_names if name) or "بدون مسؤول",
             "due_date": _meeting_date_label(getattr(task, "due_date", None)),
             "status": MEETING_TASK_STATUS_LABELS.get(getattr(task, "status", None), getattr(task, "status", None) or "-"),
             "description": getattr(task, "description", None) or "",
@@ -4405,6 +4410,53 @@ def _meeting_can_access(row: PortalMeeting) -> bool:
     return False
 
 
+def _meeting_can_access_id(meeting_id: int, user_id: int | None = None) -> bool:
+    """Check meeting visibility without loading the meeting relationships.
+
+    File endpoints only need the meeting id and the access rows.  Loading a
+    full ``PortalMeeting`` there also loads participants, tasks, attachments,
+    permissions and the minutes file before the file can be streamed.
+    """
+    if _meeting_admin_view_allowed():
+        return True
+
+    uid = user_id if user_id is not None else getattr(current_user, "id", None)
+    if not uid:
+        return False
+    try:
+        if current_user.has_perm(PORTAL_MEETING_EDIT):
+            return True
+    except Exception:
+        pass
+
+    return bool(
+        db.session.query(PortalMeeting.id)
+        .filter(PortalMeeting.id == int(meeting_id))
+        .filter(_meeting_access_condition(int(uid)))
+        .first()
+    )
+
+
+def _meeting_task_assignment_condition(user_id: int):
+    """Match both legacy single-assignee rows and new multi-assignee rows."""
+    uid = int(user_id)
+    return or_(
+        PortalMeetingTask.assignee_user_id == uid,
+        PortalMeetingTask.assignee_links.any(
+            PortalMeetingTaskAssignee.user_id == uid,
+        ),
+    )
+
+
+def _meeting_task_assigned_to(task: PortalMeetingTask, user_id: int | None) -> bool:
+    if not user_id:
+        return False
+    try:
+        return int(user_id) in set(task.assigned_user_ids)
+    except Exception:
+        return getattr(task, "assignee_user_id", None) == user_id
+
+
 def _meeting_edit_permission_user_ids(row: PortalMeeting) -> set[int]:
     """Return users with the meeting-scoped edit permission, including owner."""
     user_ids: set[int] = set()
@@ -4633,9 +4685,14 @@ def _meeting_user_label(user: User | None, fallback: str = "-") -> str:
 
 def _meeting_task_lines(task: PortalMeetingTask) -> list[str]:
     status_label = MEETING_TASK_STATUS_LABELS.get(getattr(task, "status", None), getattr(task, "status", None) or "-")
+    assignee_labels = [
+        _meeting_user_label(user, "")
+        for user in (getattr(task, "assigned_users", None) or [])
+    ]
+    assignee_label = ", ".join(label for label in assignee_labels if label) or "بدون مسؤول"
     return [
         f"المهمة: {task.title}",
-        f"المسؤول: {_meeting_user_label(getattr(task, 'assignee', None), 'بدون مسؤول')}",
+        f"المسؤولون: {assignee_label}",
         f"تاريخ الاستحقاق: {task.due_date.strftime('%Y-%m-%d') if task.due_date else 'غير محدد'}",
         f"الحالة: {status_label}",
         "",
@@ -5241,7 +5298,7 @@ def user_calendar():
     meeting_tasks = (
         PortalMeetingTask.query
         .join(PortalMeeting, PortalMeeting.id == PortalMeetingTask.meeting_id)
-        .filter(PortalMeetingTask.assignee_user_id == current_user.id)
+        .filter(_meeting_task_assignment_condition(current_user.id))
         .filter(PortalMeetingTask.status.in_(("OPEN", "IN_PROGRESS")))
         .filter(PortalMeetingTask.due_date.isnot(None))
         .filter(PortalMeetingTask.due_date >= selected_month)
@@ -5262,7 +5319,11 @@ def user_calendar():
             "end_at": None,
             "all_day": True,
             "time_label": "تاريخ الاستحقاق",
-            "url": url_for("portal.meeting_view", meeting_id=task.meeting_id),
+            "url": url_for(
+                "portal.meeting_view",
+                meeting_id=task.meeting_id,
+                task_id=task.id,
+            ) + f"#meeting-task-{task.id}",
             "workflow_url": None,
             "editable": False,
         }, grid_start, grid_end)
@@ -5571,7 +5632,7 @@ def index():
         tasks_q = (
             PortalMeetingTask.query
             .join(PortalMeeting, PortalMeeting.id == PortalMeetingTask.meeting_id)
-            .filter(PortalMeetingTask.assignee_user_id == current_user.id)
+            .filter(_meeting_task_assignment_condition(current_user.id))
             .filter(PortalMeetingTask.status.in_(('OPEN', 'IN_PROGRESS')))
             .filter(_meeting_access_condition(current_user.id))
         )
@@ -7643,7 +7704,6 @@ def circular_new():
 @login_required
 @_perm_any(PORTAL_READ, PORTAL_MEETINGS_MANAGE, PORTAL_MEETING_EDIT)
 def meetings_dashboard():
-    _send_due_meeting_reminders()
     can_manage = _meeting_manage_allowed()
 
     q_text = (request.args.get("q") or "").strip()
@@ -7655,6 +7715,12 @@ def meetings_dashboard():
     date_from = _parse_date_field(raw_from)
     date_to = _parse_date_field(raw_to)
     use_week_default = not (q_text or status or raw_from or raw_to)
+
+    # Reminder delivery is a side effect and can enqueue several emails.  Do
+    # not make every date/search request wait for it; the normal dashboard
+    # view still keeps the existing best-effort reminder behaviour.
+    if use_week_default:
+        _send_due_meeting_reminders()
 
     query = _meeting_visible_query(PortalMeeting.query)
 
@@ -7677,10 +7743,48 @@ def meetings_dashboard():
 
     meetings = (
         query
+        .options(
+            # The dashboard only displays participant/task counts.  Loading
+            # agenda, attachment and permission collections for every row is
+            # unnecessary and becomes expensive for a wide date range.
+            noload(PortalMeeting.participants),
+            noload(PortalMeeting.agenda_items),
+            noload(PortalMeeting.attachments),
+            noload(PortalMeeting.permissions),
+            noload(PortalMeeting.minutes_file),
+            noload(PortalMeeting.tasks),
+        )
         .order_by(PortalMeeting.start_at.asc(), PortalMeeting.id.asc())
         .limit(160)
         .all()
     )
+
+    # Counts used by the dashboard should not hydrate every participant and
+    # task row for every meeting in a wide date range.  Keep the detail
+    # collections unloaded and calculate the two small summaries in SQL.
+    meeting_ids = [int(meeting.id) for meeting in meetings if getattr(meeting, "id", None)]
+    participant_counts = {}
+    meeting_open_task_counts = {}
+    if meeting_ids:
+        participant_counts = dict(
+            db.session.query(
+                PortalMeetingParticipant.meeting_id,
+                func.count(PortalMeetingParticipant.id),
+            )
+            .filter(PortalMeetingParticipant.meeting_id.in_(meeting_ids))
+            .group_by(PortalMeetingParticipant.meeting_id)
+            .all()
+        )
+        meeting_open_task_counts = dict(
+            db.session.query(
+                PortalMeetingTask.meeting_id,
+                func.count(PortalMeetingTask.id),
+            )
+            .filter(PortalMeetingTask.meeting_id.in_(meeting_ids))
+            .filter(PortalMeetingTask.status.in_(("OPEN", "IN_PROGRESS")))
+            .group_by(PortalMeetingTask.meeting_id)
+            .all()
+        )
 
     base = _meeting_visible_query(PortalMeeting.query)
 
@@ -7693,9 +7797,22 @@ def meetings_dashboard():
         .filter(_meeting_access_condition(current_user.id))
     )
     if not can_manage:
-        tasks_q = tasks_q.filter(PortalMeetingTask.assignee_user_id == current_user.id)
+        tasks_q = tasks_q.filter(_meeting_task_assignment_condition(current_user.id))
     open_tasks = (
         tasks_q
+        .options(
+            # The task panel only needs the meeting title.  Do not let the
+            # joined meeting load its full dashboard collections again.
+            joinedload(PortalMeetingTask.meeting).options(
+                noload(PortalMeeting.participants),
+                noload(PortalMeeting.agenda_items),
+                noload(PortalMeeting.attachments),
+                noload(PortalMeeting.permissions),
+                noload(PortalMeeting.tasks),
+                noload(PortalMeeting.minutes_file),
+                noload(PortalMeeting.created_by),
+            ),
+        )
         .order_by(PortalMeetingTask.due_date.is_(None), PortalMeetingTask.due_date.asc(), PortalMeetingTask.id.desc())
         .limit(30)
         .all()
@@ -7719,6 +7836,8 @@ def meetings_dashboard():
     return render_template(
         "portal/meetings/dashboard.html",
         meetings=meetings,
+        participant_counts=participant_counts,
+        meeting_open_task_counts=meeting_open_task_counts,
         open_tasks=open_tasks,
         stats=stats,
         filters=filters,
@@ -7988,10 +8107,13 @@ def meeting_view(meeting_id: int):
     row = PortalMeeting.query.get_or_404(meeting_id)
     if not _meeting_can_access(row):
         abort(403)
+    focused_task_id = request.args.get("task_id", type=int)
+    if focused_task_id and not any(task.id == focused_task_id for task in (row.tasks or [])):
+        focused_task_id = None
     current_participant = _meeting_current_participant(row)
     can_manage = _meeting_can_manage(row)
     meeting_workflow_logs = []
-    if can_manage:
+    if can_manage and not focused_task_id:
         meeting_workflow_logs = (
             AuditLog.query
             .options(selectinload(AuditLog.request))
@@ -8022,9 +8144,15 @@ def meeting_view(meeting_id: int):
         status_labels=MEETING_STATUS_LABELS,
         task_status_labels=MEETING_TASK_STATUS_LABELS,
         workflow_source_labels=MEETING_WORKFLOW_SOURCE_LABELS,
-        workflow_templates=_active_workflow_templates() if can_manage else [],
-        linkable_workflows=_meeting_linkable_workflows(row) if can_manage else [],
+        # Do not block a task-focused page on the expensive workflow picker.
+        workflow_templates=(
+            _active_workflow_templates() if can_manage and not focused_task_id else []
+        ),
+        linkable_workflows=(
+            _meeting_linkable_workflows(row) if can_manage and not focused_task_id else []
+        ),
         meeting_workflow_logs=meeting_workflow_logs,
+        focused_task_id=focused_task_id,
         meeting_letterhead=_meeting_letterhead_info(),
         attendance_labels=MEETING_ATTENDANCE_LABELS,
         participant_status_labels=MEETING_PARTICIPANT_STATUS_LABELS,
@@ -8167,13 +8295,20 @@ def meeting_minutes_pdf(meeting_id: int):
 @login_required
 def meeting_minutes_file(meeting_id: int):
     """Open/download the current user-uploaded official minutes file."""
-    row = PortalMeeting.query.get_or_404(meeting_id)
-    if not _meeting_can_access(row):
+    if not _meeting_can_access_id(meeting_id):
         abort(403)
 
-    minutes_file = getattr(row, "minutes_file", None)
-    file_path = _meeting_minutes_file_path(row, minutes_file) if minutes_file else None
-    if not minutes_file or not file_path or not file_path.is_file():
+    minutes_file = (
+        PortalMeetingMinutesFile.query
+        .options(
+            noload(PortalMeetingMinutesFile.meeting),
+            noload(PortalMeetingMinutesFile.uploaded_by),
+        )
+        .filter_by(meeting_id=meeting_id)
+        .first_or_404()
+    )
+    file_path = _meeting_minutes_attachment_dir(meeting_id) / minutes_file.stored_name
+    if not file_path.is_file():
         abort(404)
 
     mime_type = getattr(minutes_file, "mime_type", None) or "application/octet-stream"
@@ -8365,15 +8500,17 @@ def meeting_update_minutes(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/minutes/attachments/<int:attachment_id>/download")
 @login_required
 def meeting_minutes_attachment_download(meeting_id: int, attachment_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
-    if not _meeting_can_access(row):
+    if not _meeting_can_access_id(meeting_id):
         abort(403)
     attachment = PortalMeetingAttachment.query.filter_by(
         id=attachment_id,
-        meeting_id=row.id,
+        meeting_id=meeting_id,
+    ).options(
+        noload(PortalMeetingAttachment.meeting),
+        noload(PortalMeetingAttachment.uploaded_by),
     ).first_or_404()
     return send_from_directory(
-        str(_meeting_minutes_attachment_dir(row.id)),
+        str(_meeting_minutes_attachment_dir(meeting_id)),
         attachment.stored_name,
         mimetype=attachment.mime_type or None,
         as_attachment=not is_safe_inline_mimetype(attachment.mime_type),
@@ -8726,25 +8863,42 @@ def meeting_add_task(meeting_id: int):
     row = PortalMeeting.query.get_or_404(meeting_id)
     _meeting_require_manager(row)
     title = (request.form.get("task_title") or "").strip()
-    assignee_user_id = _to_int(request.form.get("task_assignee_user_id"))
+    raw_assignee_ids = request.form.getlist("task_assignee_user_ids")
+    if not raw_assignee_ids:
+        # Keep the old field name accepted for existing clients/bookmarks.
+        raw_assignee_ids = request.form.getlist("task_assignee_user_id")
+    assignee_user_ids = []
+    for raw_assignee_id in raw_assignee_ids:
+        assignee_user_id = _to_int(raw_assignee_id)
+        if assignee_user_id and assignee_user_id not in assignee_user_ids:
+            assignee_user_ids.append(assignee_user_id)
     due_date = _parse_date_field(request.form.get("task_due_date"))
     description = (request.form.get("task_description") or "").strip()
     if not title:
         flash("عنوان مهمة المتابعة مطلوب.", "warning")
         return redirect(url_for("portal.meeting_view", meeting_id=row.id))
-    if assignee_user_id and assignee_user_id not in _meeting_audience_user_ids(row):
+    audience_user_ids = set(_meeting_audience_user_ids(row))
+    if any(user_id not in audience_user_ids for user_id in assignee_user_ids):
         flash("يمكن إسناد مهمة الاجتماع إلى الداعي أو أحد المدعوين فقط.", "warning")
         return redirect(url_for("portal.meeting_view", meeting_id=row.id))
     task = PortalMeetingTask(
         meeting_id=row.id,
         title=title[:255],
         description=description or None,
-        assignee_user_id=assignee_user_id,
+        # Preserve the legacy column for old reports/integrations.  The
+        # association rows below are the source of truth for new assignments.
+        assignee_user_id=assignee_user_ids[0] if assignee_user_ids else None,
         due_date=due_date,
         created_by_user_id=getattr(current_user, "id", None),
     )
+    task.assignee_links = [
+        PortalMeetingTaskAssignee(user_id=user_id)
+        for user_id in assignee_user_ids
+    ]
     db.session.add(task)
-    if assignee_user_id:
+    # Allocate the task id before building the focused notification URL.
+    db.session.flush()
+    if assignee_user_ids:
         task_body = "\n".join([
             f"تم تكليفك بمهمة متابعة من اجتماع: {row.title}",
             "",
@@ -8754,17 +8908,21 @@ def meeting_add_task(meeting_id: int):
             task.description or "",
         ]).strip()
         _meeting_notify_users(
-            [assignee_user_id],
+            assignee_user_ids,
             f"مهمة متابعة من اجتماع: {task.title}",
             level="TASK",
             subject=f"مهمة متابعة: {task.title}",
             body=task_body,
             sender_id=getattr(current_user, "id", None),
-            link_url=notification_target_path("PORTAL_MEETING", row.id),
+            link_url=url_for(
+                "portal.meeting_view",
+                meeting_id=row.id,
+                task_id=task.id,
+            ),
         )
     db.session.commit()
     flash("تمت إضافة مهمة المتابعة.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=row.id, task_id=task.id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/tasks/<int:task_id>/status", methods=["POST"])
@@ -8774,17 +8932,17 @@ def meeting_task_status(meeting_id: int, task_id: int):
     task = PortalMeetingTask.query.filter_by(id=task_id, meeting_id=row.id).first_or_404()
     if not _meeting_can_access(row):
         abort(403)
-    if not (_meeting_can_manage(row) or getattr(task, "assignee_user_id", None) == getattr(current_user, "id", None)):
+    if not (_meeting_can_manage(row) or _meeting_task_assigned_to(task, getattr(current_user, "id", None))):
         abort(403)
     status = (request.form.get("status") or "").strip().upper()
     if status not in MEETING_TASK_STATUS_LABELS:
         flash("حالة المهمة غير صحيحة.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=row.id, task_id=task.id))
     task.status = status
     task.completed_at = datetime.utcnow() if status == "DONE" else None
     db.session.commit()
     flash("تم تحديث مهمة المتابعة.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=row.id, task_id=task.id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/remind", methods=["POST"])

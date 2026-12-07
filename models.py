@@ -7149,6 +7149,69 @@ class PortalMeetingTask(db.Model):
     meeting = db.relationship("PortalMeeting", back_populates="tasks", lazy="joined")
     assignee = db.relationship("User", foreign_keys=[assignee_user_id], lazy="joined")
     created_by = db.relationship("User", foreign_keys=[created_by_user_id], lazy="joined")
+    assignee_links = db.relationship(
+        "PortalMeetingTaskAssignee",
+        back_populates="task",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="PortalMeetingTaskAssignee.id",
+    )
+
+    @property
+    def assigned_user_ids(self) -> list[int]:
+        """Return legacy and current assignee ids without duplicates."""
+        user_ids = []
+        if self.assignee_user_id:
+            user_ids.append(int(self.assignee_user_id))
+        for link in self.assignee_links or []:
+            if getattr(link, "user_id", None):
+                user_ids.append(int(link.user_id))
+        return list(dict.fromkeys(user_ids))
+
+    @property
+    def assigned_users(self) -> list["User"]:
+        """Return all assignees while supporting tasks created before multi-assignment."""
+        users_by_id = {}
+        if self.assignee is not None and getattr(self.assignee, "id", None):
+            users_by_id[int(self.assignee.id)] = self.assignee
+        for link in self.assignee_links or []:
+            user = getattr(link, "user", None)
+            if user is not None and getattr(user, "id", None):
+                users_by_id[int(user.id)] = user
+        return list(users_by_id.values())
+
+
+class PortalMeetingTaskAssignee(db.Model):
+    """A user assigned to a post-meeting task.
+
+    ``PortalMeetingTask.assignee_user_id`` remains populated for the first
+    assignee so older integrations and databases continue to work.
+    """
+
+    __tablename__ = "portal_meeting_task_assignees"
+
+    __table_args__ = (
+        db.UniqueConstraint("task_id", "user_id", name="uq_portal_meeting_task_assignee"),
+        db.Index("ix_portal_meeting_task_assignees_user_task", "user_id", "task_id"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(
+        db.Integer,
+        db.ForeignKey("portal_meeting_tasks.id"),
+        nullable=False,
+        index=True,
+    )
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id"),
+        nullable=False,
+        index=True,
+    )
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    task = db.relationship("PortalMeetingTask", back_populates="assignee_links")
+    user = db.relationship("User", foreign_keys=[user_id], lazy="joined")
 
 
 # ======================

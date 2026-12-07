@@ -335,6 +335,81 @@ class DynamicWorkflowPathTests(unittest.TestCase):
         self.assertEqual(audit.old_status, "APPROVED")
         self.assertEqual(audit.new_status, "CLOSED")
 
+    def test_closing_request_notifies_previous_workflow_notification_recipients(self):
+        request_row = WorkflowRequest(
+            requester_id=self.requester.id,
+            title="Existing notification audience",
+            status="APPROVED",
+        )
+        db.session.add(request_row)
+        db.session.flush()
+        db.session.add(WorkflowInstance(
+            request_id=request_row.id,
+            template_id=None,
+            current_step_order=1,
+            is_completed=True,
+        ))
+        db.session.add_all((
+            Notification(
+                user_id=self.same_target.id,
+                type="WORKFLOW",
+                source="workflow",
+                target_type="WorkflowRequest",
+                target_id=request_row.id,
+                message="Initial workflow alert",
+                is_mirror=False,
+            ),
+            Notification(
+                user_id=self.same_target.id,
+                type="WORKFLOW",
+                source="workflow",
+                target_type="WorkflowRequest",
+                target_id=request_row.id,
+                message="Second workflow alert",
+                is_mirror=False,
+            ),
+            Notification(
+                user_id=self.cross_target.id,
+                type="WORKFLOW",
+                source="workflow",
+                target_type="WorkflowRequest",
+                target_id=request_row.id,
+                message="Sender mirror",
+                is_mirror=True,
+            ),
+            Notification(
+                user_id=self.root_manager.id,
+                type="PORTAL",
+                source="portal",
+                target_type="WorkflowRequest",
+                target_id=request_row.id,
+                message="Unrelated portal alert",
+                is_mirror=False,
+            ),
+        ))
+        db.session.commit()
+
+        with self.app.test_request_context(method="POST"):
+            with patch("workflow.routes.current_user", self.requester), patch(
+                "workflow.routes.url_for", return_value=f"/workflow/request/{request_row.id}"
+            ):
+                response = close_request.__wrapped__(request_row.id)
+
+        self.assertEqual(response.status_code, 302)
+        close_notifications = Notification.query.filter(
+            Notification.message == f"تم إغلاق المسار المرتبط بالطلب #{request_row.id}.",
+        ).all()
+        self.assertEqual(
+            {notification.user_id for notification in close_notifications},
+            {self.same_target.id},
+        )
+        self.assertTrue(all(
+            notification.target_type == "WorkflowRequest"
+            and notification.target_id == request_row.id
+            and notification.source == "workflow"
+            for notification in close_notifications
+        ))
+
     def test_non_creator_cannot_close_request(self):
         request_row = WorkflowRequest(
             requester_id=self.requester.id,

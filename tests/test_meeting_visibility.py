@@ -2,6 +2,7 @@ import unittest
 from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 from flask import Flask, g
 from flask_login import LoginManager
@@ -19,6 +20,7 @@ from models import (
     PortalMeetingPermission,
     PortalMeetingParticipant,
     PortalMeetingTask,
+    PortalMeetingTaskAssignee,
     User,
     UserPermission,
     WorkflowInstance,
@@ -170,6 +172,18 @@ class MeetingVisibilityTests(unittest.TestCase):
                 self.assertEqual(dashboard.status_code, 200)
                 self.assertIn(self.meeting.title.encode("utf-8"), dashboard.data)
 
+    def test_filtered_meetings_do_not_run_reminder_delivery(self):
+        client = self.app.test_client()
+        self._login(client, self.organizer.id)
+
+        with patch("portal.routes._send_due_meeting_reminders") as send_reminders:
+            response = client.get(
+                "/portal/meetings?date_from=2026-01-01&date_to=2026-12-31"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        send_reminders.assert_not_called()
+
     def test_tasks_do_not_grant_access_or_notify_uninvited_users(self):
         client = self.app.test_client()
 
@@ -192,6 +206,65 @@ class MeetingVisibilityTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(PortalMeetingTask.query.filter_by(meeting_id=self.meeting.id).count(), 1)
+
+    def test_post_meeting_task_supports_multiple_assignees_and_notifies_each(self):
+        client = self.app.test_client()
+        self._login(client, self.organizer.id)
+
+        response = client.post(
+            f"/portal/meetings/{self.meeting.id}/tasks",
+            data={
+                "task_title": "Shared follow-up",
+                "task_assignee_user_ids": [
+                    str(self.organizer.id),
+                    str(self.invitee.id),
+                ],
+                "task_description": "Coordinate the next step.",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+
+        task = PortalMeetingTask.query.filter_by(
+            meeting_id=self.meeting.id,
+            title="Shared follow-up",
+        ).one()
+        self.assertEqual(
+            task.assigned_user_ids,
+            [self.organizer.id, self.invitee.id],
+        )
+        self.assertEqual(
+            PortalMeetingTaskAssignee.query.filter_by(task_id=task.id).count(),
+            2,
+        )
+        for user in (self.organizer, self.invitee):
+            notification = Notification.query.filter_by(
+                user_id=user.id,
+                type="TASK",
+            ).filter(Notification.message.like("%Shared follow-up%")).one()
+            self.assertEqual(notification.email_delivery_mode, "MEETING")
+            self.assertEqual(
+                notification.link_url,
+                f"/portal/meetings/{self.meeting.id}?task_id={task.id}",
+            )
+
+    def test_task_focus_page_skips_expensive_workflow_picker(self):
+        client = self.app.test_client()
+        self._login(client, self.organizer.id)
+
+        with patch("portal.routes._active_workflow_templates") as templates, patch(
+            "portal.routes._meeting_linkable_workflows"
+        ) as linkable:
+            response = client.get(
+                f"/portal/meetings/{self.meeting.id}?task_id={self.outsider_task.id}"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            f'id="meeting-task-{self.outsider_task.id}"'.encode("utf-8"),
+            response.data,
+        )
+        templates.assert_not_called()
+        linkable.assert_not_called()
 
     def test_invitee_can_add_agenda_proposal_and_organizer_is_notified(self):
         client = self.app.test_client()
