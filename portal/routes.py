@@ -1681,9 +1681,7 @@ def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
         pass
     _approval_mark("maternity")
     try:
-        breakdown["attendance_delays"] = len(
-            _attendance_delay_approval_rows("SUBMITTED", selected_user)
-        )
+        breakdown["attendance_delays"] = _attendance_delay_pending_count(selected_user)
     except Exception:
         pass
     _approval_mark("attendance_delays")
@@ -1736,7 +1734,7 @@ def _approval_inbox_pending_count(user=None) -> int:
     except Exception:
         pass
     try:
-        total += len(_attendance_delay_approval_rows("SUBMITTED", selected_user))
+        total += _attendance_delay_pending_count(selected_user)
     except Exception:
         pass
     try:
@@ -30885,6 +30883,7 @@ def _attendance_delay_user_can_act(
     step=None,
     *,
     secretary_user_ids=None,
+    pending_task_keys=None,
 ) -> bool:
     """Check either the standalone case stage or the legacy runtime route."""
     if not instance and not step:
@@ -30912,6 +30911,11 @@ def _attendance_delay_user_can_act(
         return True
     if (getattr(step, "mode", "") or "").strip().upper() != "PARALLEL_SYNC":
         return False
+    if pending_task_keys is not None:
+        return (
+            int(instance.id),
+            int(step.step_order),
+        ) in pending_task_keys
     return bool(
         WorkflowStepTask.query.filter_by(
             instance_id=instance.id,
@@ -30948,6 +30952,154 @@ def _attendance_delay_case_visible_to_user(case, user, *, can_view_all=False) ->
         )
     except Exception:
         return False
+
+
+def _attendance_delay_pending_count(user=None, *, can_view_all=None) -> int:
+    """Count actionable delay cases without hydrating the full inbox rows."""
+    selected_user = user or current_user
+    if can_view_all is None:
+        can_view_all = _attendance_delay_can_view_all(selected_user)
+
+    try:
+        rows = (
+            db.session.query(
+                HRAttendanceDelayRequest.workflow_request_id,
+                HRAttendanceDelayRequest.employee_id,
+                HRAttendanceDelayRequest.case_status,
+                WorkflowRequest.status.label("request_status"),
+            )
+            .join(
+                WorkflowRequest,
+                WorkflowRequest.id == HRAttendanceDelayRequest.workflow_request_id,
+            )
+            .order_by(
+                HRAttendanceDelayRequest.created_at.desc(),
+                HRAttendanceDelayRequest.id.desc(),
+            )
+            .limit(500)
+            .all()
+        )
+    except Exception:
+        return 0
+    if not rows:
+        return 0
+
+    pending_standalone_statuses = {
+        ATTENDANCE_DELAY_CASE_PENDING_EMPLOYEE,
+        ATTENDANCE_DELAY_CASE_PENDING_SECRETARY,
+        ATTENDANCE_DELAY_CASE_ASSIGNED_ADMIN_FINANCE,
+        ATTENDANCE_DELAY_CASE_RETURNED_SECRETARY,
+    }
+    request_ids = {
+        int(row.workflow_request_id)
+        for row in rows
+        if getattr(row, "workflow_request_id", None)
+    }
+
+    if can_view_all:
+        try:
+            generic_request_ids = {
+                int(request_id)
+                for (request_id,) in (
+                    db.session.query(WorkflowInstance.request_id)
+                    .filter(WorkflowInstance.request_id.in_(request_ids))
+                    .all()
+                )
+                if request_id
+            }
+        except Exception:
+            return 0
+        return sum(
+            1
+            for row in rows
+            if (
+                int(row.workflow_request_id) in generic_request_ids
+                and (row.request_status or "").strip().upper() == "IN_PROGRESS"
+            )
+            or (
+                int(row.workflow_request_id) not in generic_request_ids
+                and (row.case_status or "").strip().upper()
+                in pending_standalone_statuses
+            )
+        )
+
+    cases = [
+        SimpleNamespace(
+            workflow_request_id=int(row.workflow_request_id),
+            employee_id=row.employee_id,
+            case_status=row.case_status,
+            request_status=(row.request_status or "").strip().upper(),
+        )
+        for row in rows
+        if getattr(row, "workflow_request_id", None)
+    ]
+    current_steps_by_request_id = _attendance_delay_current_steps_for_cases(cases)
+    if current_steps_by_request_id is None:
+        return 0
+
+    secretary_user_ids = None
+    secretary_statuses = {
+        ATTENDANCE_DELAY_CASE_PENDING_SECRETARY,
+        ATTENDANCE_DELAY_CASE_RETURNED_SECRETARY,
+    }
+    if any(
+        (getattr(case, "case_status", None) or "").strip().upper()
+        in secretary_statuses
+        for case in cases
+    ):
+        secretary_user_ids = attendance_delay_secretary_user_ids()
+
+    active_instance_ids = {
+        int(instance.id)
+        for instance, _step in current_steps_by_request_id.values()
+        if instance
+        and getattr(instance, "id", None)
+        and not getattr(instance, "is_completed", False)
+    }
+    pending_task_keys = set()
+    if active_instance_ids:
+        try:
+            user_id = int(selected_user.id)
+            pending_task_keys = {
+                (int(instance_id), int(step_order))
+                for instance_id, step_order in (
+                    db.session.query(
+                        WorkflowStepTask.instance_id,
+                        WorkflowStepTask.step_order,
+                    )
+                    .filter(
+                        WorkflowStepTask.instance_id.in_(active_instance_ids),
+                        WorkflowStepTask.assignee_user_id == user_id,
+                        WorkflowStepTask.status == "PENDING",
+                    )
+                    .all()
+                )
+            }
+        except Exception:
+            pending_task_keys = set()
+
+    total = 0
+    for case in cases:
+        instance, step = current_steps_by_request_id.get(
+            int(case.workflow_request_id),
+            (None, None),
+        )
+        standalone = bool(case.case_status and not instance)
+        if standalone:
+            if case.case_status not in pending_standalone_statuses:
+                continue
+        elif case.request_status != "IN_PROGRESS":
+            continue
+        if _attendance_delay_user_can_act(
+            case,
+            selected_user,
+            instance=instance,
+            step=step,
+            secretary_user_ids=secretary_user_ids,
+            pending_task_keys=pending_task_keys,
+        ):
+            total += 1
+    return total
 
 
 def _attendance_delay_approval_rows(status: str, user=None, *, can_view_all=None):
