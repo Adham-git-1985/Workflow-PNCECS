@@ -1615,6 +1615,21 @@ def _hrss_approval_pending_count(user=None) -> int:
 def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
     """Return the actionable approval counts used by the portal home page."""
     selected_user = user or current_user
+    approval_started_at = time.perf_counter()
+    approval_stage_started_at = approval_started_at
+
+    def _approval_mark(stage: str) -> None:
+        nonlocal approval_stage_started_at
+        now = time.perf_counter()
+        current_app.logger.info(
+            "PORTAL_APPROVAL_TIMING | user_id=%s | stage=%s | stage_ms=%.1f | total_ms=%.1f",
+            getattr(selected_user, "id", None),
+            stage,
+            (now - approval_stage_started_at) * 1000,
+            (now - approval_started_at) * 1000,
+        )
+        approval_stage_started_at = now
+
     breakdown = {
         "leaves": 0,
         "permissions": 0,
@@ -1629,6 +1644,7 @@ def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
         breakdown["permissions"] = len(_hr_request_ids_for_user(selected_user, KIND_PERMISSION))
     except Exception:
         pass
+    _approval_mark("hr_requests")
     try:
         breakdown["schedule_changes"] = _safe_count_column(
             HRAttendanceSchedulePlan.query
@@ -1638,6 +1654,7 @@ def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
         )
     except Exception:
         pass
+    _approval_mark("schedule_changes")
     try:
         breakdown["attendance_corrections"] = _safe_count_column(
             HRAttendanceSpecialCase.query
@@ -1650,6 +1667,7 @@ def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
         )
     except Exception:
         pass
+    _approval_mark("attendance_corrections")
     try:
         breakdown["maternity"] = int(
             _visible_maternity_departures(
@@ -1661,21 +1679,23 @@ def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
         )
     except Exception:
         pass
+    _approval_mark("maternity")
     try:
         breakdown["attendance_delays"] = len(
             _attendance_delay_approval_rows("SUBMITTED", selected_user)
         )
     except Exception:
         pass
+    _approval_mark("attendance_delays")
     try:
         from .supply_requests import material_request_pending_count
 
         breakdown["material_requests"] = material_request_pending_count(selected_user)
     except Exception:
         pass
-    breakdown["total"] = (
-        sum(breakdown.values()) + _hrss_approval_pending_count(selected_user)
-    )
+    _approval_mark("material_requests")
+    breakdown["total"] = sum(breakdown.values()) + _hrss_approval_pending_count(selected_user)
+    _approval_mark("hrss_and_total")
     return breakdown
 
 
