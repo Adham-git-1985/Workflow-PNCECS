@@ -207,6 +207,24 @@ class MeetingVisibilityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(PortalMeetingTask.query.filter_by(meeting_id=self.meeting.id).count(), 1)
 
+    def test_task_status_get_redirects_to_task_view(self):
+        client = self.app.test_client()
+        self._login(client, self.organizer.id)
+
+        response = client.get(
+            f"/portal/meetings/{self.meeting.id}/tasks/{self.outsider_task.id}/status"
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"],
+            f"/portal/meetings/{self.meeting.id}?task_id={self.outsider_task.id}",
+        )
+        self.assertEqual(
+            db.session.get(PortalMeetingTask, self.outsider_task.id).status,
+            "OPEN",
+        )
+
     def test_post_meeting_task_supports_multiple_assignees_and_notifies_each(self):
         client = self.app.test_client()
         self._login(client, self.organizer.id)

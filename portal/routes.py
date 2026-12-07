@@ -9446,9 +9446,14 @@ def meeting_add_task(meeting_id: int):
     return redirect(url_for("portal.meeting_view", meeting_id=row.id, task_id=task.id))
 
 
-@portal_bp.route("/meetings/<int:meeting_id>/tasks/<int:task_id>/status", methods=["POST"])
+@portal_bp.route("/meetings/<int:meeting_id>/tasks/<int:task_id>/status", methods=["GET", "POST"])
 @login_required
 def meeting_task_status(meeting_id: int, task_id: int):
+    if request.method == "GET":
+        return redirect(
+            url_for("portal.meeting_view", meeting_id=meeting_id, task_id=task_id)
+        )
+
     row = (
         PortalMeeting.query
         .options(*_meeting_action_loader_options())
