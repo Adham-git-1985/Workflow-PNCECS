@@ -51,7 +51,7 @@ from werkzeug.utils import secure_filename
 from . import portal_bp
 from extensions import db
 from sqlalchemy import or_, and_, text, func, case, false, literal_column
-from sqlalchemy.orm import joinedload, noload, selectinload
+from sqlalchemy.orm import joinedload, lazyload, load_only, noload, selectinload
 from sqlalchemy.sql import exists
 from sqlalchemy.exc import IntegrityError, OperationalError
 from utils.perms import perm_required
@@ -137,6 +137,7 @@ from services.notification_email import (
     HR_DEDUCTION_EMAIL_MODE,
     MEETING_EMAIL_MODE,
     PORTAL_APPROVAL_EMAIL_MODE,
+    enqueue_meeting_notification_emails,
     enqueue_notification_email,
 )
 from services.user_calendar import (
@@ -4324,10 +4325,418 @@ def _meeting_week_bounds(day: date | None = None) -> tuple[datetime, datetime]:
     )
 
 
+def _meeting_user_loader_options():
+    """Load only the identity fields rendered by meeting screens.
+
+    ``User.permissions`` and ``User.employee_file`` are select-in relationships
+    in the general model.  A meeting picker or participant list must not
+    hydrate either collection for every user displayed on the page.
+    """
+    return (
+        load_only(User.id, User.username, User.name, User.email),
+        # ``noload`` would mark these relationships as permanently empty on
+        # a shared identity-map User object.  That can make a logged-in user
+        # appear to lose permissions later in the same request.  ``lazyload``
+        # keeps the collections out of the meeting query while preserving the
+        # normal permission lookup if another part of the request needs it.
+        lazyload(User.permissions),
+        lazyload(User.employee_file),
+    )
+
+
+def _meeting_summary_loader_options():
+    """Loader options for home/dashboard meeting summary cards."""
+    return (
+        load_only(
+            PortalMeeting.id,
+            PortalMeeting.title,
+            PortalMeeting.location,
+            PortalMeeting.start_at,
+            PortalMeeting.end_at,
+            PortalMeeting.status,
+            PortalMeeting.created_by_user_id,
+        ),
+        joinedload(PortalMeeting.created_by).options(
+            *_meeting_user_loader_options(),
+        ),
+        noload(PortalMeeting.participants),
+        noload(PortalMeeting.agenda_items),
+        noload(PortalMeeting.attachments),
+        noload(PortalMeeting.permissions),
+        noload(PortalMeeting.minutes_file),
+        noload(PortalMeeting.tasks),
+    )
+
+
+def _meeting_detail_loader_options():
+    """Loader options for a meeting detail/minutes page.
+
+    The detail screen needs the meeting's visible collections, but it does not
+    need to recursively load the same meeting or each user's HR data through
+    child relationships.  Keeping this graph explicit avoids the default
+    eager-loading fan-out as meetings grow.
+    """
+    user_options = _meeting_user_loader_options()
+    return (
+        load_only(
+            PortalMeeting.id,
+            PortalMeeting.title,
+            PortalMeeting.description,
+            PortalMeeting.location,
+            PortalMeeting.start_at,
+            PortalMeeting.end_at,
+            PortalMeeting.status,
+            PortalMeeting.reminder_minutes_before,
+            PortalMeeting.reminder_sent_at,
+            PortalMeeting.minutes_text,
+            PortalMeeting.decisions_text,
+            PortalMeeting.created_by_user_id,
+            PortalMeeting.created_at,
+            PortalMeeting.updated_at,
+        ),
+        joinedload(PortalMeeting.created_by).options(*user_options),
+        selectinload(PortalMeeting.participants).options(
+            load_only(
+                PortalMeetingParticipant.id,
+                PortalMeetingParticipant.meeting_id,
+                PortalMeetingParticipant.user_id,
+                PortalMeetingParticipant.role,
+                PortalMeetingParticipant.attendance_status,
+                PortalMeetingParticipant.note,
+            ),
+            noload(PortalMeetingParticipant.meeting),
+            joinedload(PortalMeetingParticipant.user).options(*user_options),
+        ),
+        selectinload(PortalMeeting.agenda_items).options(
+            load_only(
+                PortalMeetingAgendaItem.id,
+                PortalMeetingAgendaItem.meeting_id,
+                PortalMeetingAgendaItem.title,
+                PortalMeetingAgendaItem.notes,
+                PortalMeetingAgendaItem.owner_user_id,
+                PortalMeetingAgendaItem.sort_order,
+                PortalMeetingAgendaItem.is_done,
+            ),
+            noload(PortalMeetingAgendaItem.meeting),
+            joinedload(PortalMeetingAgendaItem.owner).options(*user_options),
+        ),
+        selectinload(PortalMeeting.attachments).options(
+            load_only(
+                PortalMeetingAttachment.id,
+                PortalMeetingAttachment.meeting_id,
+                PortalMeetingAttachment.original_name,
+                PortalMeetingAttachment.stored_name,
+                PortalMeetingAttachment.mime_type,
+                PortalMeetingAttachment.file_size,
+                PortalMeetingAttachment.uploaded_by_user_id,
+                PortalMeetingAttachment.uploaded_at,
+            ),
+            noload(PortalMeetingAttachment.meeting),
+            joinedload(PortalMeetingAttachment.uploaded_by).options(*user_options),
+        ),
+        selectinload(PortalMeeting.permissions).options(
+            load_only(
+                PortalMeetingPermission.id,
+                PortalMeetingPermission.meeting_id,
+                PortalMeetingPermission.user_id,
+                PortalMeetingPermission.permission,
+                PortalMeetingPermission.granted_by_user_id,
+                PortalMeetingPermission.granted_at,
+            ),
+            noload(PortalMeetingPermission.meeting),
+            noload(PortalMeetingPermission.user),
+            noload(PortalMeetingPermission.granted_by),
+        ),
+        joinedload(PortalMeeting.minutes_file).options(
+            load_only(
+                PortalMeetingMinutesFile.id,
+                PortalMeetingMinutesFile.meeting_id,
+                PortalMeetingMinutesFile.original_name,
+                PortalMeetingMinutesFile.stored_name,
+                PortalMeetingMinutesFile.mime_type,
+                PortalMeetingMinutesFile.file_size,
+                PortalMeetingMinutesFile.uploaded_by_user_id,
+                PortalMeetingMinutesFile.uploaded_at,
+            ),
+            noload(PortalMeetingMinutesFile.meeting),
+            noload(PortalMeetingMinutesFile.uploaded_by),
+        ),
+        selectinload(PortalMeeting.tasks).options(
+            load_only(
+                PortalMeetingTask.id,
+                PortalMeetingTask.meeting_id,
+                PortalMeetingTask.title,
+                PortalMeetingTask.description,
+                PortalMeetingTask.assignee_user_id,
+                PortalMeetingTask.due_date,
+                PortalMeetingTask.status,
+                PortalMeetingTask.created_by_user_id,
+                PortalMeetingTask.created_at,
+                PortalMeetingTask.completed_at,
+            ),
+            noload(PortalMeetingTask.meeting),
+            joinedload(PortalMeetingTask.assignee).options(*user_options),
+            noload(PortalMeetingTask.created_by),
+            selectinload(PortalMeetingTask.assignee_links).options(
+                load_only(
+                    PortalMeetingTaskAssignee.id,
+                    PortalMeetingTaskAssignee.task_id,
+                    PortalMeetingTaskAssignee.user_id,
+                    PortalMeetingTaskAssignee.created_at,
+                ),
+                noload(PortalMeetingTaskAssignee.task),
+                joinedload(PortalMeetingTaskAssignee.user).options(*user_options),
+            ),
+        ),
+    )
+
+
+def _meeting_task_summary_loader_options():
+    """Loader options for task cards shown outside a meeting detail page."""
+    return (
+        load_only(
+            PortalMeetingTask.id,
+            PortalMeetingTask.meeting_id,
+            PortalMeetingTask.title,
+            PortalMeetingTask.due_date,
+            PortalMeetingTask.status,
+        ),
+        joinedload(PortalMeetingTask.meeting).options(
+            load_only(PortalMeeting.id, PortalMeeting.title),
+            noload(PortalMeeting.created_by),
+            noload(PortalMeeting.participants),
+            noload(PortalMeeting.agenda_items),
+            noload(PortalMeeting.attachments),
+            noload(PortalMeeting.permissions),
+            noload(PortalMeeting.minutes_file),
+            noload(PortalMeeting.tasks),
+        ),
+        noload(PortalMeetingTask.assignee),
+        noload(PortalMeetingTask.created_by),
+        noload(PortalMeetingTask.assignee_links),
+    )
+
+
+def _meeting_action_loader_options(*, include_minutes_file: bool = False):
+    """Load the small graph needed by meeting POST actions.
+
+    Most actions need access/participant checks and, for notifications, the
+    agenda titles.  They do not need attachments, tasks or the full minutes
+    graph.  Keeping this separate from the detail loader makes POST requests
+    cheap without changing the visible meeting page.
+    """
+    options = [
+        load_only(
+            PortalMeeting.id,
+            PortalMeeting.title,
+            PortalMeeting.description,
+            PortalMeeting.location,
+            PortalMeeting.start_at,
+            PortalMeeting.end_at,
+            PortalMeeting.status,
+            PortalMeeting.reminder_minutes_before,
+            PortalMeeting.reminder_sent_at,
+            PortalMeeting.minutes_text,
+            PortalMeeting.decisions_text,
+            PortalMeeting.created_by_user_id,
+            PortalMeeting.created_at,
+            PortalMeeting.updated_at,
+        ),
+        selectinload(PortalMeeting.participants).options(
+            load_only(
+                PortalMeetingParticipant.id,
+                PortalMeetingParticipant.meeting_id,
+                PortalMeetingParticipant.user_id,
+                PortalMeetingParticipant.role,
+                PortalMeetingParticipant.attendance_status,
+                PortalMeetingParticipant.note,
+            ),
+            noload(PortalMeetingParticipant.meeting),
+            noload(PortalMeetingParticipant.user),
+        ),
+        selectinload(PortalMeeting.agenda_items).options(
+            load_only(
+                PortalMeetingAgendaItem.id,
+                PortalMeetingAgendaItem.meeting_id,
+                PortalMeetingAgendaItem.title,
+                PortalMeetingAgendaItem.notes,
+                PortalMeetingAgendaItem.owner_user_id,
+                PortalMeetingAgendaItem.sort_order,
+                PortalMeetingAgendaItem.is_done,
+            ),
+            noload(PortalMeetingAgendaItem.meeting),
+            noload(PortalMeetingAgendaItem.owner),
+        ),
+        selectinload(PortalMeeting.permissions).options(
+            load_only(
+                PortalMeetingPermission.id,
+                PortalMeetingPermission.meeting_id,
+                PortalMeetingPermission.user_id,
+                PortalMeetingPermission.permission,
+                PortalMeetingPermission.granted_by_user_id,
+                PortalMeetingPermission.granted_at,
+            ),
+            noload(PortalMeetingPermission.meeting),
+            noload(PortalMeetingPermission.user),
+            noload(PortalMeetingPermission.granted_by),
+        ),
+        noload(PortalMeeting.created_by),
+        noload(PortalMeeting.attachments),
+        noload(PortalMeeting.tasks),
+    ]
+    if include_minutes_file:
+        options.append(
+            joinedload(PortalMeeting.minutes_file).options(
+                load_only(
+                    PortalMeetingMinutesFile.id,
+                    PortalMeetingMinutesFile.meeting_id,
+                    PortalMeetingMinutesFile.original_name,
+                    PortalMeetingMinutesFile.stored_name,
+                    PortalMeetingMinutesFile.mime_type,
+                    PortalMeetingMinutesFile.file_size,
+                    PortalMeetingMinutesFile.uploaded_by_user_id,
+                    PortalMeetingMinutesFile.uploaded_at,
+                ),
+                noload(PortalMeetingMinutesFile.meeting),
+                noload(PortalMeetingMinutesFile.uploaded_by),
+            )
+        )
+    else:
+        options.append(noload(PortalMeeting.minutes_file))
+    return tuple(options)
+
+
+def _meeting_reminder_loader_options():
+    """Load only the fields needed by the dashboard reminder sweep."""
+    return (
+        load_only(
+            PortalMeeting.id,
+            PortalMeeting.title,
+            PortalMeeting.start_at,
+            PortalMeeting.end_at,
+            PortalMeeting.status,
+            PortalMeeting.reminder_minutes_before,
+            PortalMeeting.reminder_sent_at,
+        ),
+        selectinload(PortalMeeting.participants).options(
+            load_only(
+                PortalMeetingParticipant.id,
+                PortalMeetingParticipant.meeting_id,
+                PortalMeetingParticipant.user_id,
+            ),
+            noload(PortalMeetingParticipant.meeting),
+            noload(PortalMeetingParticipant.user),
+        ),
+        noload(PortalMeeting.created_by),
+        noload(PortalMeeting.agenda_items),
+        noload(PortalMeeting.attachments),
+        noload(PortalMeeting.permissions),
+        noload(PortalMeeting.minutes_file),
+        noload(PortalMeeting.tasks),
+    )
+
+
+def _meeting_workflow_start_loader_options():
+    """Load only the meeting graph used to create a workflow path.
+
+    Starting a path needs participant/task labels and the official minutes
+    file, but it does not need meeting attachments or the full detail-page
+    graph.  Keeping this graph explicit avoids turning a workflow conversion
+    into a second meeting-page load.
+    """
+    user_options = _meeting_user_loader_options()
+    return (
+        load_only(
+            PortalMeeting.id,
+            PortalMeeting.title,
+            PortalMeeting.location,
+            PortalMeeting.start_at,
+            PortalMeeting.end_at,
+            PortalMeeting.status,
+            PortalMeeting.minutes_text,
+            PortalMeeting.decisions_text,
+            PortalMeeting.created_by_user_id,
+        ),
+        joinedload(PortalMeeting.created_by).options(*user_options),
+        selectinload(PortalMeeting.participants).options(
+            load_only(
+                PortalMeetingParticipant.id,
+                PortalMeetingParticipant.meeting_id,
+                PortalMeetingParticipant.user_id,
+            ),
+            noload(PortalMeetingParticipant.meeting),
+            joinedload(PortalMeetingParticipant.user).options(*user_options),
+        ),
+        selectinload(PortalMeeting.agenda_items).options(
+            load_only(
+                PortalMeetingAgendaItem.id,
+                PortalMeetingAgendaItem.meeting_id,
+                PortalMeetingAgendaItem.title,
+                PortalMeetingAgendaItem.sort_order,
+            ),
+            noload(PortalMeetingAgendaItem.meeting),
+            noload(PortalMeetingAgendaItem.owner),
+        ),
+        selectinload(PortalMeeting.permissions).options(
+            load_only(
+                PortalMeetingPermission.id,
+                PortalMeetingPermission.meeting_id,
+                PortalMeetingPermission.user_id,
+                PortalMeetingPermission.permission,
+            ),
+            noload(PortalMeetingPermission.meeting),
+            noload(PortalMeetingPermission.user),
+            noload(PortalMeetingPermission.granted_by),
+        ),
+        joinedload(PortalMeeting.minutes_file).options(
+            load_only(
+                PortalMeetingMinutesFile.id,
+                PortalMeetingMinutesFile.meeting_id,
+                PortalMeetingMinutesFile.original_name,
+                PortalMeetingMinutesFile.stored_name,
+                PortalMeetingMinutesFile.mime_type,
+                PortalMeetingMinutesFile.file_size,
+                PortalMeetingMinutesFile.uploaded_by_user_id,
+                PortalMeetingMinutesFile.uploaded_at,
+            ),
+            noload(PortalMeetingMinutesFile.meeting),
+            noload(PortalMeetingMinutesFile.uploaded_by),
+        ),
+        selectinload(PortalMeeting.tasks).options(
+            load_only(
+                PortalMeetingTask.id,
+                PortalMeetingTask.meeting_id,
+                PortalMeetingTask.title,
+                PortalMeetingTask.description,
+                PortalMeetingTask.assignee_user_id,
+                PortalMeetingTask.due_date,
+                PortalMeetingTask.status,
+                PortalMeetingTask.created_by_user_id,
+                PortalMeetingTask.created_at,
+                PortalMeetingTask.completed_at,
+            ),
+            noload(PortalMeetingTask.meeting),
+            joinedload(PortalMeetingTask.assignee).options(*user_options),
+            noload(PortalMeetingTask.created_by),
+            selectinload(PortalMeetingTask.assignee_links).options(
+                load_only(
+                    PortalMeetingTaskAssignee.id,
+                    PortalMeetingTaskAssignee.task_id,
+                    PortalMeetingTaskAssignee.user_id,
+                ),
+                noload(PortalMeetingTaskAssignee.task),
+                joinedload(PortalMeetingTaskAssignee.user).options(*user_options),
+            ),
+        ),
+        noload(PortalMeeting.attachments),
+    )
+
+
 def _meeting_user_options() -> list[User]:
     try:
         return (
             User.query
+            .options(*_meeting_user_loader_options())
             .order_by(func.coalesce(User.name, User.email).asc(), User.id.asc())
             .all()
         )
@@ -4596,8 +5005,8 @@ def _meeting_notify_users(
     ]
     db.session.add_all(notifications)
     db.session.flush()
-    for notification in notifications:
-        enqueue_notification_email(notification)
+    # Queue the whole meeting audience with one set-based outbox operation.
+    enqueue_meeting_notification_emails(notifications)
 
     if subject or body:
         actor_id = sender_id or getattr(current_user, "id", None)
@@ -4837,6 +5246,24 @@ def _meeting_linkable_workflows(row: PortalMeeting) -> list[WorkflowRequest]:
 
     query = (
         WorkflowRequest.query
+        .options(
+            load_only(
+                WorkflowRequest.id,
+                WorkflowRequest.title,
+                WorkflowRequest.status,
+                WorkflowRequest.created_at,
+                WorkflowRequest.requester_id,
+                WorkflowRequest.confidentiality,
+                WorkflowRequest.source_corr_kind,
+                WorkflowRequest.source_corr_id,
+            ),
+            noload(WorkflowRequest.child_cycles),
+            noload(WorkflowRequest.workflow_instance),
+            noload(WorkflowRequest.attachments),
+            noload(WorkflowRequest.requester),
+            noload(WorkflowRequest.request_type),
+            noload(WorkflowRequest.parent_request),
+        )
         .join(WorkflowInstance, WorkflowInstance.request_id == WorkflowRequest.id)
         .order_by(WorkflowRequest.created_at.desc(), WorkflowRequest.id.desc())
         .distinct()
@@ -5034,6 +5461,7 @@ def _send_due_meeting_reminders() -> int:
         horizon = now + timedelta(days=2)
         rows = (
             PortalMeeting.query
+            .options(*_meeting_reminder_loader_options())
             .filter(PortalMeeting.status == "SCHEDULED")
             .filter(PortalMeeting.reminder_sent_at.is_(None))
             .filter(PortalMeeting.start_at >= now)
@@ -5620,11 +6048,13 @@ def index():
             base_meetings
             .filter(PortalMeeting.status == 'SCHEDULED')
             .filter(PortalMeeting.start_at >= now_utc)
+            .options(*_meeting_summary_loader_options())
             .order_by(PortalMeeting.start_at.asc(), PortalMeeting.id.asc())
             .first()
         )
         last_meetings = (
             q_meetings
+            .options(*_meeting_summary_loader_options())
             .order_by(PortalMeeting.start_at.asc(), PortalMeeting.id.asc())
             .limit(5)
             .all()
@@ -5643,6 +6073,7 @@ def index():
         ))
         meeting_open_tasks = (
             tasks_q
+            .options(*_meeting_task_summary_loader_options())
             .order_by(PortalMeetingTask.due_date.is_(None), PortalMeetingTask.due_date.asc(), PortalMeetingTask.id.desc())
             .limit(4)
             .all()
@@ -7743,17 +8174,7 @@ def meetings_dashboard():
 
     meetings = (
         query
-        .options(
-            # The dashboard only displays participant/task counts.  Loading
-            # agenda, attachment and permission collections for every row is
-            # unnecessary and becomes expensive for a wide date range.
-            noload(PortalMeeting.participants),
-            noload(PortalMeeting.agenda_items),
-            noload(PortalMeeting.attachments),
-            noload(PortalMeeting.permissions),
-            noload(PortalMeeting.minutes_file),
-            noload(PortalMeeting.tasks),
-        )
+        .options(*_meeting_summary_loader_options())
         .order_by(PortalMeeting.start_at.asc(), PortalMeeting.id.asc())
         .limit(160)
         .all()
@@ -7800,19 +8221,7 @@ def meetings_dashboard():
         tasks_q = tasks_q.filter(_meeting_task_assignment_condition(current_user.id))
     open_tasks = (
         tasks_q
-        .options(
-            # The task panel only needs the meeting title.  Do not let the
-            # joined meeting load its full dashboard collections again.
-            joinedload(PortalMeetingTask.meeting).options(
-                noload(PortalMeeting.participants),
-                noload(PortalMeeting.agenda_items),
-                noload(PortalMeeting.attachments),
-                noload(PortalMeeting.permissions),
-                noload(PortalMeeting.tasks),
-                noload(PortalMeeting.minutes_file),
-                noload(PortalMeeting.created_by),
-            ),
-        )
+        .options(*_meeting_task_summary_loader_options())
         .order_by(PortalMeetingTask.due_date.is_(None), PortalMeetingTask.due_date.asc(), PortalMeetingTask.id.desc())
         .limit(30)
         .all()
@@ -7969,12 +8378,19 @@ def meeting_new():
 @login_required
 def meeting_edit(meeting_id: int):
     """Edit a meeting, including after its scheduled date has passed."""
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     if not _meeting_can_access(row):
         abort(403)
     _meeting_require_manager(row)
 
-    users = _meeting_user_options()
+    # The edit form intentionally manages participants from the detail page;
+    # loading the complete user directory here only adds latency.
+    users = []
     form = {
         "title": row.title or "",
         "description": row.description or "",
@@ -8104,7 +8520,17 @@ def meeting_edit(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>")
 @login_required
 def meeting_view(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    # Authorize using scalar access rows before hydrating the detail graph.
+    # This avoids loading all participants, tasks, attachments and agenda
+    # items for a request that will ultimately be rejected.
+    if not _meeting_can_access_id(meeting_id):
+        abort(403)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_detail_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     if not _meeting_can_access(row):
         abort(403)
     focused_task_id = request.args.get("task_id", type=int)
@@ -8226,9 +8652,14 @@ def meeting_settings():
 @portal_bp.route("/meetings/<int:meeting_id>/minutes/preview")
 @login_required
 def meeting_minutes_preview(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
-    if not _meeting_can_access(row):
+    if not _meeting_can_access_id(meeting_id):
         abort(403)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_detail_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     return render_template(
         "portal/meetings/minutes_preview.html",
         row=row,
@@ -8243,9 +8674,14 @@ def meeting_minutes_preview(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/minutes.docx")
 @login_required
 def meeting_minutes_docx(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
-    if not _meeting_can_access(row):
+    if not _meeting_can_access_id(meeting_id):
         abort(403)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_detail_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     try:
         docx_bytes = _build_meeting_minutes_docx(row)
     except Exception:
@@ -8269,9 +8705,14 @@ def meeting_minutes_docx(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/minutes.pdf")
 @login_required
 def meeting_minutes_pdf(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
-    if not _meeting_can_access(row):
+    if not _meeting_can_access_id(meeting_id):
         abort(403)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_detail_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     try:
         docx_bytes = _build_meeting_minutes_docx(row)
         try:
@@ -8327,7 +8768,12 @@ def meeting_minutes_file(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/invitation-response", methods=["POST"])
 @login_required
 def meeting_invitation_response(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     participant = _meeting_current_participant(row)
     if not participant:
         abort(403)
@@ -8393,16 +8839,25 @@ def meeting_invitation_response(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/status", methods=["POST"])
 @login_required
 def meeting_update_status(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     _meeting_require_manager(row)
     status = (request.form.get("status") or "").strip().upper()
     if status not in MEETING_STATUS_LABELS:
         flash("حالة الاجتماع غير صحيحة.", "warning")
         return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    old_status = (row.status or "").strip().upper()
     row.status = status
-    if status == "CANCELLED":
+    if status != old_status and status == "CANCELLED":
         _meeting_notify_users(
-            _meeting_participant_user_ids(row),
+            [
+                uid for uid in _meeting_audience_user_ids(row)
+                if int(uid) != int(getattr(current_user, "id", 0) or 0)
+            ],
             f"تم إلغاء اجتماع: {row.title}",
             level="WARNING",
             subject=f"إلغاء اجتماع: {row.title}",
@@ -8418,7 +8873,12 @@ def meeting_update_status(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/minutes", methods=["POST"])
 @login_required
 def meeting_update_minutes(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options(include_minutes_file=True))
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     _meeting_require_manager(row)
     row.minutes_text = (request.form.get("minutes_text") or "").strip() or None
     row.decisions_text = (request.form.get("decisions_text") or "").strip() or None
@@ -8521,12 +8981,28 @@ def meeting_minutes_attachment_download(meeting_id: int, attachment_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/minutes/attachments/<int:attachment_id>/delete", methods=["POST"])
 @login_required
 def meeting_minutes_attachment_delete(meeting_id: int, attachment_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     _meeting_require_manager(row)
-    attachment = PortalMeetingAttachment.query.filter_by(
-        id=attachment_id,
-        meeting_id=row.id,
-    ).first_or_404()
+    attachment = (
+        PortalMeetingAttachment.query
+        .options(
+            load_only(
+                PortalMeetingAttachment.id,
+                PortalMeetingAttachment.meeting_id,
+                PortalMeetingAttachment.original_name,
+                PortalMeetingAttachment.stored_name,
+            ),
+            noload(PortalMeetingAttachment.meeting),
+            noload(PortalMeetingAttachment.uploaded_by),
+        )
+        .filter_by(id=attachment_id, meeting_id=row.id)
+        .first_or_404()
+    )
     saved_path = _meeting_minutes_attachment_dir(row.id) / attachment.stored_name
     original_name = attachment.original_name
     db.session.delete(attachment)
@@ -8555,7 +9031,12 @@ def meeting_minutes_attachment_delete(meeting_id: int, attachment_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/workflow/start", methods=["POST"])
 @login_required
 def meeting_start_workflow(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_workflow_start_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     _meeting_require_manager(row)
     try:
         req = _start_meeting_workflow(
@@ -8577,7 +9058,12 @@ def meeting_start_workflow(meeting_id: int):
 @login_required
 def meeting_link_workflow(meeting_id: int):
     """Link a meeting to an already-running or completed workflow path."""
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     _meeting_require_manager(row)
 
     raw_request_id = (request.form.get("workflow_request_id") or "").strip()
@@ -8629,7 +9115,12 @@ def meeting_link_workflow(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/participants", methods=["POST"])
 @login_required
 def meeting_update_participants(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     _meeting_require_manager(row)
     selected: set[int] = set()
     for value in request.form.getlist("participant_ids"):
@@ -8672,7 +9163,12 @@ def meeting_update_participants(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/permissions", methods=["POST"])
 @login_required
 def meeting_update_permissions(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     if not _meeting_can_access(row):
         abort(403)
     if not _meeting_can_manage_permissions(row):
@@ -8724,7 +9220,12 @@ def meeting_update_permissions(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/attendance", methods=["POST"])
 @login_required
 def meeting_update_attendance(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     _meeting_require_manager(row)
     for p in row.participants or []:
         status = (request.form.get(f"attendance_{p.id}") or "").strip().upper()
@@ -8739,7 +9240,12 @@ def meeting_update_attendance(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/agenda", methods=["POST"])
 @login_required
 def meeting_add_agenda_item(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     can_manage = _meeting_can_manage(row)
     participant = _meeting_current_participant(row)
     if not can_manage:
@@ -8818,7 +9324,12 @@ def meeting_add_agenda_item(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/agenda/reorder", methods=["POST"])
 @login_required
 def meeting_reorder_agenda(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     _meeting_require_manager(row)
     items = PortalMeetingAgendaItem.query.filter_by(meeting_id=row.id).all()
     submitted_ids = [value.strip() for value in (request.form.get("agenda_order") or "").split(",") if value.strip()]
@@ -8845,7 +9356,12 @@ def meeting_reorder_agenda(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/agenda/<int:item_id>", methods=["POST"])
 @login_required
 def meeting_update_agenda_item(meeting_id: int, item_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     _meeting_require_manager(row)
     item = PortalMeetingAgendaItem.query.filter_by(id=item_id, meeting_id=row.id).first_or_404()
     item.title = (request.form.get("title") or item.title or "").strip()[:255]
@@ -8860,7 +9376,12 @@ def meeting_update_agenda_item(meeting_id: int, item_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/tasks", methods=["POST"])
 @login_required
 def meeting_add_task(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     _meeting_require_manager(row)
     title = (request.form.get("task_title") or "").strip()
     raw_assignee_ids = request.form.getlist("task_assignee_user_ids")
@@ -8928,8 +9449,46 @@ def meeting_add_task(meeting_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/tasks/<int:task_id>/status", methods=["POST"])
 @login_required
 def meeting_task_status(meeting_id: int, task_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
-    task = PortalMeetingTask.query.filter_by(id=task_id, meeting_id=row.id).first_or_404()
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
+    task = (
+        PortalMeetingTask.query
+        .options(
+            load_only(
+                PortalMeetingTask.id,
+                PortalMeetingTask.meeting_id,
+                PortalMeetingTask.title,
+                PortalMeetingTask.description,
+                PortalMeetingTask.assignee_user_id,
+                PortalMeetingTask.due_date,
+                PortalMeetingTask.status,
+                PortalMeetingTask.created_by_user_id,
+                PortalMeetingTask.created_at,
+                PortalMeetingTask.completed_at,
+            ),
+            noload(PortalMeetingTask.meeting),
+            noload(PortalMeetingTask.assignee),
+            noload(PortalMeetingTask.created_by),
+            selectinload(PortalMeetingTask.assignee_links).options(
+                load_only(
+                    PortalMeetingTaskAssignee.id,
+                    PortalMeetingTaskAssignee.task_id,
+                    PortalMeetingTaskAssignee.user_id,
+                ),
+                noload(PortalMeetingTaskAssignee.task),
+                noload(PortalMeetingTaskAssignee.user),
+            ),
+        )
+        .filter(
+            PortalMeetingTask.id == task_id,
+            PortalMeetingTask.meeting_id == row.id,
+        )
+        .first_or_404()
+    )
     if not _meeting_can_access(row):
         abort(403)
     if not (_meeting_can_manage(row) or _meeting_task_assigned_to(task, getattr(current_user, "id", None))):
@@ -8938,8 +9497,53 @@ def meeting_task_status(meeting_id: int, task_id: int):
     if status not in MEETING_TASK_STATUS_LABELS:
         flash("حالة المهمة غير صحيحة.", "warning")
         return redirect(url_for("portal.meeting_view", meeting_id=row.id, task_id=task.id))
+    old_status = (task.status or "").strip().upper()
     task.status = status
     task.completed_at = datetime.utcnow() if status == "DONE" else None
+    if status != old_status:
+        actor_id = int(getattr(current_user, "id", 0) or 0)
+        task_link = url_for(
+            "portal.meeting_view",
+            meeting_id=row.id,
+            task_id=task.id,
+        )
+        old_label = MEETING_TASK_STATUS_LABELS.get(old_status, old_status or "-")
+        new_label = MEETING_TASK_STATUS_LABELS.get(status, status)
+        task_body = "\n".join(
+            [
+                f"تم تحديث حالة مهمة متابعة في اجتماع: {row.title}",
+                "",
+                f"المهمة: {task.title}",
+                f"الحالة السابقة: {old_label}",
+                f"الحالة الجديدة: {new_label}",
+                f"تاريخ الاستحقاق: {task.due_date.strftime('%Y-%m-%d') if task.due_date else 'غير محدد'}",
+                "",
+                task.description or "",
+                "",
+                f"رابط فتح المهمة: {url_for('portal.meeting_view', meeting_id=row.id, task_id=task.id, _external=True)}",
+            ]
+        ).strip()
+        _portal_audit(
+            "MEETING_TASK_STATUS_UPDATE",
+            note=(
+                f"meeting_id={row.id} task_id={task.id} "
+                f"old_status={old_status or '-'} new_status={status}"
+            ),
+            target_type="PORTAL_MEETING_TASK",
+            target_id=task.id,
+        )
+        _meeting_notify_users(
+            [
+                uid for uid in _meeting_audience_user_ids(row)
+                if int(uid) != actor_id
+            ],
+            f"تحديث حالة مهمة الاجتماع: {task.title} - {new_label}",
+            level="TASK",
+            subject=f"تحديث مهمة الاجتماع: {task.title}",
+            body=task_body,
+            sender_id=actor_id or getattr(current_user, "id", None),
+            link_url=task_link,
+        )
     db.session.commit()
     flash("تم تحديث مهمة المتابعة.", "success")
     return redirect(url_for("portal.meeting_view", meeting_id=row.id, task_id=task.id))
@@ -8948,7 +9552,12 @@ def meeting_task_status(meeting_id: int, task_id: int):
 @portal_bp.route("/meetings/<int:meeting_id>/remind", methods=["POST"])
 @login_required
 def meeting_send_reminder(meeting_id: int):
-    row = PortalMeeting.query.get_or_404(meeting_id)
+    row = (
+        PortalMeeting.query
+        .options(*_meeting_action_loader_options())
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
     _meeting_require_manager(row)
     count = _meeting_notify_users(
         _meeting_participant_user_ids(row),

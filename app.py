@@ -2183,6 +2183,21 @@ def _ensure_runtime_schema():
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_hr_att_deduction_auto_period "
                 "ON hr_att_deduction_run (year, month) "
                 "WHERE execution_mode = 'AUTO'",
+                # Portal home/meeting read paths.  These indexes are also
+                # shipped through Alembic, but the application supports
+                # existing SQLite installations that rely on runtime sync.
+                "CREATE INDEX IF NOT EXISTS ix_audit_target_action_request "
+                "ON audit_log (target_type, target_id, action, request_id)",
+                "CREATE INDEX IF NOT EXISTS ix_portal_meetings_owner_start_id "
+                "ON portal_meetings (created_by_user_id, start_at, id)",
+                "CREATE INDEX IF NOT EXISTS ix_portal_meeting_participants_user_meeting "
+                "ON portal_meeting_participants (user_id, meeting_id)",
+                "CREATE INDEX IF NOT EXISTS ix_portal_meeting_permissions_user_permission_meeting "
+                "ON portal_meeting_permissions (user_id, permission, meeting_id)",
+                "CREATE INDEX IF NOT EXISTS ix_portal_meeting_tasks_meeting_status_due "
+                "ON portal_meeting_tasks (meeting_id, status, due_date)",
+                "CREATE INDEX IF NOT EXISTS ix_portal_meeting_tasks_meeting_created "
+                "ON portal_meeting_tasks (meeting_id, created_at)",
             ]:
                 try:
                     db.session.execute(text(_index_sql))

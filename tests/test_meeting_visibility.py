@@ -266,6 +266,61 @@ class MeetingVisibilityTests(unittest.TestCase):
         templates.assert_not_called()
         linkable.assert_not_called()
 
+    def test_task_status_change_notifies_meeting_audience_and_queues_email(self):
+        client = self.app.test_client()
+        self._login(client, self.organizer.id)
+
+        response = client.post(
+            f"/portal/meetings/{self.meeting.id}/tasks",
+            data={
+                "task_title": "Status follow-up",
+                "task_assignee_user_ids": [str(self.invitee.id)],
+                "task_description": "Confirm the agreed action.",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        task = PortalMeetingTask.query.filter_by(
+            meeting_id=self.meeting.id,
+            title="Status follow-up",
+        ).one()
+
+        self._login(client, self.invitee.id)
+        response = client.post(
+            f"/portal/meetings/{self.meeting.id}/tasks/{task.id}/status",
+            data={"status": "DONE"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(db.session.get(PortalMeetingTask, task.id).status, "DONE")
+
+        notification = Notification.query.filter_by(
+            user_id=self.organizer.id,
+            type="TASK",
+            link_url=f"/portal/meetings/{self.meeting.id}?task_id={task.id}",
+        ).filter(Notification.message.like("%Status follow-up%")).one()
+        self.assertEqual(notification.email_delivery_mode, "MEETING")
+        delivery = NotificationEmailDelivery.query.filter_by(
+            notification_id=notification.id,
+        ).one()
+        self.assertEqual(delivery.user_id, self.organizer.id)
+        self.assertEqual(delivery.status, "PENDING")
+
+        # Re-submitting the same state is idempotent and does not notify the
+        # audience again.
+        before = Notification.query.filter_by(
+            user_id=self.organizer.id,
+            type="TASK",
+        ).filter(Notification.message.like("%Status follow-up%")).count()
+        response = client.post(
+            f"/portal/meetings/{self.meeting.id}/tasks/{task.id}/status",
+            data={"status": "DONE"},
+        )
+        self.assertEqual(response.status_code, 302)
+        after = Notification.query.filter_by(
+            user_id=self.organizer.id,
+            type="TASK",
+        ).filter(Notification.message.like("%Status follow-up%")).count()
+        self.assertEqual(after, before)
+
     def test_invitee_can_add_agenda_proposal_and_organizer_is_notified(self):
         client = self.app.test_client()
         self._login(client, self.invitee.id)

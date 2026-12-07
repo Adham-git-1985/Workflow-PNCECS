@@ -37,6 +37,7 @@ from services.workflow_task_email import (
     PENDING,
     SENDING,
     SENT,
+    _valid_email,
     _mail_config,
     _portal_url,
     _send_email,
@@ -299,8 +300,11 @@ def enqueue_notification_email(notification: Notification) -> bool:
     if not email_delivery_enabled():
         return False
 
-    user = db.session.get(User, notification.user_id)
-    if not resolve_user_delivery_email(user):
+    # Read only the delivery address here.  Loading a ``User`` entity also
+    # hydrates its select-in relationships (permissions and employee file),
+    # which is unnecessary while creating an outbox row.
+    recipient = db.session.query(User.email).filter(User.id == notification.user_id).scalar()
+    if not _valid_email(recipient):
         return False
     if notification.id is None:
         db.session.flush()
@@ -314,6 +318,83 @@ def enqueue_notification_email(notification: Notification) -> bool:
         attempt_count=0,
     ))
     return True
+
+
+def enqueue_meeting_notification_emails(notifications) -> int:
+    """Queue meeting notification mail with set-based recipient lookups.
+
+    Meeting actions commonly notify an entire audience.  Calling
+    ``enqueue_notification_email`` once per recipient would repeat the
+    delivery-control, user and duplicate checks for every row.  The meeting
+    path already creates all notifications in one flush, so one recipient
+    lookup and one existing-delivery lookup are enough.
+    """
+    candidates = [
+        notification
+        for notification in (notifications or [])
+        if notification
+        and (getattr(notification, "email_delivery_mode", "") or "").strip().upper()
+        == MEETING_EMAIL_MODE
+    ]
+    if not candidates or not email_delivery_enabled(session=db.session):
+        return 0
+
+    if any(getattr(notification, "id", None) is None for notification in candidates):
+        db.session.flush()
+
+    user_ids = {
+        int(notification.user_id)
+        for notification in candidates
+        if getattr(notification, "user_id", None)
+    }
+    if not user_ids:
+        return 0
+
+    valid_user_ids = {
+        int(user_id)
+        for user_id, email in (
+            db.session.query(User.id, User.email)
+            .filter(User.id.in_(user_ids))
+            .all()
+        )
+        if _valid_email(email)
+    }
+    if not valid_user_ids:
+        return 0
+
+    notification_ids = {
+        int(notification.id)
+        for notification in candidates
+        if getattr(notification, "id", None)
+        and int(notification.user_id) in valid_user_ids
+    }
+    if not notification_ids:
+        return 0
+
+    existing_ids = {
+        int(notification_id)
+        for (notification_id,) in (
+            db.session.query(NotificationEmailDelivery.notification_id)
+            .filter(NotificationEmailDelivery.notification_id.in_(notification_ids))
+            .all()
+        )
+    }
+
+    deliveries = [
+        NotificationEmailDelivery(
+            notification_id=int(notification.id),
+            user_id=int(notification.user_id),
+            status=PENDING,
+            attempt_count=0,
+        )
+        for notification in candidates
+        if getattr(notification, "id", None)
+        and int(notification.user_id) in valid_user_ids
+        and int(notification.id) not in existing_ids
+    ]
+    if deliveries:
+        db.session.add_all(deliveries)
+    return len(deliveries)
 
 
 def _recover_stale_notification_deliveries(now: datetime) -> None:

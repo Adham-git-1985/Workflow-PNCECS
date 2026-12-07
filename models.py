@@ -1137,6 +1137,13 @@ class AuditLog(db.Model):
             "target_type",
             "target_id",
         ),
+        db.Index(
+            "ix_audit_target_action_request",
+            "target_type",
+            "target_id",
+            "action",
+            "request_id",
+        ),
     )
 
     id = db.Column(db.Integer, primary_key=True)
@@ -6948,6 +6955,12 @@ class PortalMeeting(db.Model):
     __table_args__ = (
         db.Index("ix_portal_meetings_start", "start_at"),
         db.Index("ix_portal_meetings_status_start", "status", "start_at"),
+        db.Index(
+            "ix_portal_meetings_owner_start_id",
+            "created_by_user_id",
+            "start_at",
+            "id",
+        ),
     )
 
     id = db.Column(db.Integer, primary_key=True)
@@ -7028,6 +7041,12 @@ class PortalMeetingPermission(db.Model):
         ),
         db.Index("ix_portal_meeting_permissions_meeting", "meeting_id"),
         db.Index("ix_portal_meeting_permissions_user", "user_id"),
+        db.Index(
+            "ix_portal_meeting_permissions_user_permission_meeting",
+            "user_id",
+            "permission",
+            "meeting_id",
+        ),
     )
 
     id = db.Column(db.Integer, primary_key=True)
@@ -7073,6 +7092,11 @@ class PortalMeetingParticipant(db.Model):
         db.UniqueConstraint("meeting_id", "user_id", name="uq_portal_meeting_participant"),
         db.Index("ix_portal_meeting_participants_meeting_id", "meeting_id"),
         db.Index("ix_portal_meeting_participants_user", "user_id"),
+        db.Index(
+            "ix_portal_meeting_participants_user_meeting",
+            "user_id",
+            "meeting_id",
+        ),
     )
 
     id = db.Column(db.Integer, primary_key=True)
@@ -7132,6 +7156,17 @@ class PortalMeetingTask(db.Model):
     __table_args__ = (
         db.Index("ix_portal_meeting_tasks_status_due", "status", "due_date"),
         db.Index("ix_portal_meeting_tasks_assignee_status", "assignee_user_id", "status"),
+        db.Index(
+            "ix_portal_meeting_tasks_meeting_status_due",
+            "meeting_id",
+            "status",
+            "due_date",
+        ),
+        db.Index(
+            "ix_portal_meeting_tasks_meeting_created",
+            "meeting_id",
+            "created_at",
+        ),
     )
 
     id = db.Column(db.Integer, primary_key=True)
