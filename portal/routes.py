@@ -1562,11 +1562,14 @@ def _hrss_approval_pending_count(user=None) -> int:
                 )
             )
             if can_manage_hr_ss:
-                total += _safe_count(hr_ss_base_query)
+                total += _safe_count_column(hr_ss_base_query, HRSSRequestApproval.id)
             else:
-                direct_count = _safe_count(hr_ss_base_query.filter(
-                    HRSSRequestApproval.approver_user_id == user_id,
-                ))
+                direct_count = _safe_count_column(
+                    hr_ss_base_query.filter(
+                        HRSSRequestApproval.approver_user_id == user_id,
+                    ),
+                    HRSSRequestApproval.id,
+                )
                 role_normalized = (
                     (getattr(selected_user, "role", None) or "")
                     .strip()
@@ -1592,13 +1595,16 @@ def _hrss_approval_pending_count(user=None) -> int:
                 )
                 role_count = 0
                 if role_normalized:
-                    role_count = _safe_count(hr_ss_base_query.filter(
-                        role_column_normalized == role_normalized,
-                        or_(
-                            HRSSRequestApproval.approver_user_id.is_(None),
-                            HRSSRequestApproval.approver_user_id != user_id,
+                    role_count = _safe_count_column(
+                        hr_ss_base_query.filter(
+                            role_column_normalized == role_normalized,
+                            or_(
+                                HRSSRequestApproval.approver_user_id.is_(None),
+                                HRSSRequestApproval.approver_user_id != user_id,
+                            ),
                         ),
-                    ))
+                        HRSSRequestApproval.id,
+                    )
                 total += direct_count + role_count
     except Exception:
         pass
@@ -1623,26 +1629,35 @@ def _approval_inbox_pending_breakdown(user=None) -> dict[str, int]:
     except Exception:
         pass
     try:
-        breakdown["schedule_changes"] = _safe_count(
+        breakdown["schedule_changes"] = _safe_count_column(
             HRAttendanceSchedulePlan.query
             .filter(HRAttendanceSchedulePlan.request_type == "CHANGE_REQUEST")
-            .filter(_attendance_schedule_pending_condition(selected_user))
+            .filter(_attendance_schedule_pending_condition(selected_user)),
+            HRAttendanceSchedulePlan.id,
         )
     except Exception:
         pass
     try:
-        breakdown["attendance_corrections"] = _safe_count(
+        breakdown["attendance_corrections"] = _safe_count_column(
             HRAttendanceSpecialCase.query
             .filter(
                 HRAttendanceSpecialCase.kind == "MANUAL_ATTENDANCE",
                 HRAttendanceSpecialCase.approval_status == "PENDING",
                 _manual_attendance_pending_condition(selected_user),
-            )
+            ),
+            HRAttendanceSpecialCase.id,
         )
     except Exception:
         pass
     try:
-        breakdown["maternity"] = len(_visible_maternity_departures("PENDING", user=selected_user))
+        breakdown["maternity"] = int(
+            _visible_maternity_departures(
+                "PENDING",
+                user=selected_user,
+                count_only=True,
+            )
+            or 0
+        )
     except Exception:
         pass
     try:
@@ -5914,6 +5929,17 @@ def index():
     try:
         pending_rows = (
             PortalAccessRequest.query
+            .options(
+                load_only(
+                    PortalAccessRequest.id,
+                    PortalAccessRequest.service,
+                    PortalAccessRequest.status,
+                    PortalAccessRequest.created_at,
+                ),
+                noload(PortalAccessRequest.user),
+                noload(PortalAccessRequest.decided_by),
+                noload(PortalAccessRequest.assigned_to),
+            )
             .filter(PortalAccessRequest.user_id == current_user.id)
             .filter(PortalAccessRequest.status == "PENDING")
             .order_by(PortalAccessRequest.created_at.desc(), PortalAccessRequest.id.desc())
@@ -5953,13 +5979,15 @@ def index():
     if flags.get('can_corr'):
         try:
             since = datetime.utcnow() - timedelta(days=30)
-            stats['corr_in_30'] = _safe_count(
+            stats['corr_in_30'] = _safe_count_column(
                 _corr_visible_query(InboundMail.query, InboundMail, kind="IN")
-                .filter(InboundMail.created_at >= since)
+                .filter(InboundMail.created_at >= since),
+                InboundMail.id,
             )
-            stats['corr_out_30'] = _safe_count(
+            stats['corr_out_30'] = _safe_count_column(
                 _corr_visible_query(OutboundMail.query, OutboundMail, kind="OUT")
-                .filter(OutboundMail.created_at >= since)
+                .filter(OutboundMail.created_at >= since),
+                OutboundMail.id,
             )
         except Exception:
             pass
@@ -5969,10 +5997,11 @@ def index():
         try:
             now = datetime.now()
             ym = f"{now.year:04d}-{now.month:02d}"
-            stats['att_days_month'] = _safe_count(
+            stats['att_days_month'] = _safe_count_column(
                 AttendanceDailySummary.query
                 .filter(AttendanceDailySummary.user_id == current_user.id)
-                .filter(AttendanceDailySummary.day.like(ym + '%'))
+                .filter(AttendanceDailySummary.day.like(ym + '%')),
+                AttendanceDailySummary.id,
             )
         except Exception:
             pass
@@ -5981,8 +6010,20 @@ def index():
     if flags.get('can_hr'):
         try:
             stats['my_requests_open'] = (
-                _safe_count(HRLeaveRequest.query.filter(HRLeaveRequest.user_id == current_user.id, HRLeaveRequest.status == 'SUBMITTED'))
-                + _safe_count(HRPermissionRequest.query.filter(HRPermissionRequest.user_id == current_user.id, HRPermissionRequest.status == 'SUBMITTED'))
+                _safe_count_column(
+                    HRLeaveRequest.query.filter(
+                        HRLeaveRequest.user_id == current_user.id,
+                        HRLeaveRequest.status == 'SUBMITTED',
+                    ),
+                    HRLeaveRequest.id,
+                )
+                + _safe_count_column(
+                    HRPermissionRequest.query.filter(
+                        HRPermissionRequest.user_id == current_user.id,
+                        HRPermissionRequest.status == 'SUBMITTED',
+                    ),
+                    HRPermissionRequest.id,
+                )
             )
         except Exception:
             pass
@@ -6010,13 +6051,18 @@ def index():
             else:
                 next_month = datetime(now.year, now.month + 1, 1)
 
-            stats['transport_trips_month'] = _safe_count(
-                TransportTrip.query.filter(TransportTrip.started_at >= month_start, TransportTrip.started_at < next_month)
+            stats['transport_trips_month'] = _safe_count_column(
+                TransportTrip.query.filter(
+                    TransportTrip.started_at >= month_start,
+                    TransportTrip.started_at < next_month,
+                ),
+                TransportTrip.id,
             )
-            stats['transport_permits_pending'] = _safe_count(
-                TransportPermit.query.filter(TransportPermit.status == 'SUBMITTED')
+            stats['transport_permits_pending'] = _safe_count_column(
+                TransportPermit.query.filter(TransportPermit.status == 'SUBMITTED'),
+                TransportPermit.id,
             )
-            stats['transport_vehicles'] = _safe_count(TransportVehicle.query)
+            stats['transport_vehicles'] = _safe_count_column(TransportVehicle.query, TransportVehicle.id)
         except Exception:
             pass
 
@@ -6039,11 +6085,47 @@ def index():
             PortalMeeting.start_at < week_end,
         )
 
-        stats['meetings_week'] = _safe_count(q_meetings)
-        stats['meetings_today'] = _safe_count(base_meetings.filter(
-            PortalMeeting.start_at >= today_start,
-            PortalMeeting.start_at < tomorrow_start,
-        ))
+        # The home page used to issue one COUNT query for each meeting badge.
+        # Aggregate both counters in one indexed scan; the result is still
+        # based on the same visibility and cancellation filters.
+        meeting_counts = (
+            base_meetings
+            .with_entities(
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                and_(
+                                    PortalMeeting.start_at >= week_start,
+                                    PortalMeeting.start_at < week_end,
+                                ),
+                                1,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                and_(
+                                    PortalMeeting.start_at >= today_start,
+                                    PortalMeeting.start_at < tomorrow_start,
+                                ),
+                                1,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ),
+            )
+            .first()
+        )
+        stats['meetings_week'] = int(meeting_counts[0] or 0) if meeting_counts else 0
+        stats['meetings_today'] = int(meeting_counts[1] or 0) if meeting_counts else 0
         next_meeting = (
             base_meetings
             .filter(PortalMeeting.status == 'SCHEDULED')
@@ -6066,11 +6148,30 @@ def index():
             .filter(PortalMeetingTask.status.in_(('OPEN', 'IN_PROGRESS')))
             .filter(_meeting_access_condition(current_user.id))
         )
-        stats['meeting_tasks_open'] = _safe_count(tasks_q)
-        stats['meeting_tasks_overdue'] = _safe_count(tasks_q.filter(
-            PortalMeetingTask.due_date.isnot(None),
-            PortalMeetingTask.due_date < date.today(),
-        ))
+        task_counts = (
+            tasks_q
+            .with_entities(
+                func.count(PortalMeetingTask.id),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                and_(
+                                    PortalMeetingTask.due_date.isnot(None),
+                                    PortalMeetingTask.due_date < date.today(),
+                                ),
+                                1,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ),
+            )
+            .first()
+        )
+        stats['meeting_tasks_open'] = int(task_counts[0] or 0) if task_counts else 0
+        stats['meeting_tasks_overdue'] = int(task_counts[1] or 0) if task_counts else 0
         meeting_open_tasks = (
             tasks_q
             .options(*_meeting_task_summary_loader_options())
@@ -6092,13 +6193,52 @@ def index():
 
     # --- Circulars (last 5) ---
     last_circulars = []
+    circular_attachment_counts: dict[int, int] = {}
     try:
-        last_circulars = (visible_circulars_query(PortalCircular.query, current_user)
-                          .order_by(PortalCircular.created_at.desc(), PortalCircular.id.desc())
-                          .limit(5)
-                          .all())
+        last_circulars = (
+            visible_circulars_query(PortalCircular.query, current_user)
+            .options(
+                load_only(
+                    PortalCircular.id,
+                    PortalCircular.title,
+                    PortalCircular.is_urgent,
+                    PortalCircular.created_at,
+                    PortalCircular.target_scope,
+                    PortalCircular.target_directorate_id,
+                    PortalCircular.target_department_id,
+                ),
+                noload(PortalCircular.created_by),
+                joinedload(PortalCircular.target_directorate).load_only(
+                    Directorate.id,
+                    Directorate.name_ar,
+                ),
+                joinedload(PortalCircular.target_department).load_only(
+                    Department.id,
+                    Department.name_ar,
+                ),
+                noload(PortalCircular.attachments),
+            )
+            .order_by(PortalCircular.created_at.desc(), PortalCircular.id.desc())
+            .limit(5)
+            .all()
+        )
+        circular_ids = [int(row.id) for row in last_circulars if getattr(row, "id", None)]
+        if circular_ids:
+            circular_attachment_counts = {
+                int(circular_id): int(attachment_count or 0)
+                for circular_id, attachment_count in (
+                    db.session.query(
+                        PortalCircularAttachment.circular_id,
+                        func.count(PortalCircularAttachment.id),
+                    )
+                    .filter(PortalCircularAttachment.circular_id.in_(circular_ids))
+                    .group_by(PortalCircularAttachment.circular_id)
+                    .all()
+                )
+            }
     except Exception:
         last_circulars = []
+        circular_attachment_counts = {}
 
     return render_template(
         "portal/index.html",
@@ -6106,6 +6246,7 @@ def index():
         stats=stats,
         access_reqs=access_reqs,
         last_circulars=last_circulars,
+        circular_attachment_counts=circular_attachment_counts,
         last_meetings=last_meetings,
         next_meeting=next_meeting,
         meeting_open_tasks=meeting_open_tasks,
@@ -19961,7 +20102,9 @@ def _can_review_maternity_departure(row: HRAttendanceSpecialCase | None, user=No
 def _visible_maternity_departures(
     status: str = 'PENDING',
     user=None,
-) -> list[HRAttendanceSpecialCase]:
+    *,
+    count_only: bool = False,
+) -> list[HRAttendanceSpecialCase] | int:
     selected_user = user or current_user
     query = HRAttendanceSpecialCase.query.filter(
         HRAttendanceSpecialCase.kind == 'MATERNITY_DEPARTURE'
@@ -19972,22 +20115,28 @@ def _visible_maternity_departures(
     if status != 'ALL':
         mapped = 'PENDING' if status == 'SUBMITTED' else status
         query = query.filter(HRAttendanceSpecialCase.approval_status == mapped)
+
+    privileged = False
+    try:
+        privileged = bool(
+            selected_user.has_role('ADMIN')
+            or selected_user.has_role('SUPER_ADMIN')
+            or selected_user.has_perm(HR_ATT_EDIT_APPROVE)
+            or selected_user.has_perm(HR_REQUESTS_VIEW_ALL)
+        )
+    except Exception:
+        pass
+    if count_only and privileged:
+        return _safe_count_column(query, HRAttendanceSpecialCase.id)
+
     rows = query.order_by(
         HRAttendanceSpecialCase.created_at.desc(),
         HRAttendanceSpecialCase.id.desc(),
     ).limit(500).all()
     if not rows:
-        return []
-    try:
-        if (
-            selected_user.has_role('ADMIN')
-            or selected_user.has_role('SUPER_ADMIN')
-            or selected_user.has_perm(HR_ATT_EDIT_APPROVE)
-            or selected_user.has_perm(HR_REQUESTS_VIEW_ALL)
-        ):
-            return rows
-    except Exception:
-        pass
+        return 0 if count_only else []
+    if privileged:
+        return len(rows) if count_only else rows
 
     # Resolve the whole employee set once.  The former per-row helper repeated
     # the organization/direct-manager traversal for as many as 500 maternity
@@ -20001,7 +20150,7 @@ def _visible_maternity_departures(
         list(employees_by_id.values())
     )
     selected_user_id = int(selected_user.id)
-    return [
+    visible_rows = [
         row
         for row in rows
         if any(
@@ -20009,6 +20158,7 @@ def _visible_maternity_departures(
             for manager in managers_by_employee.get(int(row.user_id), ())
         )
     ]
+    return len(visible_rows) if count_only else visible_rows
 
 
 def _attendance_summary_keys_for_period(user_id: int, day: str, day_to: str | None) -> set[tuple[int, str]]:

@@ -725,11 +725,21 @@ def _material_request_approval_rows(status="SUBMITTED", user=None, *, can_view_a
 def material_request_pending_count(user=None):
     """Count actionable material requests for one user."""
     selected_user = user or current_user
-    return _material_request_approval_query(
+    query = _material_request_approval_query(
         "SUBMITTED",
         selected_user,
         can_view_all=False,
-    ).count()
+    )
+    try:
+        return int(
+            query
+            .order_by(None)
+            .with_entities(func.count(InvEmployeeRequest.id))
+            .scalar()
+            or 0
+        )
+    except Exception:
+        return 0
 
 
 def _stage_responsible_labels(row):

@@ -1,17 +1,58 @@
 {% extends "portal/layout.html" %}
 {% block title %}البوابة الإدارية{% endblock %}
 
+{% block head %}
+<style>
+  .portal-home-shell{--portal-ink:#082536;--portal-teal:#0d5365;}
+  .portal-home-hero{
+    color:#fff;
+    border:1px solid rgba(255,255,255,.08);
+    background:
+      radial-gradient(circle at 8% 0%,rgba(242,163,90,.28),transparent 34%),
+      linear-gradient(135deg,var(--portal-ink) 0%,var(--portal-teal) 72%,#176579 100%);
+    box-shadow:0 .5rem 1.5rem rgba(8,37,54,.16)!important;
+  }
+  .portal-home-hero .text-muted{color:rgba(255,255,255,.72)!important;}
+  .portal-home-hero .btn-outline-secondary{color:#fff;border-color:rgba(255,255,255,.45);}
+  .portal-home-hero .btn-outline-secondary:hover,
+  .portal-home-hero .btn-outline-secondary:focus{color:var(--portal-ink);background:#fff;border-color:#fff;}
+  .portal-home-quick-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.65rem;}
+  .portal-home-quick-grid .portal-home-quick{
+    display:flex;align-items:center;justify-content:space-between;gap:.75rem;
+    min-height:3.2rem;padding:.65rem .8rem;border:1px solid rgba(255,255,255,.18);
+    border-radius:.75rem;color:#fff!important;background:rgba(255,255,255,.09);
+    transition:background-color .15s ease,transform .15s ease;
+  }
+  .portal-home-quick-grid .portal-home-quick:hover,
+  .portal-home-quick-grid .portal-home-quick:focus{color:#fff!important;background:rgba(255,255,255,.18);transform:translateY(-1px);}
+  .portal-home-quick-grid .portal-home-quick-value{font-size:1.2rem;line-height:1;font-weight:700;}
+  .portal-home-quick-grid .badge{display:flex;align-items:center;justify-content:space-between;gap:.75rem;min-height:3.2rem;padding:.65rem .8rem;color:#fff!important;background:rgba(255,255,255,.09)!important;border-color:rgba(255,255,255,.18)!important;border-radius:.75rem;font-size:.82rem;text-align:start;}
+  .portal-home-quick-grid .badge b{font-size:1.2rem;line-height:1;}
+  .portal-home-section-card{height:100%;border:1px solid rgba(8,37,54,.08);}
+  .portal-home-section-card .list-group-item{border-color:rgba(8,37,54,.08);}
+  .portal-home-section-card .list-group-item-action:hover,
+  .portal-home-section-card .list-group-item-action:focus{background:#f5fafb;}
+  .portal-home-service-card{transition:box-shadow .15s ease,transform .15s ease;}
+  .portal-home-service-card:hover{transform:translateY(-1px);box-shadow:0 .45rem 1.2rem rgba(8,37,54,.10)!important;}
+  @media (max-width:575.98px){
+    .portal-home-hero{padding:1.15rem!important;}
+    .portal-home-quick-grid{grid-template-columns:repeat(2,minmax(0,1fr));}
+    .portal-home-quick-grid .badge{min-width:0;font-size:.78rem;}
+  }
+</style>
+{% endblock %}
+
 {% block content %}
 {% set f = flags if flags is defined else (portal_flags if portal_flags is defined else {}) %}
 {% set s = stats if stats is defined else {} %}
 {% set reqs = access_reqs if access_reqs is defined else {} %}
 
-<div class="row g-3">
+<div class="portal-home-shell row g-3">
   <div class="col-12">
-    <div class="p-4 bg-white rounded-3 shadow-sm">
+    <section class="portal-home-hero p-4 rounded-3 shadow-sm" aria-labelledby="portal-home-title">
       <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
         <div>
-          <h4 class="mb-1">مرحباً {{ (current_user.name or current_user.email) }}</h4>
+          <h1 id="portal-home-title" class="h4 mb-1">مرحباً {{ (current_user.name or current_user.email) }}</h1>
           <div class="text-muted">اختر الخدمة التي تريدها — سترى فقط ما هو مفعّل حسب صلاحياتك.</div>
         </div>
         <div class="d-flex gap-2 flex-wrap">
@@ -26,7 +67,7 @@
         </div>
       </div>
 
-      <div class="mt-3 d-flex flex-wrap gap-2">
+      <div class="portal-home-quick-grid mt-3">
         {% if f.get('can_corr') %}
           <a class="badge text-bg-light border text-decoration-none text-dark" href="{{ url_for('portal.inbound_list') }}" title="فتح قائمة الوارد">
             <i class="bi bi-envelope"></i> وارد 30 يوم: <b>{{ s.get('corr_in_30', 0) }}</b>
@@ -69,14 +110,12 @@
         </div>
       </div>
       {% endif %}
-    </div>
+    </section>
   </div>
 
-
-
   <!-- Circulars -->
-  <div class="col-12">
-    <div class="p-4 bg-white rounded-3 shadow-sm">
+  <div class="col-12 col-xl-5">
+    <section class="portal-home-section-card p-4 bg-white rounded-3 shadow-sm">
       <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
         <h5 class="mb-0"><i class="bi bi-megaphone"></i> التعميمات</h5>
         <div class="d-flex gap-2 flex-wrap">
@@ -98,7 +137,7 @@
                 <div class="small text-muted">
                   {{ c.created_at|local_datetime if c.created_at else '' }}
                   · {{ c.audience_label }}
-                  {% if c.attachments %} · <i class="bi bi-paperclip"></i> {{ c.attachments|length }}{% endif %}
+                  {% if circular_attachment_counts.get(c.id, 0) > 0 %} · <i class="bi bi-paperclip"></i> {{ circular_attachment_counts.get(c.id, 0) }}{% endif %}
                 </div>
               </div>
               {% if c.is_urgent %}
@@ -110,13 +149,13 @@
       {% else %}
         <div class="text-muted">لا توجد تعميمات حالياً.</div>
       {% endif %}
-    </div>
+    </section>
   </div>
 
   <!-- Meetings -->
   {% if f.get('can_meetings_manage') or s.get('meetings_week', 0)|int > 0 or s.get('meeting_tasks_open', 0)|int > 0 %}
-  <div class="col-12">
-    <div class="p-4 bg-white rounded-3 shadow-sm">
+  <div class="col-12 col-xl-7">
+    <section class="portal-home-section-card p-4 bg-white rounded-3 shadow-sm">
       <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
         <div>
           <h5 class="mb-1"><i class="bi bi-calendar2-week"></i> اجتماعاتي ومواعيدي</h5>
@@ -230,12 +269,12 @@
           </div>
         </div>
       </div>
-    </div>
+    </section>
   </div>
   {% endif %}
   <!-- Correspondence -->
   <div class="col-md-6">
-    <div class="p-4 bg-white rounded-3 shadow-sm h-100">
+    <div class="portal-home-service-card p-4 bg-white rounded-3 shadow-sm h-100">
       <h5 class="mb-2"><i class="bi bi-envelope-paper"></i> الصادر والوارد</h5>
       <div class="text-muted mb-3">سجل مستقل للوارد والصادر داخل البوابة.</div>
       {% if f.get('can_corr') %}
@@ -270,7 +309,7 @@
 
   <!-- Attendance -->
   <div class="col-md-6">
-    <div class="p-4 bg-white rounded-3 shadow-sm h-100">
+    <div class="portal-home-service-card p-4 bg-white rounded-3 shadow-sm h-100">
       <h5 class="mb-2"><i class="bi bi-clock-history"></i> الدوام</h5>
       <div class="text-muted mb-3">عرض الدوام (وللإدارة: استيراد ومتابعة الأحداث).</div>
       {% if f.get('can_att') %}
@@ -305,7 +344,7 @@
 
   <!-- HR -->
   <div class="col-md-6">
-    <div class="p-4 bg-white rounded-3 shadow-sm h-100">
+    <div class="portal-home-service-card p-4 bg-white rounded-3 shadow-sm h-100">
       <h5 class="mb-2"><i class="bi bi-people"></i> الموارد البشرية</h5>
       <div class="text-muted mb-3">إجازات، مغادرات، قسائم الراتب (حسب الصلاحيات).</div>
       {% if f.get('can_hr') %}
@@ -344,7 +383,7 @@
 
   <!-- Transport -->
   <div class="col-md-6">
-    <div class="p-4 bg-white rounded-3 shadow-sm h-100">
+    <div class="portal-home-service-card p-4 bg-white rounded-3 shadow-sm h-100">
       <h5 class="mb-2"><i class="bi bi-truck"></i> الحركة والنقل</h5>
       <div class="text-muted mb-3"></div>
       {% if f.get('can_transport') %}
@@ -383,7 +422,7 @@
 
   <!-- Store -->
   <div class="col-md-6">
-    <div class="p-4 bg-white rounded-3 shadow-sm h-100">
+    <div class="portal-home-service-card p-4 bg-white rounded-3 shadow-sm h-100">
       <h5 class="mb-2"><i class="bi bi-box-seam"></i> المستودع</h5>
       <div class="text-muted mb-3">سندات الصرف والإدخال والجرد والإتلاف والإرجاع + العهدة (داخل البوابة الإدارية).</div>
       {% if f.get('can_store') %}
