@@ -9692,7 +9692,10 @@ def meeting_task_status(meeting_id: int, task_id: int):
         )
     db.session.commit()
     flash("تم تحديث مهمة المتابعة.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id, task_id=task.id))
+    # The commit expires ORM instances by default. Use the route arguments
+    # for the redirect so SQLAlchemy does not refresh ``row`` after commit
+    # and re-apply the action loader graph.
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id, task_id=task_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/remind", methods=["POST"])
@@ -51848,7 +51851,6 @@ def portal_admin_permission_presets():
 
     # Human-friendly labels for preview
     try:
-        from portal.perm_defs import PERMS as PORTAL_PERMS
         permission_groups = _portal_permission_groups_for_actor(PORTAL_PERMS)
         perm_labels = {p.key: p.label for group in permission_groups.values() for p in group}
         perm_descs = {p.key: p.desc for group in permission_groups.values() for p in group}
