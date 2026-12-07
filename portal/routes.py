@@ -17,6 +17,7 @@ import calendar
 import base64
 import mimetypes
 import math
+import time
 import unicodedata
 import hashlib
 from collections import defaultdict
@@ -5921,7 +5922,27 @@ def user_calendar_delete(event_id: int):
 @login_required
 @_perm(PORTAL_READ)
 def index():
+    portal_home_started_at = time.perf_counter()
+    portal_home_stage_started_at = portal_home_started_at
+    portal_home_stage_totals: dict[str, float] = {}
+
+    def _portal_home_mark(stage: str) -> None:
+        nonlocal portal_home_stage_started_at
+        now = time.perf_counter()
+        stage_ms = (now - portal_home_stage_started_at) * 1000
+        total_ms = (now - portal_home_started_at) * 1000
+        portal_home_stage_totals[stage] = stage_ms
+        current_app.logger.info(
+            "PORTAL_HOME_TIMING | user_id=%s | stage=%s | stage_ms=%.1f | total_ms=%.1f",
+            current_user.id,
+            stage,
+            stage_ms,
+            total_ms,
+        )
+        portal_home_stage_started_at = now
+
     flags = _portal_flags()
+    _portal_home_mark("flags")
 
     # Pending access requests per service (shown inside disabled cards)
     access_reqs: dict[str, PortalAccessRequest] = {}
@@ -5952,6 +5973,7 @@ def index():
     except Exception:
         access_reqs = {}
         pending_rows = []
+    _portal_home_mark("access_requests")
 
     stats = {
         'corr_in_30': 0,
@@ -5991,6 +6013,7 @@ def index():
             )
         except Exception:
             pass
+    _portal_home_mark("correspondence")
 
     # --- Attendance quick stat (days in current month for current user) ---
     if flags.get('can_att'):
@@ -6005,6 +6028,7 @@ def index():
             )
         except Exception:
             pass
+    _portal_home_mark("attendance")
 
     # --- HR quick stats (my open requests + approvals pending) ---
     if flags.get('can_hr'):
@@ -6027,6 +6051,7 @@ def index():
             )
         except Exception:
             pass
+    _portal_home_mark("hr")
 
     if flags.get('can_open_approvals'):
         approval_breakdown = _approval_inbox_pending_breakdown(current_user)
@@ -6038,6 +6063,7 @@ def index():
         stats['approval_maternity'] = approval_breakdown['maternity']
         stats['approval_attendance_delays'] = approval_breakdown['attendance_delays']
         stats['approval_material_requests'] = approval_breakdown['material_requests']
+    _portal_home_mark("approvals")
 
 
     # --- Transport quick stats (this month + pending permits) ---
@@ -6065,6 +6091,7 @@ def index():
             stats['transport_vehicles'] = _safe_count_column(TransportVehicle.query, TransportVehicle.id)
         except Exception:
             pass
+    _portal_home_mark("transport")
 
     # --- Meetings quick stats (this week + my open follow-up tasks) ---
     last_meetings = []
@@ -6183,6 +6210,7 @@ def index():
         last_meetings = []
         next_meeting = None
         meeting_open_tasks = []
+    _portal_home_mark("meetings")
 
     # Blueprint context processors run while ``render_template`` builds this
     # response.  Reuse the home-page results there instead of repeating the
@@ -6239,8 +6267,9 @@ def index():
     except Exception:
         last_circulars = []
         circular_attachment_counts = {}
+    _portal_home_mark("circulars")
 
-    return render_template(
+    response = render_template(
         "portal/index.html",
         flags=flags,
         stats=stats,
@@ -6253,6 +6282,17 @@ def index():
         meeting_status_labels=MEETING_STATUS_LABELS,
         meeting_task_status_labels=MEETING_TASK_STATUS_LABELS,
     )
+    _portal_home_mark("render_template")
+    current_app.logger.info(
+        "PORTAL_HOME_TIMING_SUMMARY | user_id=%s | total_ms=%.1f | stages=%s",
+        current_user.id,
+        (time.perf_counter() - portal_home_started_at) * 1000,
+        ",".join(
+            f"{stage}:{stage_ms:.1f}ms"
+            for stage, stage_ms in portal_home_stage_totals.items()
+        ),
+    )
+    return response
 
 
 
