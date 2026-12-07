@@ -30762,6 +30762,77 @@ def _attendance_delay_current_step(case):
     return instance, step
 
 
+def _attendance_delay_current_steps_for_cases(cases):
+    """Load current runtime steps for delay cases in two bounded queries."""
+    request_ids = sorted(
+        {
+            int(request_id)
+            for case in cases
+            for request_id in (getattr(case, "workflow_request_id", None),)
+            if request_id
+        }
+    )
+    if not request_ids:
+        return {}
+
+    try:
+        instances = WorkflowInstance.query.filter(
+            WorkflowInstance.request_id.in_(request_ids)
+        ).all()
+        instances_by_request_id = {
+            int(instance.request_id): instance
+            for instance in instances
+            if getattr(instance, "request_id", None)
+        }
+        active_instance_ids = [
+            int(instance.id)
+            for instance in instances
+            if getattr(instance, "id", None)
+            and not getattr(instance, "is_completed", False)
+            and int(getattr(instance, "current_step_order", 0) or 0) > 0
+        ]
+        steps_by_instance_order = {}
+        if active_instance_ids:
+            steps = (
+                WorkflowInstanceStep.query
+                .filter(
+                    WorkflowInstanceStep.instance_id.in_(active_instance_ids),
+                    WorkflowInstanceStep.status == "PENDING",
+                )
+                .order_by(WorkflowInstanceStep.id.asc())
+                .all()
+            )
+            for step in steps:
+                steps_by_instance_order.setdefault(
+                    (
+                        int(step.instance_id),
+                        int(step.step_order),
+                    ),
+                    step,
+                )
+
+        return {
+            request_id: (
+                instance,
+                steps_by_instance_order.get(
+                    (
+                        int(instance.id),
+                        int(getattr(instance, "current_step_order", 0) or 0),
+                    )
+                )
+                if instance
+                and not getattr(instance, "is_completed", False)
+                and int(getattr(instance, "current_step_order", 0) or 0) > 0
+                else None,
+            )
+            for request_id, instance in instances_by_request_id.items()
+        }
+    except Exception:
+        # Keep the existing per-case fallback for older installations whose
+        # workflow tables may not yet have the expected shape.
+        return None
+
+
 def _attendance_delay_standalone_can_act(case, user) -> bool:
     try:
         user_id = int(user.id)
@@ -30857,12 +30928,19 @@ def _attendance_delay_approval_rows(status: str, user=None, *, can_view_all=None
         .limit(500)
         .all()
     )
+    current_steps_by_request_id = _attendance_delay_current_steps_for_cases(cases)
     visible = []
     for case in cases:
         request_row = getattr(case, "workflow_request", None)
         request_status = (getattr(request_row, "status", None) or "").strip().upper()
         case_status = (getattr(case, "case_status", None) or "").strip().upper()
-        instance, step = _attendance_delay_current_step(case)
+        if current_steps_by_request_id is None:
+            instance, step = _attendance_delay_current_step(case)
+        else:
+            instance, step = current_steps_by_request_id.get(
+                int(getattr(case, "workflow_request_id", 0) or 0),
+                (None, None),
+            )
         standalone = bool(case_status and not instance)
         can_act = _attendance_delay_user_can_act(
             case,
