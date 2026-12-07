@@ -7258,7 +7258,12 @@ class EmployeeFollowupReport(db.Model):
     __tablename__ = "employee_followup_reports"
 
     __table_args__ = (
-        db.Index("ix_followup_employee_period", "employee_user_id", "period_start", "period_end"),
+        db.UniqueConstraint(
+            "employee_user_id",
+            "period_start",
+            "period_end",
+            name="uq_followup_employee_period",
+        ),
         db.Index("ix_followup_manager_status", "manager_user_id", "status"),
         db.Index("ix_followup_status_reviewed_id", "status", "reviewed_at", "id"),
         db.Index("ix_followup_updated_id", "updated_at", "id"),

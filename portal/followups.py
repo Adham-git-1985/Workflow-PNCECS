@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 from io import BytesIO
+import ipaddress
 import json
 import mimetypes
 from pathlib import Path
@@ -105,6 +106,19 @@ _FOLLOWUP_ORG_MODELS = {
     "DIVISION": Division,
     "TEAM": Team,
 }
+
+# Consolidated reports are grouped by the organizational hierarchy, not by the
+# Arabic spelling of each unit. Some legacy rows store assistant secretaries as
+# DIRECTORATE nodes, so the label is also used to identify that level.
+_FOLLOWUP_ASSISTANT_MARKERS = (
+    "\u0645\u0633\u0627\u0639\u062f \u0627\u0644\u0623\u0645\u064a\u0646 \u0627\u0644\u0639\u0627\u0645",
+    "\u0648\u0643\u064a\u0644 \u0627\u0644\u0623\u0645\u064a\u0646 \u0627\u0644\u0639\u0627\u0645",
+)
+_FOLLOWUP_GENERAL_ADMIN_MARKERS = (
+    "\u0627\u0644\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0639\u0627\u0645\u0629",
+    "\u0627\u0644\u0627\u062f\u0627\u0631\u0629 \u0627\u0644\u0639\u0627\u0645\u0629",
+    "\u0645\u062f\u064a\u0631 \u0639\u0627\u0645",
+)
 
 
 FOLLOWUPS_READ = "FOLLOWUPS_READ"
@@ -244,6 +258,24 @@ def _parse_date(value: str | None, *, fallback: date | None = None) -> date | No
         return None
 
 
+def _followup_period_report(
+    employee_user_id: int,
+    period_start: date,
+    period_end: date,
+) -> EmployeeFollowupReport | None:
+    """Return the employee's existing report for this exact period, if any."""
+    return (
+        EmployeeFollowupReport.query
+        .filter(
+            EmployeeFollowupReport.employee_user_id == int(employee_user_id),
+            EmployeeFollowupReport.period_start == period_start,
+            EmployeeFollowupReport.period_end == period_end,
+        )
+        .order_by(EmployeeFollowupReport.id.asc())
+        .first()
+    )
+
+
 def _month_bounds(today: date | None = None) -> tuple[date, date]:
     current_day = today or date.today()
     return current_day.replace(day=1), current_day
@@ -377,6 +409,32 @@ def _approved_followup_item_counts() -> tuple[int, int]:
         EmployeeFollowupReport.id == EmployeeFollowupItem.report_id,
     ).filter(
         EmployeeFollowupReport.status == "REVIEWED",
+        EmployeeFollowupItem.is_included.is_(True),
+    ).one()
+    return int(completed_count or 0), int(total_items or 0)
+
+
+def _followup_item_counts_for_reports(report_ids) -> tuple[int, int]:
+    """Count included items for a report list without loading item text."""
+    normalized_ids = []
+    for report_id in report_ids or ():
+        try:
+            normalized_id = int(report_id)
+        except (TypeError, ValueError):
+            continue
+        if normalized_id > 0:
+            normalized_ids.append(normalized_id)
+    if not normalized_ids:
+        return 0, 0
+
+    completed_count, total_items = db.session.query(
+        func.coalesce(
+            func.sum(case((EmployeeFollowupItem.status == "COMPLETED", 1), else_=0)),
+            0,
+        ),
+        func.count(EmployeeFollowupItem.id),
+    ).filter(
+        EmployeeFollowupItem.report_id.in_(set(normalized_ids)),
         EmployeeFollowupItem.is_included.is_(True),
     ).one()
     return int(completed_count or 0), int(total_items or 0)
@@ -1407,16 +1465,42 @@ def _followup_public_base_url() -> str:
     ).strip().rstrip("/")
     internal_parts = urlsplit(internal_base)
     internal_hostname = (internal_parts.hostname or "").lower()
-    if internal_hostname and hostname == internal_hostname:
+    is_loopback_host = False
+    try:
+        hostname_ip = ipaddress.ip_address(hostname)
+        is_loopback_host = hostname_ip.is_loopback
+        is_private_host = (
+            (hostname_ip.is_private and not hostname_ip.is_loopback)
+            or hostname_ip.is_link_local
+        )
+    except ValueError:
+        is_loopback_host = hostname in {"localhost", "localhost.localdomain"}
+        is_private_host = False
+
+    # A private request must stay on the private host even when a public base
+    # URL is configured. This is important for Word/PDF links opened inside the
+    # institution, where the public DNS name may not resolve or may be blocked.
+    if (internal_hostname and hostname == internal_hostname) or is_private_host:
         return request_root
 
     if current_app.debug or current_app.testing:
         return request_root
 
+    # The server can receive a local/loopback request while the browser is on
+    # the internal network. Prefer the configured internal listener here; the
+    # public fallback is only used when no usable internal address exists.
+    if (
+        is_loopback_host
+        and internal_parts.scheme in {"http", "https"}
+        and internal_parts.netloc
+        and internal_hostname not in {"127.0.0.1", "localhost", "::1", "localhost.localdomain"}
+    ):
+        return internal_base
+
     if configured:
         return configured
 
-    if hostname not in {"127.0.0.1", "localhost", "::1"}:
+    if not is_loopback_host:
         return request_root
 
     fallback = (
@@ -1508,6 +1592,38 @@ def _followup_org_unit_label(unit) -> str:
         or getattr(unit, "name", None)
         or str(getattr(unit, "id", ""))
     ).strip()
+
+
+def _followup_org_level_sort(unit_type: str, label: str) -> int:
+    """Return the report order for one organizational level."""
+    normalized_type = (unit_type or "").strip().upper()
+    normalized_label = " ".join((label or "").split()).casefold()
+    if normalized_type == "ORGANIZATION":
+        return 0
+    if (
+        normalized_type in {
+            "SEC_GEN_ASSIST",
+            "ASSISTANT_GENERAL_SECRETARY",
+            "DEPUTY_GENERAL_SECRETARY",
+            "ASSISTANT",
+            "DEPUTY",
+        }
+        or any(marker in normalized_label for marker in _FOLLOWUP_ASSISTANT_MARKERS)
+    ):
+        return 10
+    if any(marker in normalized_label for marker in _FOLLOWUP_GENERAL_ADMIN_MARKERS):
+        return 20
+    if normalized_type in {"DIRECTORATE", "UNIT", "GENERAL_ADMINISTRATION"}:
+        return 25
+    if normalized_type == "DEPARTMENT":
+        return 30
+    if normalized_type == "SECTION":
+        return 40
+    if normalized_type == "DIVISION":
+        return 50
+    if normalized_type == "TEAM":
+        return 60
+    return 70
 
 
 def _followup_org_parent(unit_type: str, unit):
@@ -1645,7 +1761,7 @@ def _followup_fixed_org_path(employee) -> list[tuple[str, str]]:
     return chain
 
 
-def _followup_dynamic_org_path(employee) -> list[tuple[str, str]]:
+def _followup_dynamic_org_path(employee) -> list[tuple[str, str, int]]:
     """Resolve the newer, custom-depth organizational hierarchy."""
     node = None
     try:
@@ -1664,7 +1780,7 @@ def _followup_dynamic_org_path(employee) -> list[tuple[str, str]]:
         except (TypeError, ValueError):
             node = None
 
-    chain: list[tuple[str, str]] = []
+    chain: list[tuple[str, str, int]] = []
     seen: set[int] = set()
     while node and getattr(node, "id", None) not in seen:
         node_id = int(node.id)
@@ -1672,7 +1788,11 @@ def _followup_dynamic_org_path(employee) -> list[tuple[str, str]]:
         node_type = getattr(getattr(node, "type", None), "code", None) or "ORG"
         label = _followup_org_unit_label(node)
         if label:
-            chain.append((str(node_type).upper(), label))
+            try:
+                sort_order = int(getattr(node, "sort_order", 0) or 0)
+            except (TypeError, ValueError):
+                sort_order = 0
+            chain.append((str(node_type).upper(), label, sort_order))
         parent = getattr(node, "parent", None)
         if not parent and getattr(node, "parent_id", None):
             try:
@@ -1688,24 +1808,40 @@ def _followup_org_context(report: EmployeeFollowupReport) -> dict[str, object]:
     employee = getattr(report, "employee", None)
     dynamic_path = _followup_dynamic_org_path(employee) if employee else []
     path = dynamic_path or (_followup_fixed_org_path(employee) if employee else [])
-    labels = [label for _unit_type, label in path if label]
+    labels = [entry[1] for entry in path if len(entry) > 1 and entry[1]]
     label = " / ".join(labels) or "غير محدد تنظيمياً"
     return {
         "path": labels,
         "label": label,
         "sort_key": tuple(
-            f"{index:03d}:{value.casefold()}"
+            f"{_followup_org_level_sort(path[index][0], value):03d}:"
+            f"{(path[index][2] if len(path[index]) > 2 else 0):04d}:"
+            f"{value.casefold()}"
             for index, value in enumerate(labels)
         ) or ("999:غير محدد تنظيمياً",),
     }
 
 
 def _followup_org_contexts(reports) -> dict[int, dict[str, object]]:
-    return {
-        int(report.id): _followup_org_context(report)
-        for report in reports
-        if getattr(report, "id", None) is not None
-    }
+    contexts = {}
+    employee_contexts = {}
+    for report in reports:
+        report_id = getattr(report, "id", None)
+        if report_id is None:
+            continue
+        employee_id = getattr(report, "employee_user_id", None)
+        try:
+            employee_key = int(employee_id) if employee_id is not None else None
+        except (TypeError, ValueError):
+            employee_key = None
+        if employee_key is not None and employee_key in employee_contexts:
+            context = employee_contexts[employee_key]
+        else:
+            context = _followup_org_context(report)
+            if employee_key is not None:
+                employee_contexts[employee_key] = context
+        contexts[int(report_id)] = context
+    return contexts
 
 
 def _consolidated_followup_reports() -> tuple[list[EmployeeFollowupReport], dict[int, dict[str, object]]]:
@@ -1882,6 +2018,21 @@ def followups_dashboard():
     current_user_id = int(current_user.id)
     own_reports = (
         EmployeeFollowupReport.query
+        .options(
+            load_only(
+                EmployeeFollowupReport.id,
+                EmployeeFollowupReport.employee_user_id,
+                EmployeeFollowupReport.manager_user_id,
+                EmployeeFollowupReport.period_start,
+                EmployeeFollowupReport.period_end,
+                EmployeeFollowupReport.status,
+                EmployeeFollowupReport.reviewed_at,
+                EmployeeFollowupReport.updated_at,
+            ),
+            noload(EmployeeFollowupReport.items),
+            noload(EmployeeFollowupReport.attachments),
+            noload(EmployeeFollowupReport.copy_recipients),
+        )
         .filter(EmployeeFollowupReport.employee_user_id == current_user.id)
         .order_by(EmployeeFollowupReport.period_end.desc(), EmployeeFollowupReport.id.desc())
         .all()
@@ -1890,6 +2041,22 @@ def followups_dashboard():
     if manager_can_review:
         review_candidates = (
             EmployeeFollowupReport.query
+            .options(
+                load_only(
+                    EmployeeFollowupReport.id,
+                    EmployeeFollowupReport.employee_user_id,
+                    EmployeeFollowupReport.manager_user_id,
+                    EmployeeFollowupReport.manager_user_ids,
+                    EmployeeFollowupReport.period_start,
+                    EmployeeFollowupReport.period_end,
+                    EmployeeFollowupReport.status,
+                    EmployeeFollowupReport.submitted_at,
+                    EmployeeFollowupReport.reviewed_at,
+                ),
+                noload(EmployeeFollowupReport.items),
+                noload(EmployeeFollowupReport.attachments),
+                noload(EmployeeFollowupReport.copy_recipients),
+            )
             .filter(
                 or_(
                     EmployeeFollowupReport.manager_user_id == current_user_id,
@@ -1940,15 +2107,10 @@ def followups_dashboard():
         metric_scope_label = "الموظفين"
     else:
         metric_reports = review_reports if manager_can_review else own_reports
-        metric_items = [
-            item
-            for report in metric_reports
-            for item in (report.items or [])
-            if item.is_included
-        ]
-        completed_count = sum(item.status == "COMPLETED" for item in metric_items)
-        incomplete_count = sum(item.status != "COMPLETED" for item in metric_items)
-        total_items = completed_count + incomplete_count
+        completed_count, total_items = _followup_item_counts_for_reports(
+            report.id for report in metric_reports
+        )
+        incomplete_count = max(total_items - completed_count, 0)
         if manager_can_review:
             overdue_count = incomplete_count
             metric_scope_label = "فريقك"
@@ -2075,13 +2237,25 @@ def followups_new():
         or (str(manager_ids[0]) if manager_ids else "")
     )
     manager = _selected_direct_manager(form["manager_user_id"], manager_options)
+    period_start = _parse_date(form["period_start"])
+    period_end = _parse_date(form["period_end"])
+    existing_period_report = None
+    if period_start and period_end and period_end >= period_start:
+        existing_period_report = _followup_period_report(
+            current_user.id,
+            period_start,
+            period_end,
+        )
     if request.method == "POST":
-        period_start = _parse_date(form["period_start"])
-        period_end = _parse_date(form["period_end"])
         if not period_start or not period_end or period_end < period_start:
             flash("يرجى تحديد فترة تقرير صحيحة.", "warning")
         elif manager_options and not manager:
             flash("يرجى اختيار المدير المباشر لتوجيه التقرير عند إرساله للاعتماد.", "warning")
+        elif existing_period_report:
+            flash(
+                "\u064a\u0648\u062c\u062f \u062a\u0642\u0631\u064a\u0631 \u0625\u0646\u062c\u0627\u0632 \u0645\u062d\u0641\u0648\u0638 \u0644\u0647\u0630\u0647 \u0627\u0644\u0641\u062a\u0631\u0629. \u0627\u062d\u0630\u0641 \u0627\u0644\u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0642\u062f\u064a\u0645 \u0623\u0648\u0644\u0627\u064b \u0644\u0625\u0646\u0634\u0627\u0621 \u062a\u0642\u0631\u064a\u0631 \u062c\u062f\u064a\u062f.",
+                "warning",
+            )
         else:
             report_manager_ids = (
                 manager_ids
@@ -2099,22 +2273,48 @@ def followups_new():
                 period_end=period_end,
                 status="DRAFT",
             )
-            db.session.add(report)
-            db.session.flush()
-            extracted_count = (
-                _extract_completed_meetings(report)
-                + _extract_completed_meeting_tasks(report)
-                + _extract_workflow_accomplishments(report)
-            )
-            db.session.commit()
-            flash(f"تم إنشاء التقرير وإضافة {extracted_count} بند تلقائي من أعمال النظام.", "success")
-            return redirect(url_for("portal.followups_view", report_id=report.id))
+            try:
+                db.session.add(report)
+                db.session.flush()
+                extracted_count = (
+                    _extract_completed_meetings(report)
+                    + _extract_completed_meeting_tasks(report)
+                    + _extract_workflow_accomplishments(report)
+                )
+                db.session.commit()
+            except IntegrityError:
+                # The unique database constraint closes the race where two
+                # browser requests pass the application-level check together.
+                db.session.rollback()
+                existing_period_report = _followup_period_report(
+                    current_user.id,
+                    period_start,
+                    period_end,
+                )
+                if not existing_period_report:
+                    current_app.logger.exception(
+                        "Failed to create followup report for %s",
+                        current_user.id,
+                    )
+                    flash(
+                        "\u062a\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0625\u0646\u062c\u0627\u0632. \u062d\u0627\u0648\u0644 \u0645\u0631\u0629 \u0623\u062e\u0631\u0649.",
+                        "danger",
+                    )
+                else:
+                    flash(
+                        "\u064a\u0648\u062c\u062f \u062a\u0642\u0631\u064a\u0631 \u0625\u0646\u062c\u0627\u0632 \u0645\u062d\u0641\u0648\u0638 \u0644\u0647\u0630\u0647 \u0627\u0644\u0641\u062a\u0631\u0629. \u0627\u062d\u0630\u0641 \u0627\u0644\u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0642\u062f\u064a\u0645 \u0623\u0648\u0644\u0627\u064b \u0644\u0625\u0646\u0634\u0627\u0621 \u062a\u0642\u0631\u064a\u0631 \u062c\u062f\u064a\u062f.",
+                        "warning",
+                    )
+            else:
+                flash(f"تم إنشاء التقرير وإضافة {extracted_count} بند تلقائي من أعمال النظام.", "success")
+                return redirect(url_for("portal.followups_view", report_id=report.id))
 
     return render_template(
         "portal/followups/new.html",
         form=form,
         manager=manager,
         manager_options=manager_options,
+        existing_period_report=existing_period_report,
     )
 
 
@@ -2123,22 +2323,23 @@ def followups_new():
 def followups_view(report_id: int):
     _require_followups_access()
     report, access_level = _get_report_or_abort(report_id)
-    # Meeting work can become reportable after the report was created. Refresh
-    # it on every report view so older reports stay current. Explicit meeting
-    # exclusions are preserved by the synchronisers.
-    try:
-        synchronized_items = (
-            _extract_completed_meetings(report)
-            + _extract_completed_meeting_tasks(report)
-        )
-        if synchronized_items:
-            db.session.commit()
-    except Exception:
-        db.session.rollback()
-        current_app.logger.exception(
-            "Failed to synchronise meeting tasks for followup %s",
-            report_id,
-        )
+    # Meeting work can become reportable after the report was created. Only
+    # refresh while the employee is editing; manager/secretary read views
+    # should remain read-only and must not run two extraction scans.
+    if access_level == "employee" and report.status in {"DRAFT", "NEEDS_REVISION"}:
+        try:
+            synchronized_items = (
+                _extract_completed_meetings(report)
+                + _extract_completed_meeting_tasks(report)
+            )
+            if synchronized_items:
+                db.session.commit()
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception(
+                "Failed to synchronise meeting tasks for followup %s",
+                report_id,
+            )
     # Keep the super-admin decision form visible even if the super admin is
     # also the employee who owns this particular report.
     can_edit = _employee_can_edit(report) and access_level != "super_admin"

@@ -252,6 +252,42 @@ class FollowupFlowTests(unittest.TestCase):
         self.assertEqual(employee_view.status_code, 200)
         self.assertIn("تمت مراجعة التقرير بتاريخ".encode("utf-8"), employee_view.data)
 
+    def test_employee_cannot_duplicate_a_report_period_until_old_report_is_deleted(self):
+        report_data = {
+            "period_start": "2026-09-01",
+            "period_end": "2026-09-05",
+        }
+
+        first = self.employee_client.post("/portal/followups/new", data=report_data)
+        self.assertEqual(first.status_code, 302)
+
+        duplicate = self.employee_client.post("/portal/followups/new", data=report_data)
+        self.assertEqual(duplicate.status_code, 200)
+
+        with self.app.app_context():
+            reports = EmployeeFollowupReport.query.filter_by(
+                employee_user_id=self.employee_id,
+                period_start=date(2026, 9, 1),
+                period_end=date(2026, 9, 5),
+            ).all()
+            self.assertEqual(len(reports), 1)
+            report_id = reports[0].id
+
+        deleted = self.employee_client.post(f"/portal/followups/{report_id}/delete")
+        self.assertEqual(deleted.status_code, 302)
+
+        second = self.employee_client.post("/portal/followups/new", data=report_data)
+        self.assertEqual(second.status_code, 302)
+        with self.app.app_context():
+            self.assertEqual(
+                EmployeeFollowupReport.query.filter_by(
+                    employee_user_id=self.employee_id,
+                    period_start=date(2026, 9, 1),
+                    period_end=date(2026, 9, 5),
+                ).count(),
+                1,
+            )
+
     def test_manager_approval_notifies_secretary_and_secretary_sees_approved_reports(self):
         with self.app.app_context():
             secretary = User(
@@ -944,6 +980,15 @@ class FollowupFlowTests(unittest.TestCase):
                 self.assertEqual(
                     _followup_public_base_url(),
                     "http://masar.plo.ps",
+                )
+
+            with self.app.test_request_context(
+                "/portal/followups/1",
+                base_url="http://127.0.0.1",
+            ):
+                self.assertEqual(
+                    _followup_public_base_url(),
+                    "http://10.10.10.204",
                 )
         finally:
             self.app.config.update(old_config)

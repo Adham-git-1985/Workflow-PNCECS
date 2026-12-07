@@ -9,6 +9,13 @@
     <div class="card-body p-4">
       <h1 class="h4 mb-2">تقرير إنجاز جديد</h1>
       <p class="text-muted">سيتم استخراج المهام المنجزة المرتبطة باجتماعاتك ضمن الفترة المحددة، ويمكنك إضافة أو تعديل البنود لاحقاً.</p>
+      {% if existing_period_report %}
+        <div class="alert alert-warning" role="alert">
+          <i class="bi bi-exclamation-triangle"></i>
+          يوجد تقرير إنجاز محفوظ للفترة نفسها. احذف التقرير القديم أولاً لإنشاء تقرير جديد.
+          <a class="alert-link" href="{{ url_for('portal.followups_view', report_id=existing_period_report.id) }}">فتح التقرير القديم</a>
+        </div>
+      {% endif %}
       <form method="post" class="row g-3">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="col-md-6"><label class="form-label">من تاريخ</label><input class="form-control" name="period_start" type="date" required value="{{ form.period_start }}"></div>
