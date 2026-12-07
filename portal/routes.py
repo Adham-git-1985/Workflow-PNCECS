@@ -50716,6 +50716,14 @@ def _portal_perm_presets_load() -> tuple[dict, dict]:
             presets_extra.update(extra_override)
         return presets_main, presets_extra
     except Exception:
+        # A schema mismatch (for example, an older deployment without the
+        # preset table) leaves the scoped SQLAlchemy session in a failed
+        # transaction. Roll it back before the layout or the next query uses
+        # the same session; otherwise a recoverable fallback can become a 500.
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
         return presets_main, presets_extra
 
 
@@ -50955,7 +50963,16 @@ def _portal_discover_system_permission_refs() -> dict:
     # 2) Scan python sources for explicit checks
     try:
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-        exclude_dirs = {".git", "__pycache__", "venv", ".venv", "env", "node_modules", "static", "migrations", "uploads", "instance"}
+        # The catalog is meant to describe runtime permission checks. Do not
+        # walk tests, documentation, build artifacts, or local tooling on the
+        # request path; those directories can be large and are not part of the
+        # deployed permission surface.
+        exclude_dirs = {
+            ".git", "__pycache__", "venv", ".venv", "env", "node_modules",
+            "static", "migrations", "uploads", "instance", "tests", "test",
+            "docs", "scripts", "tools", "tmp", "output", "outputs", "assets",
+            "seed_excels", "seed excels2",
+        }
         patterns = [
             (re.compile(r"has_role_perm\(\s*['\"]([A-Za-z0-9_]+)['\"]\s*\)"), "has_role_perm"),
             (re.compile(r"role_perm_required\(\s*['\"]([A-Za-z0-9_]+)['\"]\s*\)"), "role_perm_required"),
@@ -51030,6 +51047,12 @@ def portal_admin_permissions_catalog():
             if kk and kk not in portal_keys and kk not in hidden_portal_keys:
                 system_keys.setdefault(kk, set()).add("database:UserPermission")
     except Exception:
+        # Keep a failed optional catalog lookup from poisoning the request's
+        # SQLAlchemy session and turning the fallback page into a 500.
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
         pass
 
     system_items = [

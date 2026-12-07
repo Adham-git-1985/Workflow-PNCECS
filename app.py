@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 import io
 import os
 import time
+import threading
 from flask import session
 import logging
 
@@ -1747,6 +1748,7 @@ def _ensure_runtime_schema():
 
             # HR leave requests: optional external leave fields
             for col, ctype in [
+                ("covering_employee_name", "VARCHAR(200)"),
                 ("travel_country", "TEXT"),
                 ("travel_city", "TEXT"),
                 ("travel_address", "TEXT"),
@@ -2674,16 +2676,28 @@ try:
         if _jobs_started:
             return
         _jobs_started = True
-        # Start email delivery first and isolate every worker.  A failure in
-        # an unrelated maintenance/alerts worker must not prevent the
-        # attendance report scheduler from starting in a long-lived WSGI
-        # process.
-        for job_name, starter in _background_jobs:
-            try:
-                starter(app)
-            except Exception:
-                # Keep serving even if one background job fails.
-                app.logger.exception("Failed to start %s background job", job_name)
+        # Start the workers outside the request path. Some workers perform an
+        # initial database read immediately after their thread is created; if
+        # they are launched synchronously here, the first page can wait on
+        # SQLite locks before it is rendered. The short grace period also
+        # ensures the first response has left the request transaction before
+        # the workers touch the database.
+        def _launch_background_jobs():
+            # Start email delivery first and isolate every worker. A failure
+            # in an unrelated maintenance/alerts worker must not prevent the
+            # attendance report scheduler from starting in a long-lived WSGI
+            # process.
+            for job_name, starter in _background_jobs:
+                try:
+                    starter(app)
+                except Exception:
+                    # Keep serving even if one background job fails.
+                    app.logger.exception("Failed to start %s background job", job_name)
+
+        starter_thread = threading.Timer(1.0, _launch_background_jobs)
+        starter_thread.daemon = True
+        starter_thread.name = "BackgroundJobsStarter"
+        starter_thread.start()
 
     @app.before_request
     def _start_jobs_once():
