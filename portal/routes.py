@@ -51575,6 +51575,29 @@ def _portal_perm_presets_normalize(presets_map: dict) -> dict:
     return out
 
 
+def _portal_perm_presets_ensure_table() -> None:
+    """Create the optional presets table when an older database lacks it.
+
+    Permission presets are an additive feature.  Some deployments skip the
+    application's runtime schema sync, so the first request must not fail just
+    because this table has not been created yet.  ``checkfirst`` keeps this
+    harmless for databases that already have the table.
+    """
+    try:
+        from models import PortalPermissionPreset
+
+        PortalPermissionPreset.__table__.create(bind=db.engine, checkfirst=True)
+    except Exception:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        current_app.logger.warning(
+            "Unable to ensure portal permission preset table; using defaults",
+            exc_info=True,
+        )
+
+
 def _portal_perm_presets_load() -> tuple[dict, dict]:
     """Load presets from SystemSetting (if any), otherwise return defaults.
 
@@ -51589,6 +51612,7 @@ def _portal_perm_presets_load() -> tuple[dict, dict]:
     presets_extra = dict(defaults_extra)
 
     try:
+        _portal_perm_presets_ensure_table()
         from models import PortalPermissionPreset
 
         rows = (
@@ -51640,12 +51664,16 @@ def _portal_perm_presets_load() -> tuple[dict, dict]:
     except Exception:
         # A schema mismatch (for example, an older deployment without the
         # preset table) leaves the scoped SQLAlchemy session in a failed
-        # transaction. Roll it back before the layout or the next query uses
+        # transaction.  Roll it back before the layout or the next query uses
         # the same session; otherwise a recoverable fallback can become a 500.
         try:
             db.session.rollback()
         except Exception:
             pass
+        current_app.logger.warning(
+            "Unable to load portal permission presets; using defaults",
+            exc_info=True,
+        )
         return presets_main, presets_extra
 
 
@@ -51662,6 +51690,7 @@ def portal_admin_permission_presets():
     }
 
     if request.method == "POST":
+        _portal_perm_presets_ensure_table()
         action = (request.form.get("action") or "save").strip().lower()
 
         from models import PortalPermissionPreset
