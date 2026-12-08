@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from unittest.mock import patch
 
 from flask import Flask
+from werkzeug.exceptions import Forbidden
 
 from extensions import db
 from models import (
@@ -109,6 +110,11 @@ class WeeklyScheduleWorkflowTests(unittest.TestCase):
         db.session.flush()
         db.session.add_all((
             EmployeeFile(user_id=self.employee.id, direct_manager_user_id=self.manager.id),
+            UserPermission(
+                user_id=self.employee.id,
+                key="HR_ATTENDANCE_SCHEDULE_CHANGE",
+                is_allowed=True,
+            ),
             SystemSetting(key="HR_WEEKLY_HOLIDAYS_MASK", value="0"),
             SystemSetting(key="HR_DEFAULT_SCHEDULE_ID", value=str(self.schedule.id)),
         ))
@@ -196,6 +202,11 @@ class WeeklyScheduleWorkflowTests(unittest.TestCase):
             user_id=employee.id,
             direct_manager_user_id=self.manager.id,
         ))
+        db.session.add(UserPermission(
+            user_id=employee.id,
+            key="HR_ATTENDANCE_SCHEDULE_CHANGE",
+            is_allowed=True,
+        ))
         db.session.commit()
         return employee
 
@@ -211,6 +222,11 @@ class WeeklyScheduleWorkflowTests(unittest.TestCase):
         db.session.add(EmployeeFile(
             user_id=self.hr.id,
             direct_manager_user_id=self.manager.id,
+        ))
+        db.session.add(UserPermission(
+            user_id=self.hr.id,
+            key="HR_ATTENDANCE_SCHEDULE_CHANGE",
+            is_allowed=True,
         ))
         db.session.commit()
         period_start = self._future_period_start()
@@ -247,6 +263,27 @@ class WeeklyScheduleWorkflowTests(unittest.TestCase):
             next(day for day in change.days if day.work_date == changed_day.isoformat()).note,
             "ملاحظة خاصة بالدوام",
         )
+
+    def test_employee_schedule_change_can_be_disabled_per_user(self):
+        permission = UserPermission.query.filter_by(
+            user_id=self.employee.id,
+            key="HR_ATTENDANCE_SCHEDULE_CHANGE",
+        ).one()
+        permission.is_allowed = False
+        db.session.commit()
+
+        period_start = self._future_period_start()
+        context = self._view_context(self.employee, self.employee, period_start)
+        self.assertFalse(context["employee_schedule_change_allowed"])
+        self.assertFalse(context["employee_can_request"])
+        self.assertFalse(context["can_edit_days"])
+
+        with self.assertRaises(Forbidden):
+            self._post(self.employee, {
+                "target_user_id": str(self.employee.id),
+                "period_start": period_start.isoformat(),
+                "action": "request_change",
+            })
 
     def test_hr_publishes_baseline_and_employee_request_is_not_effective_before_final_approval(self):
         period_start = self._future_period_start()

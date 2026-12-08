@@ -539,6 +539,7 @@ HR_READ = "HR_READ"
 HR_ATT_READ = "HR_ATTENDANCE_READ"
 HR_ATT_CREATE = "HR_ATTENDANCE_CREATE"
 HR_ATT_EDIT = "HR_ATTENDANCE_EDIT"
+HR_ATT_SCHEDULE_CHANGE = "HR_ATTENDANCE_SCHEDULE_CHANGE"
 HR_ATT_EDIT_APPROVE = "HR_ATTENDANCE_EDIT_APPROVE"
 HR_ATT_EXPORT = "HR_ATTENDANCE_EXPORT"
 HR_ATT_EMAIL_MANAGE = "HR_ATTENDANCE_REPORTS_MANAGE"
@@ -11512,6 +11513,7 @@ def _import_employee_timeclock(stream, *, mode: str, user):
         if not emp:
             emp = EmployeeFile(user_id=u.id, created_at=datetime.utcnow(), updated_at=datetime.utcnow())
             db.session.add(emp)
+        _attendance_schedule_ensure_employee_permission(u.id)
 
         emp.timeclock_code = code
         emp.updated_at = datetime.utcnow()
@@ -23376,6 +23378,46 @@ def _attendance_schedule_is_hr_manager(user=None) -> bool:
         return False
 
 
+def _attendance_schedule_employee_can_request(user=None) -> bool:
+    """Return whether an employee may submit or cancel their own schedule request.
+
+    Schedule changes are intentionally user-scoped.  Administrative/approval
+    roles continue to use the workflow's hierarchy checks; this permission
+    only controls the employee self-service request actions.
+    """
+    selected_user = user or current_user
+    try:
+        return bool(selected_user.has_perm(HR_ATT_SCHEDULE_CHANGE))
+    except Exception:
+        return False
+
+
+def _attendance_schedule_ensure_employee_permission(user_id) -> None:
+    """Create the default self-service grant without overriding a deny."""
+    try:
+        normalized_user_id = int(user_id)
+    except (TypeError, ValueError):
+        return
+    if normalized_user_id <= 0:
+        return
+    try:
+        row = UserPermission.query.filter_by(
+            user_id=normalized_user_id,
+            key=HR_ATT_SCHEDULE_CHANGE,
+        ).first()
+        if row is None:
+            db.session.add(
+                UserPermission(
+                    user_id=normalized_user_id,
+                    key=HR_ATT_SCHEDULE_CHANGE,
+                    is_allowed=True,
+                )
+            )
+    except Exception:
+        # Permission seeding must never prevent an employee file save.
+        pass
+
+
 def _attendance_schedule_can_edit_past_days(user=None) -> bool:
     """Only system administrators may alter attendance dates before today."""
     selected_user = user or current_user
@@ -24855,13 +24897,20 @@ def hr_work_schedule():
         is_change_request
         and plan.status in _ATTENDANCE_SCHEDULE_CANCELABLE_CHANGE_REQUEST_STATUSES
     )
-    employee_can_request = editor_mode == "EMPLOYEE" and (
-        not plan
-        or plan.status in (ATTENDANCE_SCHEDULE_PUBLISHED_STATUSES | {"REJECTED", "CANCELLED"})
-        or (is_change_request and plan.status == "DRAFT")
+    employee_schedule_change_allowed = _attendance_schedule_employee_can_request(target_user)
+    employee_can_request = (
+        editor_mode == "EMPLOYEE"
+        and employee_schedule_change_allowed
+        and (
+            not plan
+            or plan.status in (ATTENDANCE_SCHEDULE_PUBLISHED_STATUSES | {"REJECTED", "CANCELLED"})
+            or (is_change_request and plan.status == "DRAFT")
+        )
     )
     employee_can_cancel = bool(
-        editor_mode == "EMPLOYEE" and employee_change_request_is_open
+        editor_mode == "EMPLOYEE"
+        and employee_schedule_change_allowed
+        and employee_change_request_is_open
     )
     active_plan_for_view = (
         plan
@@ -24905,6 +24954,7 @@ def hr_work_schedule():
         can_edit_days=can_edit_days,
         employee_can_request=employee_can_request,
         employee_can_cancel=employee_can_cancel,
+        employee_schedule_change_allowed=employee_schedule_change_allowed,
         employee_change_request_is_open=employee_change_request_is_open,
         active_plan_for_view=active_plan_for_view,
         is_hr_manager=is_hr_manager,
@@ -24983,6 +25033,7 @@ def _attendance_schedule_update_weekly_workflow():
     visible_report_ids = {int(user.id) for user in visible_reports}
     is_super_admin = _attendance_schedule_is_super_admin()
     is_hr_manager = _attendance_schedule_is_hr_manager()
+    employee_schedule_change_allowed = _attendance_schedule_employee_can_request(target_user)
     can_edit_past_days = _attendance_schedule_can_edit_past_days()
     is_final_approver = _attendance_schedule_is_final_approver()
     is_general_director = _attendance_schedule_is_general_director()
@@ -24995,7 +25046,11 @@ def _attendance_schedule_update_weekly_workflow():
         # This is important for users such as Administrative Affairs staff
         # who are also regular employees of the organization.
         editor_mode = "EMPLOYEE"
-        allowed_actions = {"request_change", "cancel_change"}
+        allowed_actions = (
+            {"request_change", "cancel_change"}
+            if employee_schedule_change_allowed
+            else set()
+        )
     elif review_stage == "MANAGER":
         editor_mode = "MANAGER"
         allowed_actions = {"manager_approve", "manager_reject"}
@@ -34942,6 +34997,7 @@ def hr_employee_file(user_id: int):
         if not emp_file:
             emp_file = EmployeeFile(user_id=user_id, created_at=datetime.utcnow(), updated_at=datetime.utcnow())
             db.session.add(emp_file)
+        _attendance_schedule_ensure_employee_permission(user_id)
 
         # --- attendance mapping (timeclock) ---
         tc = _to_str(request.form.get("timeclock_code"))
@@ -51725,6 +51781,7 @@ def _portal_perm_presets_defaults():
         "WORKFLOW_DASHBOARD_READ",
         HR_READ,
         HR_ATT_READ,
+        HR_ATT_SCHEDULE_CHANGE,
         HR_REQUESTS_READ,
         HR_REQUESTS_CREATE,
         HR_SS_READ,
@@ -52389,6 +52446,9 @@ def portal_admin_permissions():
         for permission in permissions
         if permission.user_only
     }
+    editable_non_user_only_keys = tuple(
+        key for key in editable_portal_keys if key not in user_only_portal_keys
+    )
 
     scope = (request.args.get("scope") or request.form.get("scope") or "role").strip().lower()
     if scope not in ("role", "user"):
@@ -52650,15 +52710,26 @@ def portal_admin_permissions():
             flash("المستخدم غير موجود.", "danger")
             return redirect(url_for("portal.portal_admin_permissions", scope="user", q=q))
 
-        # Delete only portal permissions (leave other user permissions intact)
-        UserPermission.query \
-            .filter(UserPermission.user_id == uid) \
-            .filter(UserPermission.key.in_(editable_portal_keys)) \
-            .delete(synchronize_session=False)
+        # Delete ordinary portal permissions (leave other user permissions
+        # intact). User-only permissions are soft toggles: keep an explicit
+        # false row so a startup seed cannot silently re-enable a user's deny.
+        if editable_non_user_only_keys:
+            UserPermission.query \
+                .filter(UserPermission.user_id == uid) \
+                .filter(UserPermission.key.in_(editable_non_user_only_keys)) \
+                .delete(synchronize_session=False)
 
         for p in perms:
-            if p in editable_portal_keys:
+            if p in editable_non_user_only_keys:
                 db.session.add(UserPermission(user_id=uid, key=p, is_allowed=True))
+
+        for p in user_only_portal_keys:
+            row = UserPermission.query.filter_by(user_id=uid, key=p).first()
+            allowed = p in perms
+            if row is None:
+                db.session.add(UserPermission(user_id=uid, key=p, is_allowed=allowed))
+            else:
+                row.is_allowed = allowed
 
         db.session.commit()
 

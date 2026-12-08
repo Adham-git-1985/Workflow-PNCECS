@@ -173,6 +173,13 @@ PERMS: Dict[str, List[PermDef]] = {
         PermDef("HR_ATTENDANCE_READ", "عرض الدوام", "عرض دفعات/أحداث الدوام وتقاريرها.", module="HR_ATTENDANCE"),
         PermDef("HR_ATTENDANCE_CREATE", "استيراد الدوام", "استيراد بيانات ساعة الدوام (يدوي/تلقائي لاحقًا).", module="HR_ATTENDANCE"),
         PermDef("HR_ATTENDANCE_EDIT", "تعديل الدوام", "تقديم تعديل يدوي للحضور أو الانصراف. لا يصبح نافذاً قبل اعتماده.", module="HR_ATTENDANCE"),
+        PermDef(
+            "HR_ATTENDANCE_SCHEDULE_CHANGE",
+            "طلب تغيير جدول الدوام",
+            "السماح للموظف بتعديل نمط جدول دوامه وإرسال طلب التغيير للاعتماد.",
+            module="HR_ATTENDANCE",
+            user_only=True,
+        ),
         PermDef("HR_ATTENDANCE_EDIT_APPROVE", "اعتماد تعديل الدوام", "اعتماد أو رفض تعديلات الدوام اليدوية المقدمة؛ التعديل المعتمد فقط يؤثر في الملخص اليومي.", module="HR_ATTENDANCE"),
         PermDef("HR_ATTENDANCE_EXPORT", "تصدير الدوام", "تصدير الدوام PDF/Excel.", module="HR_ATTENDANCE"),
         PermDef("HR_ATTENDANCE_DEDUCTIONS_MANAGE", "إدارة خصم المغادرات من الإجازات", "إنشاء ومعاينة واعتماد وتصحيح خصومات الإجازات الشهرية.", module="HR_ATTENDANCE_DEDUCTIONS"),

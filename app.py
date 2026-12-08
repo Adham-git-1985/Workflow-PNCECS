@@ -2537,6 +2537,47 @@ def _ensure_runtime_schema():
                     db.session.rollback()
                 except Exception:
                     pass
+
+            # Employee self-service schedule changes used to be implicit.
+            # Seed the new per-user grant for existing employee files once,
+            # while preserving an administrator's explicit deny.
+            try:
+                from models import EmployeeFile, UserPermission
+
+                permission_key = "HR_ATTENDANCE_SCHEDULE_CHANGE"
+                employee_user_ids = {
+                    int(user_id)
+                    for (user_id,) in EmployeeFile.query.with_entities(EmployeeFile.user_id).all()
+                    if user_id
+                }
+                existing_user_ids = set()
+                if employee_user_ids:
+                    existing_user_ids = {
+                        int(user_id)
+                        for (user_id,) in UserPermission.query.with_entities(UserPermission.user_id).filter(
+                            UserPermission.key == permission_key,
+                            UserPermission.user_id.in_(sorted(employee_user_ids)),
+                        ).all()
+                        if user_id
+                    }
+                changed = 0
+                for user_id in sorted(employee_user_ids.difference(existing_user_ids)):
+                    db.session.add(
+                        UserPermission(
+                            user_id=user_id,
+                            key=permission_key,
+                            is_allowed=True,
+                        )
+                    )
+                    changed += 1
+                if changed:
+                    db.session.commit()
+                    logger.info("Seeded %s for %s employee files", permission_key, changed)
+            except Exception:
+                try:
+                    db.session.rollback()
+                except Exception:
+                    pass
     except Exception:
         # do not block app startup
         try:
