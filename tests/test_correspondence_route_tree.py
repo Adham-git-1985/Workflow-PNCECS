@@ -3,7 +3,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from portal.routes import _corr_normalize_route_tree, _corr_workflow_runtime_steps
+from portal.routes import (
+    _corr_normalize_route_tree,
+    _corr_workflow_runtime_steps,
+    _corr_workflow_target_options,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -127,6 +131,21 @@ class CorrespondenceRouteTreeTests(unittest.TestCase):
         self.assertEqual(routed_step["approver_directorate_id"], 5)
         self.assertIsNone(routed_step["approver_user_id"])
         self.assertIn("الإدارة العامة للشؤون الإدارية والمالية", routed_step["label"])
+
+    def test_workflow_target_picker_prioritizes_organizational_targets(self):
+        options = [
+            {"kind": "USER", "id": 9, "label": "موظف"},
+            {"kind": "DEPARTMENT", "id": 4, "label": "دائرة التربية (دائرة)"},
+            {"kind": "DIRECTORATE", "id": 3, "label": "الإدارة العامة المتخصصة (إدارة)"},
+            {"kind": "ORG", "id": 1, "label": "منظمة"},
+        ]
+
+        result = _corr_workflow_target_options(options)
+
+        self.assertEqual(
+            [(row["kind"], row["id"]) for row in result],
+            [("DIRECTORATE", 3), ("DEPARTMENT", 4), ("USER", 9)],
+        )
 
 
 if __name__ == "__main__":

@@ -46758,6 +46758,65 @@ def _corr_competence_options() -> list[dict]:
     return options
 
 
+_CORR_WORKFLOW_TARGET_KINDS = {
+    "DIRECTORATE",
+    "DEPARTMENT",
+    "UNIT",
+    "SECTION",
+    "DIVISION",
+    "ORG_NODE",
+    "USER",
+}
+_CORR_WORKFLOW_TARGET_PRIORITY = {
+    # The Secretariat-to-departments route is selected by an organizational
+    # target. Keep those choices at the top of the bounded picker instead of
+    # burying them after the complete user list.
+    "DIRECTORATE": 0,
+    "DEPARTMENT": 1,
+    "UNIT": 2,
+    "SECTION": 3,
+    "DIVISION": 4,
+    "ORG_NODE": 5,
+    "USER": 6,
+}
+
+
+def _corr_workflow_target_options(options: list[dict] | None = None) -> list[dict]:
+    """Order valid workflow targets for the correspondence route picker.
+
+    Correspondence procedure actions need the complete competence list, but
+    the workflow-start picker is most often used for the Secretariat route,
+    whose target is an administration or a department. The previous shared
+    order placed users first, so the organizational targets were effectively
+    hidden below the picker's scroll area. Keep every supported target while
+    putting administrations and departments first.
+    """
+    candidates = options if options is not None else _corr_competence_options()
+
+    def sort_key(option: dict) -> tuple[int, str, int]:
+        kind = str(option.get("kind") or "").strip().upper()
+        try:
+            option_id = int(option.get("id") or 0)
+        except (TypeError, ValueError):
+            option_id = 0
+        return (
+            _CORR_WORKFLOW_TARGET_PRIORITY.get(kind, 99),
+            str(option.get("label") or "").casefold(),
+            option_id,
+        )
+
+    return sorted(
+        (
+            option
+            for option in (candidates or [])
+            if str(option.get("kind") or "").strip().upper()
+            in _CORR_WORKFLOW_TARGET_KINDS
+            and option.get("id")
+        ),
+        key=sort_key,
+    )
+
+
 def _corr_job_rank(title: str | None) -> int:
     """Sort people in the administrative order used by the procedure guide."""
     normalized = re.sub(r"\s+", " ", (title or "").strip().lower())
@@ -47403,6 +47462,7 @@ def _corr_procedure_context(kind: str, item) -> dict:
     )
     movements = movements_query.order_by(CorrMovement.created_at.desc(), CorrMovement.id.desc()).limit(150).all()
     assignment_task = _corr_assignment_task_context(kind, item)
+    competence_options = _corr_competence_options()
     return {
         "corr_kind": kind,
         "corr_movements": movements,
@@ -47411,7 +47471,8 @@ def _corr_procedure_context(kind: str, item) -> dict:
         "corr_action_options": [
             (action, CORR_ACTION_LABELS[action]) for action in _CORR_USER_ACTIONS
         ],
-        "corr_competence_options": _corr_competence_options(),
+        "corr_competence_options": competence_options,
+        "corr_workflow_target_options": _corr_workflow_target_options(competence_options),
         "corr_target_selected": _corr_target_selected_value(item),
         "corr_authorized_users": _corr_authorized_users(item),
         "corr_authorized_user_ids": _corr_authorized_user_ids(item),
