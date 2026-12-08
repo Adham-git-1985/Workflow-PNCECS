@@ -9356,7 +9356,9 @@ def meeting_update_participants(meeting_id: int):
     )
     db.session.commit()
     flash("تم تحديث المشاركين.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    # ``commit()`` expires ORM instances by default. Use the route argument
+    # so the redirect cannot trigger a refresh of the action-loader graph.
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/permissions", methods=["POST"])

@@ -184,6 +184,28 @@ class MeetingVisibilityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         send_reminders.assert_not_called()
 
+    def test_participant_update_redirects_without_refreshing_expired_meeting(self):
+        client = self.app.test_client()
+        self._login(client, self.organizer.id)
+
+        response = client.post(
+            f"/portal/meetings/{self.meeting.id}/participants",
+            data={"participant_ids": [str(self.invitee.id)]},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"],
+            f"/portal/meetings/{self.meeting.id}",
+        )
+        participant_ids = {
+            participant.user_id
+            for participant in PortalMeetingParticipant.query.filter_by(
+                meeting_id=self.meeting.id,
+            ).all()
+        }
+        self.assertEqual(participant_ids, {self.organizer.id, self.invitee.id})
+
     def test_tasks_do_not_grant_access_or_notify_uninvited_users(self):
         client = self.app.test_client()
 
