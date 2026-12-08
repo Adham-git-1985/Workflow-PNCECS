@@ -1443,6 +1443,16 @@ class FollowupFlowTests(unittest.TestCase):
                 ).count(),
                 1,
             )
+            reminder_messages = [
+                notification.message
+                for notification in Notification.query.filter_by(event_key=event_prefix).all()
+            ]
+            self.assertTrue(reminder_messages)
+            for message in reminder_messages:
+                self.assertIn("Employee", message)
+                self.assertIn("2026-10-01", message)
+                self.assertIn("2026-10-05", message)
+                self.assertIn(f"#{report_id}", message)
             self.assertEqual(NotificationEmailDelivery.query.count(), 0)
 
             # A genuinely new local day may produce one new reminder.

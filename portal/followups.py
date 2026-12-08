@@ -362,6 +362,41 @@ def _display_user(user: User | None) -> str:
     return (getattr(user, "full_name", "") or getattr(user, "email", "") or f"#{user.id}").strip()
 
 
+def _followup_employee_labels(reports) -> dict[int, str]:
+    """Resolve employee labels for reminder messages with one set-based query."""
+    employee_ids = {
+        int(report.employee_user_id)
+        for report in reports or []
+        if getattr(report, "employee_user_id", None)
+    }
+    if not employee_ids:
+        return {}
+
+    employees = (
+        User.query
+        .options(
+            load_only(User.id, User.name, User.username, User.email),
+            noload("*"),
+        )
+        .filter(User.id.in_(employee_ids))
+        .all()
+    )
+    labels = {int(employee.id): _display_user(employee) for employee in employees}
+    return {
+        employee_id: labels.get(employee_id, f"الموظف #{employee_id}")
+        for employee_id in employee_ids
+    }
+
+
+def _followup_period_label(report: EmployeeFollowupReport) -> str:
+    """Return the report period in a compact, unambiguous form."""
+    period_start = getattr(report, "period_start", None)
+    period_end = getattr(report, "period_end", None)
+    if period_start and period_end:
+        return f"من {period_start.isoformat()} إلى {period_end.isoformat()}"
+    return "للفترة غير المحددة"
+
+
 def _followup_manager_ids(report: EmployeeFollowupReport) -> list[int]:
     """Return the managers captured for a report, with legacy fallback."""
     raw = (getattr(report, "manager_user_ids", None) or "").strip()
@@ -2252,6 +2287,8 @@ def send_followup_reminders(
             EmployeeFollowupReport.employee_user_id,
             EmployeeFollowupReport.manager_user_id,
             EmployeeFollowupReport.manager_user_ids,
+            EmployeeFollowupReport.period_start,
+            EmployeeFollowupReport.period_end,
             EmployeeFollowupReport.last_employee_reminder_at,
             EmployeeFollowupReport.last_manager_reminder_at,
         ),
@@ -2268,22 +2305,6 @@ def send_followup_reminders(
         )
         .all()
     )
-    for report in draft_reports:
-        last_reminder = to_local_time(report.last_employee_reminder_at)
-        if last_reminder and last_reminder.date() == current_day:
-            continue
-        created = _notify(
-            [report.employee_user_id],
-            "تذكير: تقرير الإنجاز يقترب موعده، يرجى مراجعته وإرساله للمدير.",
-            "REMINDER",
-            report,
-            event_key=f"followup-reminder:employee:{report.id}:{current_day.isoformat()}",
-            created_at=now,
-        )
-        report.last_employee_reminder_at = now
-        changed = True
-        sent += int(bool(created))
-
     pending_reports = (
         EmployeeFollowupReport.query
         .options(*reminder_load_options)
@@ -2295,6 +2316,27 @@ def send_followup_reminders(
         )
         .all()
     )
+    employee_labels = _followup_employee_labels(draft_reports + pending_reports)
+
+    for report in draft_reports:
+        last_reminder = to_local_time(report.last_employee_reminder_at)
+        if last_reminder and last_reminder.date() == current_day:
+            continue
+        created = _notify(
+            [report.employee_user_id],
+            (
+                f"تذكير: تقرير إنجازك {_followup_period_label(report)} "
+                f"(رقم التقرير #{report.id}) يقترب موعده؛ يرجى مراجعته وإرساله للمدير."
+            ),
+            "REMINDER",
+            report,
+            event_key=f"followup-reminder:employee:{report.id}:{current_day.isoformat()}",
+            created_at=now,
+        )
+        report.last_employee_reminder_at = now
+        changed = True
+        sent += int(bool(created))
+
     for report in pending_reports:
         manager_ids = _followup_manager_ids(report)
         if not manager_ids:
@@ -2302,9 +2344,16 @@ def send_followup_reminders(
         last_reminder = to_local_time(report.last_manager_reminder_at)
         if last_reminder and last_reminder.date() == current_day:
             continue
+        employee_label = employee_labels.get(
+            report.employee_user_id,
+            f"الموظف #{report.employee_user_id}",
+        )
         created = _notify(
             manager_ids,
-            "تذكير: يوجد تقرير إنجاز بانتظار مراجعتك.",
+            (
+                f"تذكير: تقرير إنجاز الموظف «{employee_label}» "
+                f"{_followup_period_label(report)} (رقم التقرير #{report.id}) بانتظار مراجعتك."
+            ),
             "REMINDER",
             report,
             event_key=f"followup-reminder:manager:{report.id}:{current_day.isoformat()}",
