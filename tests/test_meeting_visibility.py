@@ -269,6 +269,10 @@ class MeetingVisibilityTests(unittest.TestCase):
             title="Shared follow-up",
         ).one()
         self.assertEqual(
+            response.headers["Location"],
+            f"/portal/meetings/{self.meeting.id}?task_id={task.id}",
+        )
+        self.assertEqual(
             task.assigned_user_ids,
             [self.organizer.id, self.invitee.id],
         )

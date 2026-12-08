@@ -9621,6 +9621,7 @@ def meeting_add_task(meeting_id: int):
     db.session.add(task)
     # Allocate the task id before building the focused notification URL.
     db.session.flush()
+    created_task_id = int(task.id)
     if assignee_user_ids:
         task_body = "\n".join([
             f"تم تكليفك بمهمة متابعة من اجتماع: {row.title}",
@@ -9639,13 +9640,15 @@ def meeting_add_task(meeting_id: int):
             sender_id=getattr(current_user, "id", None),
             link_url=url_for(
                 "portal.meeting_view",
-                meeting_id=row.id,
-                task_id=task.id,
+                meeting_id=meeting_id,
+                task_id=created_task_id,
             ),
         )
     db.session.commit()
     flash("تمت إضافة مهمة المتابعة.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id, task_id=task.id))
+    # ``commit()`` expires both ORM instances; use the scalar route/id values
+    # captured before it so the redirect cannot trigger another ORM reload.
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id, task_id=created_task_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/tasks/<int:task_id>/status", methods=["GET", "POST"])
