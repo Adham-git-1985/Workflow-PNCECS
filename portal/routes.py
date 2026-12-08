@@ -8525,6 +8525,7 @@ def meeting_new():
             )
             db.session.add(row)
             db.session.flush()
+            created_meeting_id = int(row.id)
 
             # The organizer always receives the meeting-scoped edit
             # permission, independently of the organizer's current global
@@ -8562,11 +8563,11 @@ def meeting_new():
                 subject=f"دعوة اجتماع: {row.title}",
                 body=_meeting_message_body(row, "تمت دعوتك لحضور الاجتماع التالي."),
                 sender_id=getattr(current_user, "id", None),
-                link_url=notification_target_path("PORTAL_MEETING", row.id),
+                link_url=notification_target_path("PORTAL_MEETING", created_meeting_id),
             )
             db.session.commit()
             flash("تم إنشاء الاجتماع وإرسال الدعوات.", "success")
-            return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+            return redirect(url_for("portal.meeting_view", meeting_id=created_meeting_id))
         except Exception:
             db.session.rollback()
             flash("حدث خطأ أثناء إنشاء الاجتماع.", "danger")
@@ -8703,7 +8704,7 @@ def meeting_edit(meeting_id: int):
             flash("تم تعديل موعد الاجتماع وإشعار المشاركين.", "success")
         else:
             flash("تم تحديث بيانات الاجتماع.", "success")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
     return render_template(
         "portal/meetings/form.html",
@@ -8887,7 +8888,7 @@ def meeting_minutes_docx(meeting_id: int):
     except Exception:
         current_app.logger.exception("Failed to build meeting minutes DOCX")
         flash("تعذر إنشاء ملف Word للمحضر.", "danger")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
     response = send_file(
         BytesIO(docx_bytes),
         mimetype=MEETING_MINUTES_DOCX_MIME,
@@ -8923,7 +8924,7 @@ def meeting_minutes_pdf(meeting_id: int):
     except Exception:
         current_app.logger.exception("Failed to build meeting minutes PDF")
         flash("تعذر إنشاء PDF للمحضر.", "danger")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
     return send_file(
         BytesIO(pdf_bytes),
         mimetype="application/pdf",
@@ -8987,15 +8988,15 @@ def meeting_invitation_response(meeting_id: int):
     allowed = {"ACCEPTED", "DECLINED", "PROPOSED"}
     if response not in allowed:
         flash("يرجى اختيار رد صحيح على الدعوة.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
     if response in {"DECLINED", "PROPOSED"} and not reason:
         flash("يرجى كتابة السبب عند الرفض أو اقتراح موعد جديد.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
     if response == "PROPOSED" and not proposed_at:
         flash("يرجى تحديد الموعد المقترح.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
     participant.attendance_status = response
     participant.note = _meeting_response_note(response, reason, proposed_at)
@@ -9033,7 +9034,7 @@ def meeting_invitation_response(meeting_id: int):
 
     db.session.commit()
     flash("تم حفظ ردك على دعوة الاجتماع.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/status", methods=["POST"])
@@ -9049,7 +9050,7 @@ def meeting_update_status(meeting_id: int):
     status = (request.form.get("status") or "").strip().upper()
     if status not in MEETING_STATUS_LABELS:
         flash("حالة الاجتماع غير صحيحة.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
     old_status = (row.status or "").strip().upper()
     row.status = status
     if status != old_status and status == "CANCELLED":
@@ -9067,7 +9068,7 @@ def meeting_update_status(meeting_id: int):
         )
     db.session.commit()
     flash("تم تحديث حالة الاجتماع.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/minutes", methods=["POST"])
@@ -9135,7 +9136,7 @@ def meeting_update_minutes(meeting_id: int):
                 pass
         current_app.logger.exception("Failed to save meeting minutes")
         flash("تعذر حفظ المحضر أو مرفقاته.", "danger")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
     if minutes_file_replaced and previous_minutes_file_path:
         try:
@@ -9154,7 +9155,7 @@ def meeting_update_minutes(meeting_id: int):
         flash(f"تم حفظ المحضر والقرارات وإضافة {attachment_count} مرفق.", "success")
     else:
         flash("تم حفظ المحضر والقرارات.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/minutes/attachments/<int:attachment_id>/download")
@@ -9218,14 +9219,14 @@ def meeting_minutes_attachment_delete(meeting_id: int, attachment_id: int):
         db.session.rollback()
         current_app.logger.exception("Failed to delete meeting minutes attachment")
         flash("تعذر حذف المرفق.", "danger")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
     try:
         saved_path.unlink(missing_ok=True)
     except OSError:
         current_app.logger.warning("Could not remove deleted meeting attachment file: %s", saved_path)
     flash("تم حذف مرفق المحضر.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/workflow/start", methods=["POST"])
@@ -9251,7 +9252,7 @@ def meeting_start_workflow(meeting_id: int):
         db.session.rollback()
         current_app.logger.exception("Failed to start meeting workflow")
         flash("تعذر إنشاء المسار من الاجتماع.", "danger")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/workflow/link", methods=["POST"])
@@ -9269,12 +9270,12 @@ def meeting_link_workflow(meeting_id: int):
     raw_request_id = (request.form.get("workflow_request_id") or "").strip()
     if not raw_request_id.isdigit() or int(raw_request_id) <= 0:
         flash("يرجى اختيار مسار قائم لربطه بالاجتماع.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
     workflow_request = db.session.get(WorkflowRequest, int(raw_request_id))
     if not workflow_request:
         flash("المسار المحدد غير موجود.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
     if not _meeting_workflow_visible_to_current_user(workflow_request):
         abort(403)
@@ -9289,7 +9290,7 @@ def meeting_link_workflow(meeting_id: int):
     )
     if already_linked:
         flash("هذا المسار مرتبط بالاجتماع مسبقًا.", "info")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
     db.session.add(AuditLog(
         request_id=workflow_request.id,
@@ -9304,12 +9305,12 @@ def meeting_link_workflow(meeting_id: int):
         db.session.commit()
     except Exception:
         db.session.rollback()
-        current_app.logger.exception("Failed to link workflow %s to meeting %s", workflow_request.id, row.id)
+        current_app.logger.exception("Failed to link workflow %s to meeting %s", workflow_request.id, meeting_id)
         flash("تعذر ربط الاجتماع بالمسار المحدد.", "danger")
     else:
         flash("تم ربط الاجتماع بالمسار القائم.", "success")
 
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/participants", methods=["POST"])
@@ -9416,7 +9417,7 @@ def meeting_update_permissions(meeting_id: int):
     )
     db.session.commit()
     flash("تم تحديث صلاحية تعديل الاجتماع.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/attendance", methods=["POST"])
@@ -9436,7 +9437,7 @@ def meeting_update_attendance(meeting_id: int):
         p.note = (request.form.get(f"note_{p.id}") or "").strip()[:300] or None
     db.session.commit()
     flash("تم تحديث الحضور.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/agenda", methods=["POST"])
@@ -9457,12 +9458,12 @@ def meeting_add_agenda_item(meeting_id: int):
             abort(403)
         if row.status != "SCHEDULED":
             flash("لا يمكن إضافة مقترحات بعد انتهاء الاجتماع أو إلغائه.", "warning")
-            return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+            return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
     title = (request.form.get("agenda_title") or "").strip()
     if not title:
         flash("عنوان بند الأجندة مطلوب.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
     if can_manage:
         owner_user_id = _to_int(request.form.get("agenda_owner_user_id"))
         notes = (request.form.get("agenda_notes") or "").strip() or None
@@ -9520,7 +9521,7 @@ def meeting_add_agenda_item(meeting_id: int):
         flash("تمت إضافة بند الأجندة.", "success")
     else:
         flash("تمت إضافة مقترحك إلى أجندة الاجتماع وإشعار المنظم.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/agenda/reorder", methods=["POST"])
@@ -9539,7 +9540,7 @@ def meeting_reorder_agenda(meeting_id: int):
         ordered_ids = normalize_agenda_order(submitted_ids, [item.id for item in items])
     except ValueError:
         flash("تعذر حفظ الترتيب لأن بنود الأجندة تغيرت. حدّث الصفحة وحاول مجددًا.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
     items_by_id = {item.id: item for item in items}
     for position, item_id in enumerate(ordered_ids, start=1):
@@ -9552,7 +9553,7 @@ def meeting_reorder_agenda(meeting_id: int):
     )
     db.session.commit()
     flash("تم حفظ ترتيب بنود الأجندة.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/agenda/<int:item_id>", methods=["POST"])
@@ -9572,7 +9573,7 @@ def meeting_update_agenda_item(meeting_id: int, item_id: int):
     item.owner_user_id = _to_int(request.form.get("owner_user_id"))
     db.session.commit()
     flash("تم تحديث بند الأجندة.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/tasks", methods=["POST"])
@@ -9599,11 +9600,11 @@ def meeting_add_task(meeting_id: int):
     description = (request.form.get("task_description") or "").strip()
     if not title:
         flash("عنوان مهمة المتابعة مطلوب.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
     audience_user_ids = set(_meeting_audience_user_ids(row))
     if any(user_id not in audience_user_ids for user_id in assignee_user_ids):
         flash("يمكن إسناد مهمة الاجتماع إلى الداعي أو أحد المدعوين فقط.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
     task = PortalMeetingTask(
         meeting_id=row.id,
         title=title[:255],
@@ -9706,7 +9707,7 @@ def meeting_task_status(meeting_id: int, task_id: int):
     status = (request.form.get("status") or "").strip().upper()
     if status not in MEETING_TASK_STATUS_LABELS:
         flash("حالة المهمة غير صحيحة.", "warning")
-        return redirect(url_for("portal.meeting_view", meeting_id=row.id, task_id=task.id))
+        return redirect(url_for("portal.meeting_view", meeting_id=meeting_id, task_id=task_id))
     old_status = (task.status or "").strip().upper()
     task.status = status
     task.completed_at = datetime.utcnow() if status == "DONE" else None
@@ -9783,7 +9784,7 @@ def meeting_send_reminder(meeting_id: int):
     )
     db.session.commit()
     flash(f"تم إرسال التذكير إلى {count} مشارك.", "success")
-    return redirect(url_for("portal.meeting_view", meeting_id=row.id))
+    return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
 # Portal: Notifications (simple inbox)
