@@ -50,6 +50,7 @@ from models import (
     OrgNode,
     OrgNodeAssignment,
     OrgUnitAssignment,
+    SystemSetting,
     PortalMeeting,
     PortalMeetingParticipant,
     PortalMeetingTask,
@@ -156,6 +157,8 @@ WORKFLOW_ACCOMPLISHMENT_ACTIONS = {
 
 _FOLLOWUP_ATTACHMENT_LINK_SALT = "employee-followup-attachment-link-v1"
 _FOLLOWUP_ATTACHMENT_LINK_PURPOSE = "EMPLOYEE_FOLLOWUP_ATTACHMENT"
+_FOLLOWUP_GLOBAL_LETTERHEAD_SETTING = "FOLLOWUPS_GLOBAL_LETTERHEAD_STORED_NAME"
+_FOLLOWUP_GLOBAL_LETTERHEAD_NAME_SETTING = "FOLLOWUPS_GLOBAL_LETTERHEAD_ORIGINAL_NAME"
 
 
 def _has_permission(permission: str) -> bool:
@@ -246,6 +249,78 @@ def _report_storage_dir(report_id: int) -> Path:
     directory = Path(current_app.instance_path) / "uploads" / "employee_followups" / str(int(report_id))
     directory.mkdir(parents=True, exist_ok=True)
     return directory
+
+
+def _followup_global_letterhead_dir() -> Path:
+    directory = Path(current_app.instance_path) / "uploads" / "employee_followups" / "_global"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _followup_setting_value(key: str) -> str:
+    row = SystemSetting.query.filter_by(key=key).first()
+    return (row.value or "").strip() if row else ""
+
+
+def _followup_global_letterhead_path() -> Path | None:
+    stored_name = _followup_setting_value(_FOLLOWUP_GLOBAL_LETTERHEAD_SETTING)
+    if not stored_name or Path(stored_name).name != stored_name:
+        return None
+    path = _followup_global_letterhead_dir() / stored_name
+    return path if path.is_file() and is_valid_docx(path) else None
+
+
+def _followup_global_letterhead_name() -> str:
+    return _followup_setting_value(_FOLLOWUP_GLOBAL_LETTERHEAD_NAME_SETTING) or "ترويسة تقارير الإنجاز.docx"
+
+
+def _can_manage_followup_letterhead() -> bool:
+    """Only system administrators may replace the shared report letterhead."""
+    if _is_super_admin_account():
+        return True
+    try:
+        return bool(current_user.has_role("ADMIN"))
+    except Exception:
+        return False
+
+
+def _set_followup_setting(key: str, value: str) -> None:
+    row = SystemSetting.query.filter_by(key=key).first()
+    if row is None:
+        db.session.add(SystemSetting(key=key, value=value))
+    else:
+        row.value = value
+
+
+def _save_global_followup_letterhead(upload) -> tuple[str, str]:
+    original_name = clean_original_filename(getattr(upload, "filename", None))
+    if not original_name or not original_name.lower().endswith(".docx"):
+        raise ValueError("docx_required")
+
+    stored_name = random_storage_name(
+        f"global-letterhead-{uuid.uuid4().hex}",
+        original_name,
+    )
+    saved_path = _followup_global_letterhead_dir() / stored_name
+    previous_name = _followup_setting_value(_FOLLOWUP_GLOBAL_LETTERHEAD_SETTING)
+    upload.save(str(saved_path))
+    try:
+        if not is_valid_docx(saved_path):
+            raise ValueError("invalid_docx")
+        _set_followup_setting(_FOLLOWUP_GLOBAL_LETTERHEAD_SETTING, stored_name)
+        _set_followup_setting(_FOLLOWUP_GLOBAL_LETTERHEAD_NAME_SETTING, original_name[:255])
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        saved_path.unlink(missing_ok=True)
+        raise
+
+    if previous_name and previous_name != stored_name and Path(previous_name).name == previous_name:
+        try:
+            (_followup_global_letterhead_dir() / previous_name).unlink(missing_ok=True)
+        except OSError:
+            current_app.logger.warning("Failed to remove previous global followup letterhead")
+    return stored_name, original_name
 
 
 def _parse_date(value: str | None, *, fallback: date | None = None) -> date | None:
@@ -1761,7 +1836,7 @@ def _followup_fixed_org_path(employee) -> list[tuple[str, str]]:
     return chain
 
 
-def _followup_dynamic_org_path(employee) -> list[tuple[str, str, int]]:
+def _followup_dynamic_org_path(employee) -> list[tuple[str, str, int, int | None]]:
     """Resolve the newer, custom-depth organizational hierarchy."""
     node = None
     try:
@@ -1780,19 +1855,35 @@ def _followup_dynamic_org_path(employee) -> list[tuple[str, str, int]]:
         except (TypeError, ValueError):
             node = None
 
-    chain: list[tuple[str, str, int]] = []
+    chain: list[tuple[str, str, int, int | None]] = []
     seen: set[int] = set()
     while node and getattr(node, "id", None) not in seen:
         node_id = int(node.id)
         seen.add(node_id)
-        node_type = getattr(getattr(node, "type", None), "code", None) or "ORG"
+        node_type_row = getattr(node, "type", None)
+        node_type = getattr(node_type_row, "code", None) or "ORG"
         label = _followup_org_unit_label(node)
         if label:
             try:
                 sort_order = int(getattr(node, "sort_order", 0) or 0)
             except (TypeError, ValueError):
                 sort_order = 0
-            chain.append((str(node_type).upper(), label, sort_order))
+            try:
+                type_sort_order = int(getattr(node_type_row, "sort_order"))
+            except (TypeError, ValueError):
+                type_sort_order = None
+            # Keep both the configured level order and the configured sibling
+            # order.  Falling back to the label here was the reason the
+            # consolidated report became alphabetical for custom hierarchy
+            # levels such as Chairperson/Secretary-General/Directorate.
+            chain.append(
+                (
+                    str(node_type).upper(),
+                    label,
+                    sort_order,
+                    type_sort_order,
+                )
+            )
         parent = getattr(node, "parent", None)
         if not parent and getattr(node, "parent_id", None):
             try:
@@ -1810,15 +1901,33 @@ def _followup_org_context(report: EmployeeFollowupReport) -> dict[str, object]:
     path = dynamic_path or (_followup_fixed_org_path(employee) if employee else [])
     labels = [entry[1] for entry in path if len(entry) > 1 and entry[1]]
     label = " / ".join(labels) or "غير محدد تنظيمياً"
+    sort_parts = []
+    for entry in path:
+        unit_type = entry[0] if entry else ""
+        value = entry[1] if len(entry) > 1 else ""
+        type_sort_order = entry[3] if len(entry) > 3 else None
+        if type_sort_order is None:
+            type_sort_order = _followup_org_level_sort(unit_type, value)
+        try:
+            type_sort_order = int(type_sort_order)
+        except (TypeError, ValueError):
+            type_sort_order = _followup_org_level_sort(unit_type, value)
+        try:
+            node_sort_order = int(entry[2]) if len(entry) > 2 else 0
+        except (TypeError, ValueError):
+            node_sort_order = 0
+        sort_parts.append(
+            (
+                type_sort_order,
+                node_sort_order,
+                str(unit_type or "").casefold(),
+                str(value or "").casefold(),
+            )
+        )
     return {
         "path": labels,
         "label": label,
-        "sort_key": tuple(
-            f"{_followup_org_level_sort(path[index][0], value):03d}:"
-            f"{(path[index][2] if len(path[index]) > 2 else 0):04d}:"
-            f"{value.casefold()}"
-            for index, value in enumerate(labels)
-        ) or ("999:غير محدد تنظيمياً",),
+        "sort_key": tuple(sort_parts) or ((999, 999999, "", "غير محدد تنظيمياً"),),
     }
 
 
@@ -1844,20 +1953,111 @@ def _followup_org_contexts(reports) -> dict[int, dict[str, object]]:
     return contexts
 
 
-def _consolidated_followup_reports() -> tuple[list[EmployeeFollowupReport], dict[int, dict[str, object]]]:
-    """Return the consolidated reports visible to the current actor.
+def _followup_filter_state() -> dict[str, object]:
+    """Parse the small, shared filter set used by the consolidated report."""
+    employee_id = request.args.get("employee_id", type=int)
+    if employee_id is not None and employee_id <= 0:
+        employee_id = None
 
-    The Secretary General and managers receive approved reports only. The
-    super admin follows the admin queue, but employee drafts remain private
-    until they are sent onward.
-    """
+    status = (request.args.get("status") or "").strip().upper()
+    if status not in REPORT_STATUS_LABELS:
+        status = ""
+
+    period_value = (request.args.get("period") or "").strip()
+    period_start = period_end = None
+    if period_value:
+        parts = period_value.split("|", 1)
+        if len(parts) == 2:
+            period_start = _parse_date(parts[0])
+            period_end = _parse_date(parts[1])
+        if not period_start or not period_end or period_end < period_start:
+            period_value = ""
+            period_start = period_end = None
+        else:
+            period_value = f"{period_start.isoformat()}|{period_end.isoformat()}"
+
+    organization_path = " ".join(
+        (request.args.get("organization") or "").split()
+    ).strip()
+    raw_latest = request.args.get("latest")
+    # The useful default for a consolidated snapshot is one report per
+    # employee. ``latest=0`` is the explicit escape hatch for the full history.
+    latest_only = raw_latest != "0" if raw_latest is not None else True
+    return {
+        "employee_id": employee_id,
+        "period": period_value,
+        "period_start": period_start,
+        "period_end": period_end,
+        "status": status,
+        "organization": organization_path,
+        "latest_only": latest_only,
+    }
+
+
+def _followup_filter_query_args(filters: dict[str, object]) -> dict[str, str | int]:
+    args: dict[str, str | int] = {}
+    if filters.get("employee_id"):
+        args["employee_id"] = int(filters["employee_id"])
+    if filters.get("period"):
+        args["period"] = str(filters["period"])
+    if filters.get("status"):
+        args["status"] = str(filters["status"])
+    if filters.get("organization"):
+        args["organization"] = str(filters["organization"])
+    args["latest"] = "1" if filters.get("latest_only") else "0"
+    return args
+
+
+def _followup_apply_sql_filters(query, filters: dict[str, object] | None):
+    filters = filters or {}
+    if filters.get("employee_id"):
+        query = query.filter(
+            EmployeeFollowupReport.employee_user_id == int(filters["employee_id"])
+        )
+    if filters.get("period_start") and filters.get("period_end"):
+        query = query.filter(
+            EmployeeFollowupReport.period_start == filters["period_start"],
+            EmployeeFollowupReport.period_end == filters["period_end"],
+        )
+    if filters.get("status"):
+        query = query.filter(EmployeeFollowupReport.status == filters["status"])
+    return query
+
+
+def _consolidated_followup_query(
+    *,
+    reviewed_only: bool = False,
+    load_details: bool = True,
+    filters: dict[str, object] | None = None,
+):
+    """Build the permission-scoped query used by the page and both exports."""
     is_super_admin = _is_super_admin_account()
     is_secretary_general = _is_secretary_general_account()
     if not (is_super_admin or is_secretary_general or _can_review()):
         abort(403)
 
-    query = EmployeeFollowupReport.query
-    if not is_super_admin:
+    if load_details:
+        query = EmployeeFollowupReport.query
+    else:
+        query = EmployeeFollowupReport.query.options(
+            load_only(
+                EmployeeFollowupReport.id,
+                EmployeeFollowupReport.employee_user_id,
+                EmployeeFollowupReport.manager_user_id,
+                EmployeeFollowupReport.manager_user_ids,
+                EmployeeFollowupReport.period_start,
+                EmployeeFollowupReport.period_end,
+                EmployeeFollowupReport.status,
+                EmployeeFollowupReport.submitted_at,
+                EmployeeFollowupReport.reviewed_at,
+                EmployeeFollowupReport.updated_at,
+            ),
+            noload(EmployeeFollowupReport.items),
+            noload(EmployeeFollowupReport.attachments),
+            noload(EmployeeFollowupReport.copy_recipients),
+        )
+
+    if reviewed_only or not is_super_admin:
         query = query.filter(EmployeeFollowupReport.status == "REVIEWED")
     else:
         query = query.filter(EmployeeFollowupReport.status != "DRAFT")
@@ -1872,17 +2072,151 @@ def _consolidated_followup_reports() -> tuple[list[EmployeeFollowupReport], dict
                 ),
             )
         )
+    query = _followup_apply_sql_filters(query, filters)
+    return query
 
+
+def _followup_report_sort_key(report, contexts):
+    context = contexts.get(int(report.id), {})
+    return (
+        tuple(context.get("sort_key") or ((999, 999999, "", "غير محدد تنظيمياً"),)),
+        _display_user(getattr(report, "employee", None)).casefold(),
+        getattr(report, "period_start", None) or date.min,
+        getattr(report, "period_end", None) or date.min,
+        int(report.id),
+    )
+
+
+def _followup_latest_report_key(report):
+    return (
+        getattr(report, "period_end", None) or date.min,
+        getattr(report, "period_start", None) or date.min,
+        getattr(report, "updated_at", None) or datetime.min,
+        int(getattr(report, "id", 0) or 0),
+    )
+
+
+def _followup_filter_reports(reports, contexts, filters: dict[str, object] | None):
+    filters = filters or {}
+    reports = list(reports or [])
+    organization_path = str(filters.get("organization") or "").strip()
+    if organization_path:
+        reports = [
+            report
+            for report in reports
+            if str(
+                contexts.get(int(report.id), {}).get("label") or ""
+            ).strip() == organization_path
+        ]
+
+    if filters.get("latest_only"):
+        latest_by_employee = {}
+        for report in reports:
+            employee_id = int(getattr(report, "employee_user_id", 0) or 0)
+            current = latest_by_employee.get(employee_id)
+            if current is None or _followup_latest_report_key(report) > _followup_latest_report_key(current):
+                latest_by_employee[employee_id] = report
+        reports = list(latest_by_employee.values())
+
+    return sorted(reports, key=lambda report: _followup_report_sort_key(report, contexts))
+
+
+def _paginate_followup_reports(reports, page_arg: str):
+    per_page = _followup_page_size()
+    reports = list(reports or [])
+    total = len(reports)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = max(request.args.get(page_arg, type=int, default=1), 1)
+    page = min(page, pages)
+    start = (page - 1) * per_page
+    return reports[start:start + per_page], page, pages, total
+
+
+def _followup_filter_catalog(reports, contexts) -> dict[str, list[dict[str, object]]]:
+    """Build compact dropdown options from the actor's visible reports."""
+    ordered_reports = sorted(
+        reports or [],
+        key=lambda report: _followup_report_sort_key(report, contexts),
+    )
+    employees = []
+    seen_employee_ids = set()
+    periods = {}
+    organizations = {}
+    status_values = set()
+    for report in ordered_reports:
+        employee_id = getattr(report, "employee_user_id", None)
+        if employee_id and int(employee_id) not in seen_employee_ids:
+            seen_employee_ids.add(int(employee_id))
+            employees.append({
+                "value": int(employee_id),
+                "label": _display_user(getattr(report, "employee", None)),
+            })
+        period_start = getattr(report, "period_start", None)
+        period_end = getattr(report, "period_end", None)
+        if period_start and period_end:
+            value = f"{period_start.isoformat()}|{period_end.isoformat()}"
+            periods[value] = {
+                "value": value,
+                "label": f"{period_start.isoformat()} إلى {period_end.isoformat()}",
+                "sort_key": (period_end, period_start),
+            }
+        status = getattr(report, "status", None)
+        if status:
+            status_values.add(status)
+        context = contexts.get(int(report.id), {})
+        organization = str(context.get("label") or "").strip()
+        if organization:
+            organizations.setdefault(
+                organization,
+                {"value": organization, "label": organization, "sort_key": context.get("sort_key")},
+            )
+
+    period_options = sorted(
+        periods.values(),
+        key=lambda item: item["sort_key"],
+        reverse=True,
+    )
+    for item in period_options:
+        item.pop("sort_key", None)
+    organization_options = sorted(
+        organizations.values(),
+        key=lambda item: (tuple(item.get("sort_key") or ()), item["label"]),
+    )
+    for item in organization_options:
+        item.pop("sort_key", None)
+    status_options = [
+        {"value": value, "label": REPORT_STATUS_LABELS[value]}
+        for value in ("SUBMITTED", "NEEDS_REVISION", "REVIEWED", "DRAFT")
+        if value in status_values
+    ]
+    return {
+        "employees": employees,
+        "periods": period_options,
+        "statuses": status_options,
+        "organizations": organization_options,
+    }
+
+
+def _consolidated_followup_reports(
+    filters: dict[str, object] | None = None,
+    *,
+    reviewed_only: bool = False,
+    load_details: bool = True,
+) -> tuple[list[EmployeeFollowupReport], dict[int, dict[str, object]]]:
+    """Return the consolidated reports visible to the current actor.
+
+    The Secretary General and managers receive approved reports only. The
+    super admin follows the admin queue, but employee drafts remain private
+    until they are sent onward.
+    """
+    query = _consolidated_followup_query(
+        reviewed_only=reviewed_only,
+        load_details=load_details,
+        filters=filters,
+    )
     reports = query.all()
     contexts = _followup_org_contexts(reports)
-    reports.sort(
-        key=lambda report: (
-            contexts.get(int(report.id), {}).get("sort_key", ("999:غير محدد تنظيمياً",)),
-            _display_user(getattr(report, "employee", None)).casefold(),
-            getattr(report, "period_start", None) or date.min,
-            int(report.id),
-        )
-    )
+    reports = _followup_filter_reports(reports, contexts, filters)
     return reports, contexts
 
 
@@ -2083,24 +2417,66 @@ def followups_dashboard():
     secretary_page = secretary_pages = secretary_total = 0
     admin_reports = []
     admin_page = admin_pages = admin_total = 0
+    followup_filters = _followup_filter_state()
+    followup_filter_query = _followup_filter_query_args(followup_filters)
+    followup_filter_options = {
+        "employees": [],
+        "periods": [],
+        "statuses": [],
+        "organizations": [],
+    }
+    filtered_consolidated_total = 0
 
-    if can_view_secretary_reports:
-        # This is intentionally a lightweight, paginated tuple query. The
-        # report's item/attachment relationships contain large text and are
-        # only loaded on the detail page.
-        (
-            secretary_reports,
-            secretary_page,
-            secretary_pages,
-            secretary_total,
-        ) = _secretary_followup_reports_page()
+    if can_export_consolidated:
+        # Keep the filter catalog independent from the current selection so a
+        # user can switch from one employee/period to another without losing
+        # the other choices. Dashboard rows are lightweight; report details
+        # are loaded only when a row is opened or exported.
+        catalog_reports, catalog_contexts = _consolidated_followup_reports(
+            reviewed_only=not is_super_admin,
+            load_details=False,
+        )
+        followup_filter_options = _followup_filter_catalog(
+            catalog_reports,
+            catalog_contexts,
+        )
+        selected_reports, selected_contexts = _consolidated_followup_reports(
+            filters=followup_filters,
+            reviewed_only=not is_super_admin,
+            load_details=False,
+        )
+        filtered_consolidated_total = len(selected_reports)
+
         if is_super_admin:
             (
                 admin_reports,
                 admin_page,
                 admin_pages,
                 admin_total,
-            ) = _super_admin_followup_reports_page()
+            ) = _paginate_followup_reports(selected_reports, "admin_page")
+            secretary_selected_reports, _secretary_contexts = _consolidated_followup_reports(
+                filters=followup_filters,
+                reviewed_only=True,
+                load_details=False,
+            )
+            (
+                secretary_reports,
+                secretary_page,
+                secretary_pages,
+                secretary_total,
+            ) = _paginate_followup_reports(
+                secretary_selected_reports,
+                "secretary_page",
+            )
+        elif can_view_secretary_reports:
+            (
+                secretary_reports,
+                secretary_page,
+                secretary_pages,
+                secretary_total,
+            ) = _paginate_followup_reports(selected_reports, "secretary_page")
+
+    if can_view_secretary_reports:
         completed_count, total_items = _approved_followup_item_counts()
         incomplete_count = max(total_items - completed_count, 0)
         overdue_count = incomplete_count
@@ -2203,6 +2579,10 @@ def followups_dashboard():
         secretary_page=secretary_page,
         secretary_pages=secretary_pages,
         secretary_total=secretary_total,
+        followup_filters=followup_filters,
+        followup_filter_query=followup_filter_query,
+        followup_filter_options=followup_filter_options,
+        filtered_consolidated_total=filtered_consolidated_total,
         can_delete_followup_reports=_can_delete_followup_reports(
             "secretary_general"
             if is_secretary_general and not is_super_admin
@@ -2815,7 +3195,9 @@ def followups_export_docx(report_id: int):
 @login_required
 def followups_export_consolidated_docx():
     _require_followups_access()
-    reports, organization_contexts = _consolidated_followup_reports()
+    reports, organization_contexts = _consolidated_followup_reports(
+        filters=_followup_filter_state(),
+    )
     if not reports:
         flash("لا توجد تقارير إنجاز معتمدة ضمن نطاقك حالياً.", "info")
         return redirect(url_for("portal.followups_dashboard"))
@@ -2851,7 +3233,9 @@ def followups_export_consolidated_docx():
 @login_required
 def followups_export_consolidated_pdf():
     _require_followups_access()
-    reports, organization_contexts = _consolidated_followup_reports()
+    reports, organization_contexts = _consolidated_followup_reports(
+        filters=_followup_filter_state(),
+    )
     if not reports:
         flash("لا توجد تقارير إنجاز معتمدة ضمن نطاقك حالياً.", "info")
         return redirect(url_for("portal.followups_dashboard"))

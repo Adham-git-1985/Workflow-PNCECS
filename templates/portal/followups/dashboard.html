@@ -61,8 +61,8 @@
       <h3 class="h6 mb-0">تقارير بانتظار مراجعتي</h3>
       <div class="d-flex align-items-center gap-2 flex-wrap justify-content-end">
         {% if can_export_consolidated %}
-        <a class="btn btn-sm btn-outline-success" href="{{ url_for('portal.followups_export_consolidated_docx') }}" title="تنزيل التقارير المعتمدة لفريقك في ملف واحد"><i class="bi bi-file-earmark-word"></i> Word موحّد</a>
-        <a class="btn btn-sm btn-outline-danger" href="{{ url_for('portal.followups_export_consolidated_pdf') }}" title="تنزيل التقارير المعتمدة لفريقك في ملف واحد"><i class="bi bi-file-earmark-pdf"></i> PDF موحّد</a>
+        <a class="btn btn-sm btn-outline-success" href="{{ url_for('portal.followups_export_consolidated_docx', employee_id=followup_filters.employee_id, period=followup_filters.period, status=followup_filters.status, organization=followup_filters.organization, latest=1 if followup_filters.latest_only else 0) }}" title="تنزيل التقارير المعتمدة لفريقك في ملف واحد"><i class="bi bi-file-earmark-word"></i> Word موحّد</a>
+        <a class="btn btn-sm btn-outline-danger" href="{{ url_for('portal.followups_export_consolidated_pdf', employee_id=followup_filters.employee_id, period=followup_filters.period, status=followup_filters.status, organization=followup_filters.organization, latest=1 if followup_filters.latest_only else 0) }}" title="تنزيل التقارير المعتمدة لفريقك في ملف واحد"><i class="bi bi-file-earmark-pdf"></i> PDF موحّد</a>
         {% endif %}
         <span class="text-muted small">{{ review_reports|length }} تقرير</span>
       </div>
@@ -97,6 +97,68 @@
   </div>
   {% endif %}
 
+  {% if can_export_consolidated %}
+  <div class="card border-0 shadow-sm mt-4">
+    <div class="card-body py-3">
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <h3 class="h6 mb-0">تصفية التقرير الموحّد</h3>
+        <span class="text-muted small">{{ filtered_consolidated_total }} تقرير محدد</span>
+      </div>
+      <form method="get" action="{{ url_for('portal.followups_dashboard') }}">
+        <div class="row g-2 align-items-end">
+          <div class="col-12 col-md-6 col-xl-3">
+            <label class="form-label small mb-1">الموظف</label>
+            <select class="form-select form-select-sm" name="employee_id">
+              <option value="">كل الموظفين</option>
+              {% for option in followup_filter_options.employees %}
+              <option value="{{ option.value }}" {% if followup_filters.employee_id == option.value %}selected{% endif %}>{{ option.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-12 col-md-6 col-xl-3">
+            <label class="form-label small mb-1">الفترة</label>
+            <select class="form-select form-select-sm" name="period">
+              <option value="">كل الفترات</option>
+              {% for option in followup_filter_options.periods %}
+              <option value="{{ option.value }}" {% if followup_filters.period == option.value %}selected{% endif %}>{{ option.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-12 col-md-6 col-xl-2">
+            <label class="form-label small mb-1">حالة التقرير</label>
+            <select class="form-select form-select-sm" name="status">
+              <option value="">كل الحالات</option>
+              {% for option in followup_filter_options.statuses %}
+              <option value="{{ option.value }}" {% if followup_filters.status == option.value %}selected{% endif %}>{{ option.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-12 col-md-6 col-xl-3">
+            <label class="form-label small mb-1">الوحدة التنظيمية</label>
+            <select class="form-select form-select-sm" name="organization">
+              <option value="">كل الوحدات</option>
+              {% for option in followup_filter_options.organizations %}
+              <option value="{{ option.value }}" {% if followup_filters.organization == option.value %}selected{% endif %}>{{ option.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-12 col-md-6 col-xl-2">
+            <label class="form-label small mb-1">طريقة العرض</label>
+            <select class="form-select form-select-sm" name="latest">
+              <option value="1" {% if followup_filters.latest_only %}selected{% endif %}>أحدث تقرير لكل موظف</option>
+              <option value="0" {% if not followup_filters.latest_only %}selected{% endif %}>كل التقارير</option>
+            </select>
+          </div>
+          <div class="col-12 col-xl-1 d-flex gap-2">
+            <button class="btn btn-sm btn-primary flex-grow-1" type="submit">تطبيق</button>
+            <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('portal.followups_dashboard') }}" title="مسح الفلاتر">×</a>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+
   {% if can_admin_review %}
   <div class="card border-0 shadow-sm mt-4">
     <div class="card-header bg-white d-flex justify-content-between align-items-center">
@@ -106,8 +168,8 @@
       </div>
       <div class="d-flex align-items-center gap-2 flex-wrap justify-content-end">
         {% if can_admin_review %}
-        <a class="btn btn-sm btn-outline-success" href="{{ url_for('portal.followups_export_consolidated_docx') }}" title="تنزيل تقارير الإنجاز في ملف واحد"><i class="bi bi-file-earmark-word"></i> Word موحّد</a>
-        <a class="btn btn-sm btn-outline-danger" href="{{ url_for('portal.followups_export_consolidated_pdf') }}" title="تنزيل تقارير الإنجاز في ملف واحد"><i class="bi bi-file-earmark-pdf"></i> PDF موحّد</a>
+        <a class="btn btn-sm btn-outline-success" href="{{ url_for('portal.followups_export_consolidated_docx', employee_id=followup_filters.employee_id, period=followup_filters.period, status=followup_filters.status, organization=followup_filters.organization, latest=1 if followup_filters.latest_only else 0) }}" title="تنزيل تقارير الإنجاز في ملف واحد"><i class="bi bi-file-earmark-word"></i> Word موحّد</a>
+        <a class="btn btn-sm btn-outline-danger" href="{{ url_for('portal.followups_export_consolidated_pdf', employee_id=followup_filters.employee_id, period=followup_filters.period, status=followup_filters.status, organization=followup_filters.organization, latest=1 if followup_filters.latest_only else 0) }}" title="تنزيل تقارير الإنجاز في ملف واحد"><i class="bi bi-file-earmark-pdf"></i> PDF موحّد</a>
         {% endif %}
         <span class="text-muted small">{{ admin_total }} تقرير</span>
       </div>
@@ -118,15 +180,15 @@
         <tbody>
           {% for report in admin_reports %}
           <tr>
-            <td>{{ report.employee_name or report.employee_email or '-' }}</td>
+            <td>{{ report.employee.full_name if report.employee else '-' }}</td>
             <td>{{ report.period_start }} إلى {{ report.period_end }}</td>
             <td><span class="badge text-bg-{% if report.status == 'REVIEWED' %}success{% elif report.status == 'NEEDS_REVISION' %}warning{% elif report.status == 'SUBMITTED' %}primary{% else %}secondary{% endif %}">{{ report_status_labels.get(report.status, report.status) }}</span></td>
             <td>{{ report.reviewed_at|local_datetime if report.reviewed_at else '-' }}</td>
             <td>{{ report.updated_at|local_datetime if report.updated_at else '-' }}</td>
             <td class="text-nowrap">
-              <a class="btn btn-sm btn-outline-primary" href="{{ url_for('portal.followups_view', report_id=report.report_id) }}">فتح</a>
+              <a class="btn btn-sm btn-outline-primary" href="{{ url_for('portal.followups_view', report_id=report.id) }}">فتح</a>
               {% if can_delete_followup_reports %}
-              <form method="post" action="{{ url_for('portal.followups_delete_report', report_id=report.report_id) }}" class="d-inline">
+              <form method="post" action="{{ url_for('portal.followups_delete_report', report_id=report.id) }}" class="d-inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button class="btn btn-sm btn-outline-danger" type="submit" onclick="return confirm('هل تريد حذف تقرير الإنجاز نهائياً؟');">حذف</button>
               </form>
@@ -141,9 +203,9 @@
     </div>
     {% if admin_pages > 1 %}
     <div class="card-footer bg-white d-flex justify-content-between align-items-center">
-      {% if admin_page > 1 %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('portal.followups_dashboard', admin_page=admin_page - 1, secretary_page=secretary_page or 1) }}">السابق</a>{% else %}<span></span>{% endif %}
+      {% if admin_page > 1 %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('portal.followups_dashboard', admin_page=admin_page - 1, secretary_page=secretary_page or 1, employee_id=followup_filters.employee_id, period=followup_filters.period, status=followup_filters.status, organization=followup_filters.organization, latest=1 if followup_filters.latest_only else 0) }}">السابق</a>{% else %}<span></span>{% endif %}
       <span class="small text-muted">صفحة {{ admin_page }} من {{ admin_pages }}</span>
-      {% if admin_page < admin_pages %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('portal.followups_dashboard', admin_page=admin_page + 1, secretary_page=secretary_page or 1) }}">التالي</a>{% else %}<span></span>{% endif %}
+      {% if admin_page < admin_pages %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('portal.followups_dashboard', admin_page=admin_page + 1, secretary_page=secretary_page or 1, employee_id=followup_filters.employee_id, period=followup_filters.period, status=followup_filters.status, organization=followup_filters.organization, latest=1 if followup_filters.latest_only else 0) }}">التالي</a>{% else %}<span></span>{% endif %}
     </div>
     {% endif %}
   </div>
@@ -158,8 +220,8 @@
       </div>
       <div class="d-flex align-items-center gap-2 flex-wrap justify-content-end">
         {% if can_export_consolidated and not can_admin_review %}
-        <a class="btn btn-sm btn-outline-success" href="{{ url_for('portal.followups_export_consolidated_docx') }}" title="تنزيل جميع التقارير المعتمدة في ملف واحد"><i class="bi bi-file-earmark-word"></i> Word موحّد</a>
-        <a class="btn btn-sm btn-outline-danger" href="{{ url_for('portal.followups_export_consolidated_pdf') }}" title="تنزيل جميع التقارير المعتمدة في ملف واحد"><i class="bi bi-file-earmark-pdf"></i> PDF موحّد</a>
+        <a class="btn btn-sm btn-outline-success" href="{{ url_for('portal.followups_export_consolidated_docx', employee_id=followup_filters.employee_id, period=followup_filters.period, status=followup_filters.status, organization=followup_filters.organization, latest=1 if followup_filters.latest_only else 0) }}" title="تنزيل جميع التقارير المعتمدة في ملف واحد"><i class="bi bi-file-earmark-word"></i> Word موحّد</a>
+        <a class="btn btn-sm btn-outline-danger" href="{{ url_for('portal.followups_export_consolidated_pdf', employee_id=followup_filters.employee_id, period=followup_filters.period, status=followup_filters.status, organization=followup_filters.organization, latest=1 if followup_filters.latest_only else 0) }}" title="تنزيل جميع التقارير المعتمدة في ملف واحد"><i class="bi bi-file-earmark-pdf"></i> PDF موحّد</a>
         {% endif %}
         <span class="text-muted small">{{ secretary_total }} تقرير</span>
       </div>
@@ -170,11 +232,11 @@
         <tbody>
           {% for report in secretary_reports %}
           <tr>
-            <td>{{ report.employee_name or report.employee_email or '-' }}</td>
+            <td>{{ report.employee.full_name if report.employee else '-' }}</td>
             <td>{{ report.period_start }} إلى {{ report.period_end }}</td>
-            <td>{{ report.manager_name or report.manager_email or 'غير محدد' }}</td>
+            <td>{{ report.manager.full_name if report.manager else 'غير محدد' }}</td>
             <td>{{ report.reviewed_at|local_datetime if report.reviewed_at else '-' }}</td>
-            <td><a class="btn btn-sm btn-outline-primary" href="{{ url_for('portal.followups_view', report_id=report.report_id) }}">فتح التقرير</a></td>
+            <td><a class="btn btn-sm btn-outline-primary" href="{{ url_for('portal.followups_view', report_id=report.id) }}">فتح التقرير</a></td>
           </tr>
           {% else %}
           <tr><td colspan="5" class="text-center text-muted py-4">لا توجد تقارير إنجاز معتمدة بعد.</td></tr>
@@ -184,9 +246,9 @@
     </div>
     {% if secretary_pages > 1 %}
     <div class="card-footer bg-white d-flex justify-content-between align-items-center">
-      {% if secretary_page > 1 %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('portal.followups_dashboard', secretary_page=secretary_page - 1, admin_page=admin_page or 1) }}">السابق</a>{% else %}<span></span>{% endif %}
+      {% if secretary_page > 1 %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('portal.followups_dashboard', secretary_page=secretary_page - 1, admin_page=admin_page or 1, employee_id=followup_filters.employee_id, period=followup_filters.period, status=followup_filters.status, organization=followup_filters.organization, latest=1 if followup_filters.latest_only else 0) }}">السابق</a>{% else %}<span></span>{% endif %}
       <span class="small text-muted">صفحة {{ secretary_page }} من {{ secretary_pages }}</span>
-      {% if secretary_page < secretary_pages %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('portal.followups_dashboard', secretary_page=secretary_page + 1, admin_page=admin_page or 1) }}">التالي</a>{% else %}<span></span>{% endif %}
+      {% if secretary_page < secretary_pages %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('portal.followups_dashboard', secretary_page=secretary_page + 1, admin_page=admin_page or 1, employee_id=followup_filters.employee_id, period=followup_filters.period, status=followup_filters.status, organization=followup_filters.organization, latest=1 if followup_filters.latest_only else 0) }}">التالي</a>{% else %}<span></span>{% endif %}
     </div>
     {% endif %}
   </div>

@@ -424,7 +424,7 @@ class FollowupFlowTests(unittest.TestCase):
         old_page_size = self.app.config.get("FOLLOWUPS_PAGE_SIZE")
         self.app.config["FOLLOWUPS_PAGE_SIZE"] = 10
         try:
-            dashboard = super_client.get("/portal/followups?secretary_page=2")
+            dashboard = super_client.get("/portal/followups?secretary_page=2&latest=0")
         finally:
             self.app.config["FOLLOWUPS_PAGE_SIZE"] = old_page_size
         self.assertEqual(dashboard.status_code, 200)
