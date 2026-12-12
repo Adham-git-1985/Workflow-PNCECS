@@ -31,6 +31,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
 from sqlalchemy import and_, case, func, update, or_, exists
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import joinedload
 
 from . import workflow_bp
@@ -229,6 +230,7 @@ from workflow.attendance_reports import (
     DISPLAY_REPORT_GROUPS,
     build_actual_attendance_report,
     ensure_actual_attendance_report_mapping,
+    ensure_actual_attendance_report_mapping_tables,
 )
 from services.workflow_report_email import (
     get_report_email_config,
@@ -6829,6 +6831,7 @@ def workflow_actual_attendance_mapping():
     """Manage the independent printed-report placement of employees."""
 
     ensure_actual_attendance_report_mapping()
+    ensure_actual_attendance_report_mapping_tables()
     users = (
         User.query
         .join(EmployeeFile, EmployeeFile.user_id == User.id)
@@ -6838,25 +6841,25 @@ def workflow_actual_attendance_mapping():
     valid_user_ids = {int(user.id) for user in users if getattr(user, "id", None)}
 
     if request.method == "POST":
-        db.session.query(AttendanceReportAssignment).delete(synchronize_session=False)
-        for user in users:
-            user_id = int(user.id)
-            selected = {
-                value
-                for value in request.form.getlist(f"groups_{user_id}")
-                if value in {key for key, _label in DISPLAY_REPORT_GROUPS}
-            }
-            for sort_order, group_key in enumerate(
-                key for key, _label in DISPLAY_REPORT_GROUPS if key in selected
-            ):
-                db.session.add(
-                    AttendanceReportAssignment(
-                        user_id=user_id,
-                        group_key=group_key,
-                        sort_order=sort_order,
-                    )
-                )
         try:
+            db.session.query(AttendanceReportAssignment).delete(synchronize_session=False)
+            for user in users:
+                user_id = int(user.id)
+                selected = {
+                    value
+                    for value in request.form.getlist(f"groups_{user_id}")
+                    if value in {key for key, _label in DISPLAY_REPORT_GROUPS}
+                }
+                for sort_order, group_key in enumerate(
+                    key for key, _label in DISPLAY_REPORT_GROUPS if key in selected
+                ):
+                    db.session.add(
+                        AttendanceReportAssignment(
+                            user_id=user_id,
+                            group_key=group_key,
+                            sort_order=sort_order,
+                        )
+                    )
             db.session.commit()
         except Exception:
             db.session.rollback()
@@ -6865,16 +6868,23 @@ def workflow_actual_attendance_mapping():
             flash("تم حفظ ربط الأشخاص بالفئات.", "success")
         return redirect(url_for("workflow.workflow_actual_attendance_mapping"))
 
-    assignments = (
-        AttendanceReportAssignment.query
-        .filter(AttendanceReportAssignment.user_id.in_(valid_user_ids or {-1}))
-        .order_by(
-            AttendanceReportAssignment.user_id.asc(),
-            AttendanceReportAssignment.sort_order.asc(),
-            AttendanceReportAssignment.id.asc(),
+    try:
+        assignments = (
+            AttendanceReportAssignment.query
+            .filter(AttendanceReportAssignment.user_id.in_(valid_user_ids or {-1}))
+            .order_by(
+                AttendanceReportAssignment.user_id.asc(),
+                AttendanceReportAssignment.sort_order.asc(),
+                AttendanceReportAssignment.id.asc(),
+            )
+            .all()
         )
-        .all()
-    )
+    except (OperationalError, ProgrammingError):
+        # Keep the mapping page usable while an older deployment is catching
+        # up with the additive report-assignment table.
+        db.session.rollback()
+        assignments = []
+        flash("تعذر قراءة الربط المحفوظ؛ سيتم عرض الصفحة بالتصنيف الافتراضي.", "warning")
     assignments_by_user = {}
     for assignment in assignments:
         assignments_by_user.setdefault(int(assignment.user_id), set()).add(assignment.group_key)

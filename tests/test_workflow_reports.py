@@ -9,6 +9,7 @@ from jinja2 import ChoiceLoader, DictLoader
 
 from extensions import db
 from models import (
+    AttendanceReportAssignment,
     HRAttendanceSchedulePlan,
     HRAttendanceSpecialCase,
     HREmployeeAchievement,
@@ -207,6 +208,24 @@ class WorkflowReportsTests(unittest.TestCase):
         body = response.get_data(as_text=True)
         self.assertIn("/workflow/reports/employee-workflow", body)
         self.assertNotIn("workflow-report-search", body)
+
+    def test_actual_attendance_mapping_recovers_when_optional_table_is_missing(self):
+        db.session.add(UserPermission(
+            user_id=self.employee.id,
+            key="WORKFLOW_REPORTS_READ",
+            is_allowed=True,
+        ))
+        db.session.commit()
+        AttendanceReportAssignment.__table__.drop(bind=db.engine)
+        db.session.commit()
+
+        with self.app.test_client() as client:
+            self._login(client)
+            response = client.get("/workflow/reports/actual-attendance/mapping")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("ربط الأشخاص بفئات تقرير الدوام", response.get_data(as_text=True))
+        self.assertEqual(AttendanceReportAssignment.query.count(), 0)
 
     def test_email_settings_are_available_only_to_email_managers(self):
         db.session.add(UserPermission(

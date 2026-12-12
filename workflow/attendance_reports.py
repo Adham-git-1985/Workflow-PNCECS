@@ -13,7 +13,9 @@ import re
 import unicodedata
 from datetime import date, datetime, timedelta
 
+from flask import current_app
 from sqlalchemy import and_, or_
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import noload, selectinload
 
 from extensions import db
@@ -658,6 +660,21 @@ def _display_group_from_legacy_context(
     }.get(legacy_group, "secretariat")
 
 
+def ensure_actual_attendance_report_mapping_tables() -> bool:
+    """Create the optional mapping tables for deployments skipping startup sync."""
+
+    if current_app.extensions.get("attendance_report_mapping_schema_ready"):
+        return True
+    try:
+        AttendanceReportAssignment.__table__.create(bind=db.engine, checkfirst=True)
+        SystemSetting.__table__.create(bind=db.engine, checkfirst=True)
+        current_app.extensions["attendance_report_mapping_schema_ready"] = True
+        return True
+    except Exception:
+        db.session.rollback()
+        return False
+
+
 def _report_mapping_setting() -> bool:
     try:
         row = SystemSetting.query.filter_by(key=REPORT_MAPPING_SETTING_KEY).first()
@@ -741,17 +758,40 @@ def _saved_report_mapping(
     valid_ids = {int(value) for value in user_ids if value}
     if not valid_ids:
         return {}, _report_mapping_setting()
-    assignments = (
-        AttendanceReportAssignment.query
-        .filter(AttendanceReportAssignment.user_id.in_(valid_ids))
-        .filter(AttendanceReportAssignment.group_key.in_(DISPLAY_REPORT_GROUP_KEYS))
-        .order_by(
-            AttendanceReportAssignment.user_id.asc(),
-            AttendanceReportAssignment.sort_order.asc(),
-            AttendanceReportAssignment.id.asc(),
+    try:
+        assignments = (
+            AttendanceReportAssignment.query
+            .filter(AttendanceReportAssignment.user_id.in_(valid_ids))
+            .filter(AttendanceReportAssignment.group_key.in_(DISPLAY_REPORT_GROUP_KEYS))
+            .order_by(
+                AttendanceReportAssignment.user_id.asc(),
+                AttendanceReportAssignment.sort_order.asc(),
+                AttendanceReportAssignment.id.asc(),
+            )
+            .all()
         )
-        .all()
-    )
+    except (OperationalError, ProgrammingError):
+        # A service can be restarted before its optional report migration is
+        # applied.  Create the additive tables once, then retry the read; if a
+        # schema mismatch still exists, keep the report on its legacy mapping.
+        db.session.rollback()
+        if not ensure_actual_attendance_report_mapping_tables():
+            return fallback or {}, False
+        try:
+            assignments = (
+                AttendanceReportAssignment.query
+                .filter(AttendanceReportAssignment.user_id.in_(valid_ids))
+                .filter(AttendanceReportAssignment.group_key.in_(DISPLAY_REPORT_GROUP_KEYS))
+                .order_by(
+                    AttendanceReportAssignment.user_id.asc(),
+                    AttendanceReportAssignment.sort_order.asc(),
+                    AttendanceReportAssignment.id.asc(),
+                )
+                .all()
+            )
+        except (OperationalError, ProgrammingError):
+            db.session.rollback()
+            return fallback or {}, False
     initialized = _report_mapping_setting()
     if assignments or initialized:
         result: dict[int, set[str]] = {}
@@ -771,6 +811,7 @@ def ensure_actual_attendance_report_mapping() -> bool:
 
     if _report_mapping_setting():
         return False
+    ensure_actual_attendance_report_mapping_tables()
     users = _report_users()
     if not users:
         _set_report_mapping_setting()
