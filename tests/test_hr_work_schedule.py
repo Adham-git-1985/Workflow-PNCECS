@@ -745,6 +745,10 @@ class AttendanceScheduleTemplateTests(unittest.TestCase):
             "SUPER_ADMIN",
             "super_publish",
             "super_admin_publish_batch",
+            "ws-task",
+            "ws-secondary",
+            "data-day-fields",
+            "مدة التغيير",
         ):
             with self.subTest(token=token):
                 self.assertIn(token, template)

@@ -21,21 +21,6 @@
     .ws-tabs { display:flex; gap:.35rem; padding:.35rem; overflow-x:auto; border:1px solid var(--ws-border); border-radius:15px; background:#fff; }
     .ws-tabs .nav-link { color:#667085; font-weight:700; white-space:nowrap; border-radius:11px; }
     .ws-tabs .nav-link.active { color:#fff; background:linear-gradient(120deg,var(--ws-primary),var(--ws-blue)); }
-    .ws-alert { border-radius:16px; }
-    .ws-change-scope { display:flex; align-items:center; gap:.85rem; padding:.85rem 1rem; margin-bottom:1rem; border:1px solid var(--ws-border); border-inline-start:5px solid; border-radius:16px; }
-    .ws-change-scope--permanent { border-color:#cfd4ff; border-inline-start-color:#5547d8; background:linear-gradient(110deg,#f7f6ff,#fff); }
-    .ws-change-scope--weekly { border-color:#bfe8ff; border-inline-start-color:#1687e8; background:linear-gradient(110deg,#f1fbff,#fff); }
-    .ws-change-scope-icon { display:grid; flex:0 0 auto; place-items:center; width:46px; height:46px; border-radius:14px; font-size:1.35rem; }
-    .ws-change-scope--permanent .ws-change-scope-icon { color:#5547d8; background:#eae8ff; }
-    .ws-change-scope--weekly .ws-change-scope-icon { color:#0872ba; background:#dff4ff; }
-    .ws-change-scope-content { min-width:0; flex:1 1 auto; }
-    .ws-change-scope-heading { display:flex; align-items:center; flex-wrap:wrap; gap:.45rem .65rem; }
-    .ws-change-scope-kicker { color:var(--ws-muted); font-size:.75rem; font-weight:800; }
-    .ws-change-scope-label { color:var(--ws-ink); font-size:1.08rem; font-weight:900; }
-    .ws-change-scope-description { margin-top:.15rem; color:#475467; font-size:.82rem; }
-    .ws-change-scope-badge { flex:0 0 auto; padding:.4rem .7rem; border-radius:999px; font-size:.82rem; font-weight:900; white-space:nowrap; }
-    .ws-change-scope--permanent .ws-change-scope-badge { color:#4435b6; background:#e5e2ff; }
-    .ws-change-scope--weekly .ws-change-scope-badge { color:#08639f; background:#d7f0ff; }
     .ws-flow { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:.45rem; }
     .ws-flow-step { padding:.65rem; border:1px solid var(--ws-border); border-radius:14px; background:#fafbfe; text-align:center; font-size:.76rem; }
     .ws-flow-step strong { display:block; color:var(--ws-ink); }
@@ -52,7 +37,6 @@
     .ws-time-row { display:grid; grid-template-columns:1fr 1fr; gap:.35rem; }
     .ws-day-readonly { display:flex; min-height:112px; flex-direction:column; align-items:center; justify-content:center; gap:.2rem; text-align:center; }
     .ws-day-readonly strong { direction:ltr; }
-    .ws-source { color:var(--ws-muted); font-size:.68rem; }
     .ws-action-bar { display:flex; align-items:center; justify-content:space-between; gap:.7rem; padding:.8rem; border:1px solid #ded9ff; border-radius:16px; background:#fbfaff; }
     .ws-action-bar .btn-primary { background:linear-gradient(120deg,var(--ws-primary),var(--ws-blue)); border:0; }
     .ws-roster-wrap { max-height:68vh; overflow:auto; border:1px solid var(--ws-border); border-radius:16px; }
@@ -72,8 +56,80 @@
     .ws-cell[data-kind="OFF"] { color:#6f7787; border-color:#e3e6eb; background:#f5f6f8; }
     .ws-cell strong { display:block; direction:ltr; }
     .ws-cell small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    /* Keep the primary decision visible and move supporting detail behind a disclosure. */
+    .ws-hero { padding:1.25rem 1.35rem; border-radius:20px; }
+    .ws-subtitle { font-size:.92rem; }
+    .ws-hero-period { display:flex; flex-wrap:wrap; gap:.35rem 1rem; margin-top:1rem; color:rgba(255,255,255,.82); font-size:.8rem; }
+    .ws-hero-period strong { color:#fff; }
+    .ws-kpis { grid-template-columns:repeat(3,minmax(0,1fr)); gap:.55rem; margin-top:.8rem; }
+    .ws-kpi { min-width:0; padding:.65rem .8rem; border-radius:13px; }
+    .ws-kpi span { font-size:.7rem; }
+    .ws-kpi strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.92rem; }
+    .ws-task { display:flex; align-items:center; gap:.75rem; padding:.8rem 1rem; border:1px solid #cfe5ff; border-inline-start:5px solid #1687e8; border-radius:15px; background:#f4faff; color:var(--ws-ink); }
+    .ws-task-icon { display:grid; flex:0 0 auto; place-items:center; width:34px; height:34px; border-radius:10px; color:#0d73bd; background:#dcefff; font-size:1.1rem; }
+    .ws-task-label { margin-bottom:.1rem; color:#0d73bd; font-size:.72rem; font-weight:800; }
+    .ws-task strong { display:block; font-size:.95rem; }
+    .ws-task .small { margin-top:.1rem; color:#526173; }
+    .ws-notice { display:flex; align-items:flex-start; gap:.6rem; padding:.65rem .85rem; border-radius:13px; font-size:.84rem; }
+    .ws-notice > i { margin-top:.1rem; }
+    .ws-notice strong { margin-inline-end:.35rem; }
+    .ws-notice--warning { border:1px solid #f0d38a; background:#fff9e8; color:#704f00; }
+    .ws-notice--info { border:1px solid #bfe2ff; background:#f2f9ff; color:#145780; }
+    .ws-secondary { padding:.85rem 1rem; border:1px solid var(--ws-border); border-radius:15px; background:#fff; }
+    .ws-secondary > summary { cursor:pointer; color:var(--ws-ink); font-weight:800; list-style:none; }
+    .ws-secondary > summary::-webkit-details-marker { display:none; }
+    .ws-secondary > summary::before { content:'+'; display:inline-grid; place-items:center; width:1.25rem; height:1.25rem; margin-inline-end:.35rem; border-radius:50%; color:#fff; background:var(--ws-primary); font-size:.9rem; line-height:1; }
+    .ws-secondary[open] > summary::before { content:'−'; }
+    .ws-secondary-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.6rem; }
+    .ws-secondary-grid > div { padding:.6rem .7rem; border-radius:11px; background:#f8f9fc; }
+    .ws-secondary-grid span { display:block; color:var(--ws-muted); font-size:.72rem; }
+    .ws-secondary-grid strong { display:block; margin-top:.15rem; color:var(--ws-ink); font-size:.85rem; }
+    .ws-secondary .ws-flow { margin-top:.7rem; }
+    .ws-section-head { display:flex; align-items:flex-start; justify-content:space-between; gap:.75rem; margin-bottom:1rem; }
+    .ws-section-head h4 { margin-bottom:.15rem !important; }
+    .ws-section-meta { color:var(--ws-muted); font-size:.78rem; }
+    .ws-inline-hint { display:flex; align-items:center; gap:.35rem; margin-bottom:.85rem; color:#526173; font-size:.78rem; }
+    .ws-scope-control { display:flex; align-items:center; gap:.65rem; margin-bottom:.9rem; padding:.65rem .75rem; border:1px solid var(--ws-border); border-radius:13px; background:#fafbfe; }
+    .ws-scope-control label { flex:0 0 auto; margin:0; font-weight:800; font-size:.82rem; }
+    .ws-scope-control select { max-width:220px; }
+    .ws-scope-control .form-text { margin:0; font-size:.75rem; }
+    .ws-scope-summary { display:inline-flex; align-items:center; gap:.4rem; margin-bottom:.9rem; padding:.45rem .7rem; border-radius:999px; color:#4435b6; background:#efedff; font-size:.8rem; font-weight:800; }
+    .ws-day-grid { grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:.7rem; overflow:visible; }
+    .ws-day { min-width:0; padding:.7rem; border-top-width:3px; border-radius:14px; }
+    .ws-day-head { align-items:flex-start; margin-bottom:.55rem; }
+    .ws-day-name { font-size:.95rem; }
+    .ws-day-date { font-size:.7rem; }
+    .ws-day-type { margin-bottom:.45rem; font-weight:700; }
+    .ws-day-fields[hidden] { display:none !important; }
+    .ws-time-row { gap:.45rem; }
+    .ws-time-field label { display:block; margin-bottom:.15rem; color:var(--ws-muted); font-size:.7rem; }
+    .ws-day .form-select,.ws-day .form-control { font-size:.8rem; }
+    .ws-day-readonly { min-height:86px; gap:.25rem; }
+    .ws-day-readonly strong { font-size:1.05rem; }
+    .ws-day-kind { display:inline-flex; align-items:center; gap:.25rem; padding:.25rem .5rem; border-radius:999px; color:#5741ba; background:#f0edff; font-size:.74rem; font-weight:800; }
+    .ws-day[data-kind="REMOTE"] .ws-day-kind { color:#0872ba; background:#e6f5ff; }
+    .ws-day[data-kind="INTERNAL_MISSION"] .ws-day-kind { color:#9a5b08; background:#fff0cf; }
+    .ws-day[data-kind="OFF"] .ws-day-kind { color:#6f7787; background:#eef0f3; }
+    .ws-day-extra { margin-top:.55rem; border-top:1px solid #edf0f5; padding-top:.45rem; }
+    .ws-day-extra summary { cursor:pointer; color:var(--ws-muted); font-size:.72rem; }
+    .ws-day-extra summary::marker { color:var(--ws-primary); }
+    .ws-day-extra .form-control { margin-top:.35rem; }
+    .ws-day-extra-content { margin-top:.35rem; color:#526173; font-size:.72rem; line-height:1.6; }
+    .ws-day-lock { margin-top:.45rem; color:#8a5b00; font-size:.7rem; }
+    .ws-notes { display:grid; gap:.6rem; }
+    .ws-note-field { padding:.75rem; border:1px solid var(--ws-border); border-radius:13px; background:#fafbfe; }
+    .ws-note-field label { display:flex; justify-content:space-between; gap:.5rem; font-weight:800; font-size:.82rem; }
+    .ws-note-field label span { color:#b42318; font-size:.72rem; }
+    .ws-note-field textarea { margin-top:.4rem; }
+    .ws-approval-note { border:1px solid var(--ws-border); }
+    .ws-approval-note textarea { margin-top:.6rem; }
+    .ws-action-bar { padding:.75rem .85rem; }
+    .ws-action-copy { min-width:0; }
+    .ws-action-copy > span { display:block; margin-bottom:.1rem; color:#5741ba; font-size:.72rem; font-weight:800; }
+    .ws-action-copy strong { display:block; font-size:.92rem; }
+    .ws-action-copy .small { margin-top:.1rem; }
     @media (max-width: 991.98px) { .ws-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } .ws-flow { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-    @media (max-width: 575.98px) { .ws-kpis { grid-template-columns:1fr 1fr; } .ws-action-bar { align-items:stretch; flex-direction:column; } .ws-action-bar > * { width:100%; } .ws-action-bar .btn { width:100%; } .ws-change-scope { align-items:flex-start; } .ws-change-scope-badge { margin-inline-start:auto; } }
+    @media (max-width: 575.98px) { .ws-kpis,.ws-secondary-grid { grid-template-columns:1fr; } .ws-kpi strong { white-space:normal; } .ws-action-bar { align-items:stretch; flex-direction:column; } .ws-action-bar > * { width:100%; } .ws-action-bar .btn { width:100%; } .ws-task { align-items:flex-start; } .ws-scope-control { align-items:stretch; flex-direction:column; } .ws-scope-control select { max-width:none; } .ws-section-head { flex-direction:column; } }
   </style>
 {% endblock %}
 
@@ -85,23 +141,32 @@
 {% set plan_change_scope = ((plan.change_scope if plan else '') or 'PERMANENT')|upper %}
 {% if plan_change_scope not in ['WEEKLY', 'PERMANENT'] %}{% set plan_change_scope = 'PERMANENT' %}{% endif %}
 {% set plan_change_scope_meta = change_scope_meta.get(plan_change_scope, change_scope_meta.PERMANENT) %}
-{% macro change_scope_card(scope, meta, card_id='') %}
-<div class="ws-change-scope ws-change-scope--{{ scope|lower }}"{% if card_id %} id="{{ card_id }}"{% endif %} role="status" aria-live="polite">
-  <div class="ws-change-scope-icon" aria-hidden="true"><i class="bi {{ 'bi-infinity' if scope == 'PERMANENT' else 'bi-calendar2-week' }}" data-change-scope-icon></i></div>
-  <div class="ws-change-scope-content">
-    <div class="ws-change-scope-heading"><span class="ws-change-scope-kicker">طبيعة التغيير</span><strong class="ws-change-scope-label" data-change-scope-label>{{ meta.label }}</strong></div>
-    <div class="ws-change-scope-description" data-change-scope-description>{{ meta.description }}</div>
-  </div>
-  <span class="ws-change-scope-badge" data-change-scope-kind>{{ 'دائم' if scope == 'PERMANENT' else 'مؤقت' }}</span>
-</div>
-{% endmacro %}
+{% if editor_mode == 'SUPER_ADMIN' %}
+  {% set ws_task_title = 'راجع الأيام ثم اعتمد وانشر الجدول.' %}
+  {% set ws_task_text = 'سيصبح الجدول نافذًا فورًا للموظف.' %}
+{% elif editor_mode == 'HR' %}
+  {% set ws_task_title = 'أدخل ساعات الدوام ثم احفظ أو انشر الجدول.' %}
+  {% set ws_task_text = 'يبقى الجدول السابق نافذًا حتى نشر التغيير.' %}
+{% elif editor_mode == 'EMPLOYEE' and employee_can_request %}
+  {% set ws_task_title = 'عدّل ما تريد تغييره ثم أرسل الطلب.' %}
+  {% set ws_task_text = 'اكتب سببًا مختصرًا؛ يبقى جدولك الحالي نافذًا حتى الاعتماد النهائي.' %}
+{% elif editor_mode == 'EMPLOYEE' and employee_can_cancel %}
+  {% set ws_task_title = 'طلبك قيد الاعتماد.' %}
+  {% set ws_task_text = 'يمكنك إلغاء الطلب ما دام لم يُعتمد نهائيًا.' %}
+{% elif editor_mode in ['MANAGER', 'GENERAL_DIRECTOR', 'SECRETARY_GENERAL'] and plan %}
+  {% set ws_task_title = 'راجع التغيير ثم اختر اعتماد أو رفض.' %}
+  {% set ws_task_text = 'التغيير لا يصبح نافذًا قبل اكتمال الاعتماد النهائي.' %}
+{% else %}
+  {% set ws_task_title = 'راجع أوقات الدوام لكل يوم.' %}
+  {% set ws_task_text = 'لا يلزم إجراء منك حاليًا.' %}
+{% endif %}
 <div class="container-fluid py-3">
   <section class="ws-hero mb-3">
     <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3">
       <div>
-        <div class="small opacity-75 mb-1"><i class="bi bi-calendar-week"></i> إدارة جدول الدوام النافذ</div>
+        <div class="small opacity-75 mb-1"><i class="bi bi-calendar-week"></i> إدارة جدول الدوام</div>
         <h1 class="ws-title h2 mb-2">جدول الدوام</h1>
-        <p class="ws-subtitle mb-0">{% if is_super_admin %}أنت تعمل بصلاحية السوبر أدمن: يمكنك إدخال نمط الدوام واعتماده ونشره مباشرةً، فرديًا أو للموظفين المختارين.{% else %}تعبئة الجدول تتم من الشؤون البشرية. يحدد الموظف التعديل المقترح داخل طلب منفصل، ولا يصبح التغيير نافذًا قبل اكتمال الاعتماد. ويبقى آخر جدول معتمد ساريًا حتى يعتمد تغيير أحدث.{% endif %}</p>
+        <p class="ws-subtitle mb-0">اختر الفترة ثم راجع الأيام المعروضة واتخذ الإجراء المطلوب.</p>
       </div>
       <form class="ws-date-box" method="get" action="{{ url_for('portal.hr_work_schedule') }}" aria-label="اختيار أسبوع الدوام">
         <a class="ws-nav-btn" href="{{ url_for('portal.hr_work_schedule', start=previous_start.isoformat(), view=active_view, employee_id=(target_user.id if target_user.id != current_user.id else None)) }}" title="الفترة السابقة"><i class="bi bi-chevron-right"></i></a>
@@ -112,28 +177,32 @@
         <a class="ws-nav-btn" href="{{ url_for('portal.hr_work_schedule', start=next_start.isoformat(), view=active_view, employee_id=(target_user.id if target_user.id != current_user.id else None)) }}" title="الفترة التالية"><i class="bi bi-chevron-left"></i></a>
       </form>
     </div>
-    <div class="small mt-3 opacity-75">تاريخ بدء النفاذ المختار: {{ period_start.strftime('%d/%m/%Y') }}. يعرض النمط سبعة أيام ويتكرر حتى اعتماد تغيير لاحق.</div>
+    <div class="ws-hero-period"><span><i class="bi bi-calendar3"></i> الفترة: <strong>{{ period_start.strftime('%d/%m/%Y') }} — {{ period_end.strftime('%d/%m/%Y') }}</strong></span></div>
     <div class="ws-kpis">
-      <div class="ws-kpi"><span>الموظف المعروض</span><strong>{{ target_user.full_name }}</strong></div>
-      <div class="ws-kpi"><span>حالة النسخة الحالية</span><strong><i class="bi {{ plan_meta.icon }}"></i> {{ plan_meta.label }}</strong></div>
-      <div class="ws-kpi"><span>المدراء المباشرون</span><strong>{% if selected_managers %}{% for manager in selected_managers %}<span class="d-block">{{ manager.full_name }}</span>{% endfor %}{% else %}غير محدد{% endif %}</strong></div>
-      <div class="ws-kpi"><span>النسخة الفعّالة</span><strong>{% if published_plan %}معتمدة{% else %}دوام مكتبي افتراضي{% endif %}</strong></div>
+      <div class="ws-kpi"><span>الموظف</span><strong>{{ target_user.full_name }}</strong></div>
+      <div class="ws-kpi"><span>الحالة</span><strong><i class="bi {{ plan_meta.icon }}"></i> {{ plan_meta.label }}</strong></div>
+      <div class="ws-kpi"><span>الجدول الفعّال</span><strong>{% if published_plan %}معتمد{% else %}افتراضي{% endif %}</strong></div>
     </div>
   </section>
 
-  {% if editor_mode == 'SUPER_ADMIN' %}
-  <div class="alert alert-dark ws-alert"><i class="bi bi-shield-fill-check me-1"></i> أي جدول تنشره يصبح فعّالًا فورًا وباعتمادك النهائي، ولا يمر بمسار اعتماد إضافي.</div>
-  {% elif editor_mode == 'EMPLOYEE' %}
-  <div class="alert {% if is_change_request %}alert-warning{% else %}alert-info{% endif %} ws-alert"><i class="bi {% if is_change_request %}bi-exclamation-triangle{% else %}bi-info-circle{% endif %} me-1"></i>{% if is_change_request %}<strong>تنبيه: طلب تغيير الدوام غير نافذ حاليًا.</strong> يبقى آخر جدول معتمد ساريًا إلى أن يعتمد الأمين العام الطلب اعتمادًا نهائيًا.{% if employee_can_cancel %} يمكنك إلغاء الطلب ما دام قيد الاعتماد.{% endif %}{% elif not employee_schedule_change_allowed %}لا تملك صلاحية طلب تغيير جدول الدوام. راجع مسؤول النظام إذا احتجت تفعيلها.{% elif employee_can_request %}عدّل الأيام أو الأوقات المقترحة داخل الطلب؛ سيبقى جدولك الفعّال دون تغيير إلى أن يُعتمد الطلب نهائيًا من الأمين العام.{% else %}الجدول المعروض هو جدولك الفعّال. أي طلب تغيير جديد لا يصبح نافذًا قبل اعتماد الأمين العام.{% endif %}</div>
-  {% elif editor_mode == 'HR' %}
-  <div class="alert alert-success ws-alert"><i class="bi bi-shield-check me-1"></i> أنت تعمل بصلاحية الشؤون البشرية؛ أدخل نمط الدوام من تاريخ البدء المختار. بعد نشره يصبح نافذًا ويبقى كذلك حتى تغيير معتمد أحدث.</div>
-  {% endif %}
+  <div class="ws-task mb-3" role="status">
+    <div class="ws-task-icon" aria-hidden="true"><i class="bi bi-arrow-left-circle"></i></div>
+    <div><div class="ws-task-label">المطلوب الآن</div><strong>{{ ws_task_title }}</strong><div class="small">{{ ws_task_text }}</div></div>
+  </div>
 
   {% if plan_is_change_request and plan.status not in ['FINAL_APPROVED', 'REJECTED', 'CANCELLED'] and editor_mode != 'EMPLOYEE' %}
-  <div class="alert alert-warning ws-alert"><i class="bi bi-exclamation-triangle me-1"></i><strong>هذا طلب تغيير غير نافذ.</strong> لن يؤثر في جدول الدوام الفعلي قبل اعتماد الأمين العام اعتمادًا نهائيًا؛ يبقى آخر جدول معتمد هو الساري.</div>
+  <div class="ws-notice ws-notice--warning mb-3"><i class="bi bi-exclamation-triangle"></i><div><strong>طلب تغيير غير نافذ.</strong><span>يبقى آخر جدول معتمد ساريًا حتى الاعتماد النهائي.</span></div></div>
+  {% elif editor_mode == 'EMPLOYEE' and not employee_schedule_change_allowed %}
+  <div class="ws-notice ws-notice--info mb-3"><i class="bi bi-info-circle"></i><div><strong>العرض فقط.</strong><span>لا تملك صلاحية طلب تغيير جدول الدوام.</span></div></div>
   {% endif %}
 
-  <div class="ws-panel p-3 mb-3">
+  <details class="ws-panel ws-secondary mb-3">
+    <summary><i class="bi bi-info-circle"></i> معلومات إضافية ومسار الاعتماد</summary>
+    <div class="ws-secondary-grid mt-3">
+      <div><span>المدير المباشر</span><strong>{% if selected_managers %}{% for manager in selected_managers %}{{ manager.full_name }}{% if not loop.last %}، {% endif %}{% endfor %}{% else %}غير محدد{% endif %}</strong></div>
+      <div><span>بداية النفاذ</span><strong>{{ period_start.strftime('%d/%m/%Y') }}</strong></div>
+      <div><span>التحديث</span><strong>{% if is_super_admin %}اعتماد ونشر مباشر{% else %}اعتماد نهائي قبل النفاذ{% endif %}</strong></div>
+    </div>
     <div class="ws-flow">
       {% if is_super_admin %}<div class="ws-flow-step"><strong>السوبر أدمن</strong><small>اعتماد ونشر مباشر</small></div>{% endif %}
       <div class="ws-flow-step"><strong>الشؤون البشرية</strong><small>تعبئة الجدول</small></div>
@@ -142,7 +211,7 @@
       <div class="ws-flow-step"><strong>المدير العام</strong><small>اعتماد تنظيمي</small></div>
       <div class="ws-flow-step"><strong>الأمين العام</strong><small>اعتماد نهائي</small></div>
     </div>
-  </div>
+  </details>
 
   <div class="ws-tabs mb-3" role="tablist">
     <a class="nav-link {% if active_view == 'schedule' %}active{% endif %}" href="{{ url_for('portal.hr_work_schedule', start=period_start.isoformat(), view='schedule', employee_id=(target_user.id if target_user.id != current_user.id else None)) }}"><i class="bi bi-calendar3"></i> جدول الدوام</a>
@@ -152,8 +221,8 @@
 
   {% if active_view == 'schedule' %}
   <section class="ws-panel p-3 p-lg-4 mb-3">
-    <div class="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-3">
-      <div><h4 class="fw-bold mb-1">{{ 'إدخال واعتماد مباشر لجدول الموظف' if editor_mode == 'SUPER_ADMIN' else ('تعبئة جدول الموظف' if editor_mode == 'HR' else ('طلب تغيير جدول الدوام' if editor_mode == 'EMPLOYEE' and employee_can_request else 'جدول الدوام')) }}</h4><div class="text-muted small">{{ period_start.strftime('%d/%m/%Y') }} — {{ period_end.strftime('%d/%m/%Y') }}</div></div>
+    <div class="ws-section-head">
+      <div><h4 class="fw-bold">أيام الأسبوع</h4><div class="ws-section-meta">راجع أو عدّل ساعات كل يوم.</div></div>
       {% if plan %}<span class="badge text-bg-{{ plan_meta.class }} fs-6"><i class="bi {{ plan_meta.icon }}"></i> {{ plan_meta.label }}</span>{% elif published_plan %}<span class="badge text-bg-success fs-6">جدول فعّال</span>{% else %}<span class="badge text-bg-secondary fs-6">دوام مكتبي افتراضي</span>{% endif %}
     </div>
 
@@ -163,22 +232,20 @@
       <input type="hidden" name="period_start" value="{{ period_start.isoformat() }}">
       {% if plan %}<input type="hidden" name="plan_id" value="{{ plan.id }}">{% endif %}
 
-      {% if can_edit_days %}<div class="alert alert-light border small mb-3"><i class="bi bi-calendar-check me-1"></i> يبدأ نفاذ هذا النمط من <strong>{{ period_start.strftime('%d/%m/%Y') }}</strong> ويستمر حتى نشر أو اعتماد تغيير أحدث.</div>{% endif %}
+      {% if can_edit_days %}<div class="ws-inline-hint"><i class="bi bi-calendar-check"></i><span>يبدأ النفاذ من <strong>{{ period_start.strftime('%d/%m/%Y') }}</strong> ويستمر حتى اعتماد تغيير أحدث.</span></div>{% endif %}
 
       {% if editor_mode == 'EMPLOYEE' and employee_can_request %}
-      <div class="border rounded-3 p-3 mb-3 bg-light-subtle">
-        <label class="form-label fw-bold mb-1" for="changeScope">طبيعة التغيير المطلوب</label>
+      <div class="ws-scope-control">
+        <label for="changeScope">مدة التغيير</label>
         <select class="form-select" id="changeScope" name="change_scope" required>
           {% for value, scope_meta in change_scope_meta.items() %}
           <option value="{{ value }}" {% if plan_change_scope == value %}selected{% endif %}>{{ scope_meta.label }}</option>
           {% endfor %}
         </select>
         <div id="changeScopeHelp" class="form-text">{{ plan_change_scope_meta.description }}</div>
-        {{ change_scope_card(plan_change_scope, plan_change_scope_meta, 'changeScopePreview') }}
-        <div class="small text-danger mt-2"><i class="bi bi-shield-exclamation me-1"></i>لن يصبح أي تغيير نافذًا قبل اعتماد الأمين العام اعتمادًا نهائيًا.</div>
       </div>
       {% elif plan_is_change_request %}
-      {{ change_scope_card(plan_change_scope, plan_change_scope_meta) }}
+      <div class="ws-scope-summary"><i class="bi bi-calendar2-week"></i> طلب تغيير · {{ plan_change_scope_meta.label }}</div>
       {% endif %}
 
       <div class="ws-day-grid">
@@ -188,40 +255,44 @@
         <article class="ws-day" data-kind="{{ day.day_type }}">
           <div class="ws-day-head"><div><div class="ws-day-name">{{ day.weekday }}</div><div class="ws-day-date">{{ day.date.strftime('%d/%m/%Y') }}</div></div>{% if day.is_today %}<span class="badge text-bg-warning">اليوم</span>{% endif %}</div>
           {% if can_edit_days and not past_day_locked %}
-          <label class="form-label small fw-bold" for="dayType{{ day.field_key }}">نوع اليوم</label>
-          <select class="form-select form-select-sm mb-2" id="dayType{{ day.field_key }}" name="day_type_{{ day.field_key }}" data-day-type>
+          <label class="visually-hidden" for="dayType{{ day.field_key }}">نوع اليوم {{ day.weekday }}</label>
+          <select class="form-select form-select-sm ws-day-type" id="dayType{{ day.field_key }}" name="day_type_{{ day.field_key }}" data-day-type aria-label="نوع اليوم {{ day.weekday }}">
             {% for value, item_meta in day_meta.items() %}<option value="{{ value }}" {% if day.day_type == value %}selected{% endif %}>{{ item_meta.label }}</option>{% endfor %}
           </select>
-          <label class="form-label small fw-bold" for="schedule{{ day.field_key }}">قالب الدوام</label>
-          <select class="form-select form-select-sm mb-2" id="schedule{{ day.field_key }}" name="schedule_id_{{ day.field_key }}" data-schedule {% if day.day_type == 'OFF' %}disabled{% endif %}>
-            <option value="">وقت مخصص</option>
-            {% for schedule in schedules %}<option value="{{ schedule.id }}" data-start="{{ schedule.start_time or '' }}" data-end="{{ schedule.end_time or '' }}" data-kind="{{ schedule.kind or 'FIXED' }}" {% if day.schedule_id == schedule.id %}selected{% endif %}>{{ schedule.name }}</option>{% endfor %}
-          </select>
-          <div class="ws-time-row"><div><label class="form-label small" for="start{{ day.field_key }}">من</label><input class="form-control form-control-sm" id="start{{ day.field_key }}" type="time" name="start_time_{{ day.field_key }}" value="{{ day.start_time or '' }}" data-start-time {% if day.day_type == 'OFF' %}disabled{% endif %}></div><div><label class="form-label small" for="end{{ day.field_key }}">إلى</label><input class="form-control form-control-sm" id="end{{ day.field_key }}" type="time" name="end_time_{{ day.field_key }}" value="{{ day.end_time or '' }}" data-end-time {% if day.day_type == 'OFF' %}disabled{% endif %}></div></div>
-          <label class="form-label small fw-bold mt-2" for="note{{ day.field_key }}">ملاحظة</label><input class="form-control form-control-sm" id="note{{ day.field_key }}" name="note_{{ day.field_key }}" value="{{ day.note }}" maxlength="255">
+          <div class="ws-day-fields" data-day-fields {% if day.day_type == 'OFF' %}hidden{% endif %}>
+            <label class="visually-hidden" for="schedule{{ day.field_key }}">نمط الدوام {{ day.weekday }}</label>
+            <select class="form-select form-select-sm mb-2" id="schedule{{ day.field_key }}" name="schedule_id_{{ day.field_key }}" data-schedule aria-label="نمط الدوام {{ day.weekday }}" {% if day.day_type == 'OFF' %}disabled{% endif %}>
+              <option value="">وقت مخصص</option>
+              {% for schedule in schedules %}<option value="{{ schedule.id }}" data-start="{{ schedule.start_time or '' }}" data-end="{{ schedule.end_time or '' }}" data-kind="{{ schedule.kind or 'FIXED' }}" {% if day.schedule_id == schedule.id %}selected{% endif %}>{{ schedule.name }}</option>{% endfor %}
+            </select>
+            <div class="ws-time-row"><div class="ws-time-field"><label for="start{{ day.field_key }}">من</label><input class="form-control form-control-sm" id="start{{ day.field_key }}" type="time" name="start_time_{{ day.field_key }}" value="{{ day.start_time or '' }}" data-start-time aria-label="وقت بدء الدوام {{ day.weekday }}" {% if day.day_type == 'OFF' %}disabled{% endif %}></div><div class="ws-time-field"><label for="end{{ day.field_key }}">إلى</label><input class="form-control form-control-sm" id="end{{ day.field_key }}" type="time" name="end_time_{{ day.field_key }}" value="{{ day.end_time or '' }}" data-end-time aria-label="وقت نهاية الدوام {{ day.weekday }}" {% if day.day_type == 'OFF' %}disabled{% endif %}></div></div>
+          </div>
+          <details class="ws-day-extra" {% if day.note %}open{% endif %}><summary>ملاحظة اختيارية</summary><input class="form-control form-control-sm" id="note{{ day.field_key }}" name="note_{{ day.field_key }}" value="{{ day.note }}" maxlength="255" placeholder="اكتب ملاحظة مختصرة"></details>
           {% else %}
-          <div class="ws-day-readonly"><span class="badge rounded-pill text-bg-light"><i class="bi {{ meta.icon }}"></i> {{ meta.label }}</span><strong>{% if day.day_type == 'OFF' %}راحة{% else %}{{ day.start_time or '—' }} – {{ day.end_time or '—' }}{% endif %}</strong><small class="text-muted">{% if day.day_type == 'OFF' %}لا يوجد دوام{% else %}{{ day.schedule_name or 'وقت مخصص' }}{% endif %}</small>{% if day.note %}<small class="ws-source">{{ day.note }}</small>{% endif %}</div>
+          <div class="ws-day-readonly"><span class="ws-day-kind"><i class="bi {{ meta.icon }}"></i> {{ meta.label }}</span><strong>{% if day.day_type == 'OFF' %}راحة{% else %}{{ day.start_time or '—' }} – {{ day.end_time or '—' }}{% endif %}</strong>{% if day.day_type == 'OFF' %}<small class="text-muted">لا يوجد دوام</small>{% endif %}</div>
+          {% if day.note or day.edit_source %}<details class="ws-day-extra"><summary>تفاصيل إضافية</summary><div class="ws-day-extra-content">{% if day.note %}<div><strong>ملاحظة:</strong> {{ day.note }}</div>{% endif %}{% if day.edit_source %}<div><strong>آخر تحديث:</strong> {{ {'HR':'الشؤون البشرية','MANAGER':'المدير','GENERAL_DIRECTOR':'المدير العام','SECRETARY_GENERAL':'الأمين العام','SUPER_ADMIN':'السوبر أدمن','SYSTEM':'النظام','EMPLOYEE':'الموظف'}.get(day.edit_source, day.edit_source) }}</div>{% endif %}</div></details>{% endif %}
           {% endif %}
-          {% if past_day_locked %}<div class="ws-source mt-2"><i class="bi bi-lock-fill"></i> تاريخ سابق: التعديل متاح للأدمن والسوبر أدمن فقط.</div>{% endif %}
-          {% if day.edit_source %}<div class="ws-source mt-2"><i class="bi bi-clock-history"></i> آخر مصدر: {{ {'HR':'الشؤون البشرية','MANAGER':'المدير','GENERAL_DIRECTOR':'المدير العام','SECRETARY_GENERAL':'الأمين العام','SUPER_ADMIN':'السوبر أدمن','SYSTEM':'النظام','EMPLOYEE':'الموظف'}.get(day.edit_source, day.edit_source) }}</div>{% endif %}
+          {% if past_day_locked %}<div class="ws-day-lock"><i class="bi bi-lock-fill"></i> تاريخ سابق — للقراءة فقط</div>{% endif %}
         </article>
         {% endfor %}
       </div>
 
-      <div class="row g-3 mt-2">
-        <div class="col-lg-6">
-          <label class="form-label fw-bold" for="employeeNote">طلب الموظف / التوضيح</label>
-          {% if editor_mode == 'EMPLOYEE' and employee_can_request %}<textarea class="form-control" id="employeeNote" name="employee_note" rows="4" maxlength="4000" placeholder="اكتب سبب التغيير المقترح وأي توضيحات لازمة...">{{ plan.employee_note if is_change_request and plan.employee_note else '' }}</textarea>{% else %}<div class="form-control bg-light" style="min-height:104px">{{ plan.employee_note if plan and plan.employee_note else 'لا يوجد طلب تغيير مسجل.' }}</div>{% endif %}
-        </div>
-        <div class="col-lg-6">
-          <label class="form-label fw-bold" for="managerNote">ملاحظة الاعتماد</label>
-          {% if editor_mode in ['MANAGER','GENERAL_DIRECTOR','SECRETARY_GENERAL','SUPER_ADMIN'] and plan %}<textarea class="form-control" id="managerNote" name="manager_note" rows="4" maxlength="4000" placeholder="ملاحظة اختيارية على الاعتماد أو الرفض...">{{ plan.manager_note if editor_mode == 'SUPER_ADMIN' and plan.manager_note else '' }}</textarea>{% else %}<div class="form-control bg-light" style="min-height:104px">{{ plan.manager_note if plan and plan.manager_note else 'لا توجد ملاحظة اعتماد.' }}</div>{% endif %}
-        </div>
+      <div class="ws-notes mt-3">
+        {% if editor_mode == 'EMPLOYEE' and employee_can_request %}
+        <div class="ws-note-field"><label for="employeeNote">سبب التغيير <span>مطلوب</span></label><textarea class="form-control" id="employeeNote" name="employee_note" rows="2" maxlength="4000" placeholder="اكتب السبب باختصار..." required>{{ plan.employee_note if is_change_request and plan.employee_note else '' }}</textarea></div>
+        {% elif plan and plan.employee_note %}
+        <details class="ws-secondary"><summary>طلب الموظف / التوضيح</summary><div class="ws-day-extra-content">{{ plan.employee_note }}</div></details>
+        {% endif %}
+        {% if editor_mode in ['MANAGER','GENERAL_DIRECTOR','SECRETARY_GENERAL','SUPER_ADMIN'] and plan %}
+        <details class="ws-secondary ws-approval-note"><summary>ملاحظة الاعتماد <span class="text-muted small">اختيارية</span></summary><textarea class="form-control" id="managerNote" name="manager_note" rows="2" maxlength="4000" placeholder="اكتب ملاحظة مختصرة عند الحاجة...">{{ plan.manager_note if editor_mode == 'SUPER_ADMIN' and plan.manager_note else '' }}</textarea></details>
+        {% elif plan and plan.manager_note %}
+        <details class="ws-secondary"><summary>ملاحظة الاعتماد</summary><div class="ws-day-extra-content">{{ plan.manager_note }}</div></details>
+        {% endif %}
       </div>
 
       {% if can_edit %}
       <div class="ws-action-bar mt-3">
-        <div><strong>{% if editor_mode == 'SUPER_ADMIN' %}اعتماد ونشر مباشر من السوبر أدمن{% elif editor_mode == 'HR' %}إدارة جدول الشؤون البشرية{% elif editor_mode == 'EMPLOYEE' %}طلب تغيير جدول الدوام{% else %}إجراء الاعتماد{% endif %}</strong><div class="small text-muted">{% if editor_mode == 'SUPER_ADMIN' %}الجدول الذي تنشره يصبح فعّالًا فورًا ولا يحتاج اعتماد أي جهة أخرى، ويستمر حتى تغيير أحدث.{% elif editor_mode == 'HR' %}احفظ المسودة أو انشر النمط؛ بعد الاعتماد الإداري يبقى نافذًا حتى تغيير أحدث.{% elif editor_mode == 'EMPLOYEE' and employee_can_request %}عدّل النمط المقترح ثم أرسل الطلب؛ لن يتغير جدولك الفعّال عند تقديمه، ويبدأ التغيير بعد اعتماده.{% elif editor_mode == 'EMPLOYEE' and employee_can_cancel %}يمكنك إلغاء طلبك طالما لم يُعتمد نهائيًا.{% else %}أي تغيير في الأيام لا يصبح نافذًا قبل الاعتماد النهائي.{% endif %}</div></div>
+        <div class="ws-action-copy"><span>الخطوة التالية</span><strong>{{ ws_task_title }}</strong><div class="small text-muted">{{ ws_task_text }}</div></div>
         <div class="d-flex flex-wrap gap-2">
           {% if editor_mode == 'SUPER_ADMIN' %}
             {% if plan and is_change_request and plan.status in ['SUBMITTED','MANAGER_APPROVED','GENERAL_DIRECTOR_APPROVED'] %}<button class="btn btn-outline-danger" name="action" value="final_reject" type="submit" formnovalidate><i class="bi bi-x-circle"></i> رفض طلب التغيير</button>{% endif %}
@@ -342,6 +413,8 @@
           if (!card) return;
           var off = type.value === 'OFF';
           card.dataset.kind = type.value;
+          var fields = card.querySelector('[data-day-fields]');
+          if (fields) fields.hidden = off;
           card.querySelectorAll('[data-schedule],[data-start-time],[data-end-time]').forEach(function (field) { field.disabled = off; });
         });
       });
@@ -368,29 +441,9 @@
           WEEKLY: 'ينتهي التغيير بانتهاء الفترة المحددة، ثم يعود جدول الدوام السابق.',
           PERMANENT: 'يبقى التغيير نافذًا بعد الفترة المحددة حتى اعتماد تغيير آخر.'
         };
-        var scopeLabels = {
-          WEEKLY: 'لهذا الأسبوع فقط',
-          PERMANENT: 'تغيير دائم'
-        };
-        var scopeKinds = {
-          WEEKLY: 'مؤقت',
-          PERMANENT: 'دائم'
-        };
-        var scopePreview = document.getElementById('changeScopePreview');
         scopeSelect.addEventListener('change', function () {
           var scope = scopeSelect.value === 'WEEKLY' ? 'WEEKLY' : 'PERMANENT';
           scopeHelp.textContent = scopeDescriptions[scope] || '';
-          if (!scopePreview) return;
-          scopePreview.classList.toggle('ws-change-scope--weekly', scope === 'WEEKLY');
-          scopePreview.classList.toggle('ws-change-scope--permanent', scope === 'PERMANENT');
-          var label = scopePreview.querySelector('[data-change-scope-label]');
-          var description = scopePreview.querySelector('[data-change-scope-description]');
-          var kind = scopePreview.querySelector('[data-change-scope-kind]');
-          var icon = scopePreview.querySelector('[data-change-scope-icon]');
-          if (label) label.textContent = scopeLabels[scope];
-          if (description) description.textContent = scopeDescriptions[scope];
-          if (kind) kind.textContent = scopeKinds[scope];
-          if (icon) icon.className = 'bi ' + (scope === 'WEEKLY' ? 'bi-calendar2-week' : 'bi-infinity');
         });
       }
     });
