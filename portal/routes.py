@@ -153,6 +153,7 @@ from services.attendance_schedule import (
     ATTENDANCE_SCHEDULE_CHANGE_SCOPES,
     ATTENDANCE_SCHEDULE_DEFAULT_CHANGE_SCOPE,
     ATTENDANCE_SCHEDULE_DAY_TYPES,
+    ATTENDANCE_SCHEDULE_REMOTE_EQUIVALENT_DAY_TYPES,
     ATTENDANCE_SCHEDULE_PERIOD_DAYS,
     ATTENDANCE_SCHEDULE_PUBLISHED_STATUSES,
     attendance_schedule_cycle_days,
@@ -15283,6 +15284,10 @@ def _attendance_schedule_day_kind(schedule_day: HRAttendanceScheduleDay | None) 
     day_type = (getattr(schedule_day, "day_type", None) or "").strip().upper()
     if day_type == "OFF":
         return "OFF"
+    # Keep internal missions distinct from ordinary remote work in policy and
+    # reporting, while treating them as remote-equivalent for attendance.
+    if day_type == "INTERNAL_MISSION":
+        return "INTERNAL_MISSION"
     schedule_kind = (
         getattr(getattr(schedule_day, "schedule", None), "kind", None) or ""
     ).strip().upper()
@@ -15577,7 +15582,13 @@ def _administrative_affairs_daily_rows(
             if schedule_day:
                 schedule_label = (
                     getattr(schedule_day.schedule, "name", None)
-                    or ("عمل عن بُعد" if schedule_day_kind == "REMOTE" else "جدول الدوام المعتمد")
+                    or (
+                        "عمل عن بُعد"
+                        if schedule_day_kind == "REMOTE"
+                        else "مهمة عمل داخلية"
+                        if schedule_day_kind == "INTERNAL_MISSION"
+                        else "جدول الدوام المعتمد"
+                    )
                 )
 
             if has_attendance:
@@ -15587,6 +15598,8 @@ def _administrative_affairs_daily_rows(
                 detail = "دخول يدوي" if manual and manual.start_time and not manual.end_time else source_label
                 if leave and not auto_leave_no_longer_applicable:
                     conflict_note = "يوجد أيضاً طلب إجازة معتمد لهذا اليوم"
+                elif schedule_day_kind == "INTERNAL_MISSION":
+                    conflict_note = "سُجلت بصمة رغم أن اليوم مجدول كمهمة عمل داخلية"
                 elif schedule_day_kind == "REMOTE":
                     conflict_note = "سُجلت بصمة رغم أن اليوم مجدول عن بُعد"
             elif leave and not auto_leave_no_longer_applicable:
@@ -15622,6 +15635,11 @@ def _administrative_affairs_daily_rows(
                     category_label = "مجاز"
                     detail = "إجازة معتمدة"
                     source_label = "نظام الإجازات"
+                elif schedule_day_kind == "INTERNAL_MISSION":
+                    category = "INTERNAL_MISSION"
+                    category_label = "مهمة عمل داخلية"
+                    detail = schedule_day.note or "حسب جدول الدوام المعتمد"
+                    source_label = "جدول الدوام"
                 elif schedule_day_kind == "REMOTE":
                     category = "REMOTE"
                     category_label = "مناوب / عن بُعد"
@@ -16401,6 +16419,7 @@ _ATTENDANCE_ANALYSIS_STATUS_LABELS = {
     "LEAVE": "مجاز",
     "ABSENT": "غائب بدون عذر",
     "REMOTE": "عن بُعد",
+    "INTERNAL_MISSION": "مهمة عمل داخلية",
     "OFFICIAL_DUTY": "مهمة رسمية",
     "OFF": "راحة / عطلة",
     "LEAVE_PENDING": "إجازة قيد الاعتماد",
@@ -17004,7 +17023,7 @@ def _attendance_analysis_employee_summary(
             leave += 1
         elif category == "ABSENT":
             absent += 1
-        elif category == "REMOTE":
+        elif category in {"REMOTE", "INTERNAL_MISSION"}:
             remote += 1
         elif category == "OFFICIAL_DUTY":
             official_duty += 1
@@ -23234,6 +23253,7 @@ _ATTENDANCE_SCHEDULE_STATUS_META = {
 _ATTENDANCE_SCHEDULE_DAY_META = {
     "WORK": {"label": "دوام مكتبي", "short": "مكتبي", "icon": "bi-building", "class": "work"},
     "REMOTE": {"label": "عمل عن بُعد", "short": "عن بُعد", "icon": "bi-house-laptop", "class": "remote"},
+    "INTERNAL_MISSION": {"label": "مهمة عمل داخلية", "short": "مهمة داخلية", "icon": "bi-briefcase", "class": "internal-mission"},
     "OFF": {"label": "راحة / عطلة", "short": "راحة", "icon": "bi-cup-hot", "class": "off"},
 }
 _ATTENDANCE_SCHEDULE_CHANGE_SCOPE_META = {
@@ -26590,6 +26610,22 @@ def _my_attendance_day_states(
         ):
             official_days.add(occasion_day.isoformat())
 
+    # Resolve the published attendance schedule once for the whole month.
+    # Looking up the effective plan inside the day loop creates one query per
+    # eligible day; the bulk map preserves the same date-effective semantics
+    # without the N+1 query pattern.
+    approved_schedule_user_id = int(employee_file.user_id)
+    try:
+        approved_schedule_days = _approved_schedule_day_map(
+            [approved_schedule_user_id],
+            scope_start,
+            scope_end,
+        )
+    except Exception:
+        # Keep the legacy attendance calculation available if the optional
+        # attendance-schedule tables are not present yet.
+        approved_schedule_days = {}
+
     default_policy = _my_attendance_default_policy()
     default_schedule = None
     default_schedule_id = (_setting_get("HR_DEFAULT_SCHEDULE_ID") or "").strip()
@@ -26701,6 +26737,18 @@ def _my_attendance_day_states(
             continue
         if day_str in official_days:
             day_states[day_str] = {"kind": "OFFICIAL_HOLIDAY", "policy": None}
+            continue
+
+        # A published attendance-schedule day may be an internal mission even
+        # when the employee's ordinary work policy says something else. Keep
+        # it distinct from ordinary REMOTE so the remote-work policy is not
+        # silently granted, while the attendance/deduction layer can still
+        # exclude it from office-punch requirements.
+        approved_schedule_day = approved_schedule_days.get(
+            (approved_schedule_user_id, day_str)
+        )
+        if _attendance_schedule_day_kind(approved_schedule_day) == "INTERNAL_MISSION":
+            day_states[day_str] = {"kind": "INTERNAL_MISSION", "policy": None}
             continue
 
         policy, schedule = effective_rules(day_str)
@@ -27006,6 +27054,8 @@ def _my_attendance_month_rows(
                 row.status = "OK"
             elif row.first_in or row.last_out:
                 row.status = "INCOMPLETE"
+            elif classification == "INTERNAL_MISSION":
+                row.status = "INTERNAL_MISSION"
             elif classification == "REMOTE":
                 row.status = "REMOTE_DAY"
             else:
@@ -27026,7 +27076,11 @@ def _my_attendance_month_rows(
         ),
         "absence_days": sum(1 for row in display_rows if (row.status or "").upper() == "ABSENT"),
         "incomplete_days": sum(1 for row in display_rows if (row.status or "").upper() == "INCOMPLETE"),
-        "remote_days": sum(1 for row in display_rows if (row.status or "").upper() == "REMOTE_DAY"),
+        "remote_days": sum(
+            1
+            for row in display_rows
+            if (row.status or "").upper() in {"REMOTE_DAY", "INTERNAL_MISSION"}
+        ),
     }
     return display_rows, attendance_stats
 
@@ -27036,6 +27090,7 @@ _DEDUCTION_EXCLUSION_LABELS = {
     "OFFICIAL_HOLIDAY": "عطلة رسمية",
     "SCHEDULED_OFF": "يوم غير مجدول للدوام",
     "HYBRID_REMOTE": "عمل عن بُعد ضمن سياسة الهايبرد",
+    "INTERNAL_MISSION": "مهمة عمل داخلية",
     "OFFICIAL_MISSION": "مهمة رسمية",
     "OFFICIAL_TRAINING": "دورة تدريبية معتمدة",
     "OFFICIAL_DEPARTURE": "مغادرة رسمية",
@@ -27054,6 +27109,7 @@ _DEDUCTION_DAY_STATUS_LABELS = {
     "ABSENT": "غياب",
     "INCOMPLETE": "حركة دوام ناقصة",
     "REMOTE_DAY": "عمل عن بُعد",
+    "INTERNAL_MISSION": "مهمة عمل داخلية",
     "MISSION": "مهمة رسمية",
     "OFFICIAL_MISSION": "مهمة رسمية",
     "OFFICIAL_TRAINING": "دورة تدريبية معتمدة",
@@ -27077,7 +27133,7 @@ def _deduction_day_reason(row) -> str | None:
 
     if status == "ATTENDANCE_EXEMPT":
         return "ATTENDANCE_EXEMPT"
-    if classification == "REMOTE" or status == "REMOTE_DAY":
+    if classification in {"REMOTE", "INTERNAL_MISSION"} or status == "REMOTE_DAY":
         # A remote/hybrid label describes the work location, not whether the
         # employee actually attended.  Once there is a clocked/manual
         # attendance result, the deduction policy must evaluate the day's
@@ -27090,7 +27146,7 @@ def _deduction_day_reason(row) -> str | None:
         )
         if attended:
             return None
-        return "HYBRID_REMOTE"
+        return "INTERNAL_MISSION" if classification == "INTERNAL_MISSION" else "HYBRID_REMOTE"
     if classification in {"WEEKLY_OFF", "OFFICIAL_HOLIDAY", "SCHEDULED_OFF"}:
         return classification
     if status in {"WEEKLY_OFF", "OFFICIAL_HOLIDAY", "SCHEDULED_OFF"}:
@@ -27658,7 +27714,7 @@ def _monthly_attendance_deduction_breakdown(
         attendance_chargeable_minutes += charged
         attendance_excluded_minutes += excluded
 
-        if charged or excluded or reason in {"HYBRID_REMOTE", "OFFICIAL_MISSION", "OFFICIAL_TRAINING", "APPROVED_LEAVE", "PENDING_LEAVE"} or status in {"ABSENT", "INCOMPLETE"}:
+        if charged or excluded or reason in {"HYBRID_REMOTE", "INTERNAL_MISSION", "OFFICIAL_MISSION", "OFFICIAL_TRAINING", "APPROVED_LEAVE", "PENDING_LEAVE"} or status in {"ABSENT", "INCOMPLETE"}:
             detail_reason = reason
             if not detail_reason and component_exceptions:
                 detail_reason = "SPECIAL_EXCEPTION"
@@ -27740,7 +27796,16 @@ def _monthly_attendance_deduction_breakdown(
                     if int(departure.get("minutes") or 0) > 0
                 ),
                 "excluded_minutes": excluded_minutes,
-                "remote_days": sum(1 for row in rows_by_day.values() if _deduction_day_reason(row) == "HYBRID_REMOTE"),
+                "remote_days": sum(
+                    1
+                    for row in rows_by_day.values()
+                    if _deduction_day_reason(row) in {"HYBRID_REMOTE", "INTERNAL_MISSION"}
+                ),
+                "internal_mission_days": sum(
+                    1
+                    for row in rows_by_day.values()
+                    if _deduction_day_reason(row) == "INTERNAL_MISSION"
+                ),
                 "mission_days": sum(1 for row in rows_by_day.values() if _deduction_day_reason(row) == "OFFICIAL_MISSION"),
                 "training_days": sum(1 for row in rows_by_day.values() if _deduction_day_reason(row) == "OFFICIAL_TRAINING"),
                 "approved_leave_days": sum(1 for row in rows_by_day.values() if _deduction_day_reason(row) == "APPROVED_LEAVE"),
@@ -39838,10 +39903,15 @@ def _attendance_schedule_proxy(day_row: HRAttendanceScheduleDay):
         end_minutes = _parse_hhmm_minutes(end_time)
         if start_minutes is not None and end_minutes is not None:
             required_minutes = max(0, end_minutes - start_minutes)
+    day_type = (getattr(day_row, "day_type", None) or "").strip().upper()
     return SimpleNamespace(
         id=getattr(schedule, "id", None),
         name=getattr(schedule, "name", None) or "جدول الدوام المعتمد",
-        kind="REMOTE" if day_row.day_type == "REMOTE" else (getattr(schedule, "kind", None) or "FIXED"),
+        kind=(
+            "REMOTE"
+            if day_type in ATTENDANCE_SCHEDULE_REMOTE_EQUIVALENT_DAY_TYPES
+            else (getattr(schedule, "kind", None) or "FIXED")
+        ),
         start_time=start_time,
         end_time=end_time,
         required_minutes=required_minutes,
@@ -46064,6 +46134,7 @@ _ATTENDANCE_DAILY_STATUS_STYLES = {
     "PRESENT": ("حاضر", "bg-success", "success"),
     "LEAVE": ("مجاز", "bg-primary", "info"),
     "REMOTE": ("عن بُعد", "bg-info text-dark", "info"),
+    "INTERNAL_MISSION": ("مهمة عمل داخلية", "bg-warning text-dark", "warning"),
     "ABSENT": ("غائب", "bg-danger", "danger"),
     "LEAVE_PENDING": ("إجازة قيد الاعتماد", "bg-warning text-dark", "warning"),
     # Keep the more specific labels supplied by the unified report, e.g.
@@ -46076,6 +46147,7 @@ _ATTENDANCE_DAILY_DASHBOARD_FILTER_CATEGORIES = frozenset({
     "PRESENT",
     "LEAVE",
     "REMOTE",
+    "INTERNAL_MISSION",
     "ABSENT",
 })
 
@@ -46097,10 +46169,11 @@ def _sort_and_number_attendance_daily_dashboard_rows(rows: list[dict]) -> list[d
         "PRESENT": 0,
         "LEAVE": 1,
         "REMOTE": 2,
-        "LEAVE_PENDING": 3,
-        "ABSENT": 4,
-        "OFFICIAL_DUTY": 5,
-        "OFF": 6,
+        "INTERNAL_MISSION": 3,
+        "LEAVE_PENDING": 4,
+        "ABSENT": 5,
+        "OFFICIAL_DUTY": 6,
+        "OFF": 7,
     }
     ordered_rows = list(rows or [])
     ordered_rows.sort(key=lambda row: (

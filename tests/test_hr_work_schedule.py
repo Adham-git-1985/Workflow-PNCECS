@@ -33,6 +33,7 @@ from portal.routes import (
     _attendance_schedule_fork_plan,
     _attendance_schedule_has_reports,
     _attendance_schedule_is_final_approver,
+    _attendance_schedule_day_kind,
     _attendance_schedule_latest_plan,
     _attendance_schedule_responsible_managers,
     _attendance_schedule_view_days,
@@ -213,6 +214,16 @@ class AttendanceSchedulePersistenceTests(unittest.TestCase):
             _attendance_exemption_reason(self.employee.id, "2026-09-11"),
             "PLANNED_OFF",
         )
+
+    def test_internal_mission_is_distinct_but_attendance_remote_equivalent(self):
+        plan = self._final_plan()
+        day = next(row for row in plan.days if row.work_date == "2026-09-10")
+        day.day_type = "INTERNAL_MISSION"
+        db.session.commit()
+
+        self.assertEqual(_attendance_schedule_day_kind(day), "INTERNAL_MISSION")
+        effective = _effective_schedule_for_user(self.employee.id, "2026-09-10")
+        self.assertEqual(effective.kind, "REMOTE")
 
     def test_approved_training_is_an_official_attendance_exemption(self):
         course = HRTrainingCourse(name_ar="دورة إدارية")

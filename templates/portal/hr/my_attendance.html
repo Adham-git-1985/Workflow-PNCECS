@@ -102,6 +102,8 @@
                   <span class="badge bg-info text-dark">إجازة معتمدة</span>
                 {% elif attendance_status == 'PENDING_LEAVE' %}
                   <span class="badge bg-warning text-dark">إجازة قيد الاعتماد</span>
+                {% elif attendance_status == 'INTERNAL_MISSION' %}
+                  <span class="badge bg-warning text-dark">مهمة عمل داخلية</span>
                 {% elif attendance_status == 'REMOTE_DAY' %}
                   <span class="badge bg-info text-dark">دوام عن بُعد / هجين</span>
                 {% elif attendance_status == 'WEEKLY_OFF' %}

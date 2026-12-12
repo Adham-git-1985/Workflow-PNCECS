@@ -34,7 +34,10 @@ ATTENDANCE_SCHEDULE_STATUSES = {
     "REJECTED",
     "CANCELLED",
 }
-ATTENDANCE_SCHEDULE_DAY_TYPES = {"WORK", "REMOTE", "OFF"}
+ATTENDANCE_SCHEDULE_DAY_TYPES = {"WORK", "REMOTE", "INTERNAL_MISSION", "OFF"}
+# These day types do not require a time-clock punch. ``INTERNAL_MISSION``
+# remains a distinct business label for policy and reporting purposes.
+ATTENDANCE_SCHEDULE_REMOTE_EQUIVALENT_DAY_TYPES = {"REMOTE", "INTERNAL_MISSION"}
 # A change request can either be limited to the selected seven-day period or
 # replace the previous recurring schedule until another approved change.
 ATTENDANCE_SCHEDULE_CHANGE_SCOPES = {"WEEKLY", "PERMANENT"}

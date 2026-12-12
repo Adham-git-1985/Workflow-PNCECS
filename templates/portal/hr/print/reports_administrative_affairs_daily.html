@@ -5,6 +5,7 @@
   'PRESENT': 'success',
   'LEAVE': 'info',
   'REMOTE': 'info',
+  'INTERNAL_MISSION': 'warning',
   'LEAVE_PENDING': 'warning',
   'MISSING_PUNCH': 'danger'
 } %}
@@ -73,6 +74,7 @@
   <div class="attendance-summary-card"><span>الحاضرون</span><strong>{{ counts.get('PRESENT', 0) }}</strong></div>
   <div class="attendance-summary-card"><span>المجازون</span><strong>{{ counts.get('LEAVE', 0) }}</strong></div>
   <div class="attendance-summary-card"><span>عن بُعد / مناوب</span><strong>{{ counts.get('REMOTE', 0) }}</strong></div>
+  <div class="attendance-summary-card"><span>مهمة عمل داخلية</span><strong>{{ counts.get('INTERNAL_MISSION', 0) }}</strong></div>
   <div class="attendance-summary-card"><span>دوام بلا بصمة</span><strong>{{ counts.get('MISSING_PUNCH', 0) }}</strong></div>
 </div>
 

@@ -20,8 +20,10 @@ from models import (
     HRLeaveRequest,
     HRLeaveType,
     HRLookupItem,
+    HROfficialMission,
     HROfficialOccasion,
     HRRequestApprovalStep,
+    HRStatusDef,
     Notification,
     OrgNode,
     OrgNodeManager,
@@ -44,6 +46,7 @@ from portal.routes import (
     _can_review_manual_attendance,
     _hr_can_approve_attendance_edit,
     _convert_auto_annual_leave_after_sick_approval,
+    _effective_schedule_for_user,
     _leave_balance_display_values,
     _leave_used_days,
     _manual_attendance_event_rows_for_report,
@@ -200,6 +203,82 @@ class AdministrativeAffairsAttendanceTests(unittest.TestCase):
         self.assertEqual(categories[present.id], "PRESENT")
         self.assertEqual(categories[on_leave.id], "LEAVE")
         self.assertEqual(categories[remote.id], "REMOTE")
+
+    def test_internal_mission_is_reported_separately_without_office_absence(self):
+        employee = self._user("internal-mission@example.test", "موظف مهمة داخلية")
+        schedule = WorkSchedule(
+            name="الدوام الاعتيادي",
+            kind="FIXED",
+            start_time="08:00",
+            end_time="15:00",
+        )
+        db.session.add(schedule)
+        db.session.flush()
+        self._final_schedule_day(
+            employee,
+            "2026-09-14",
+            "INTERNAL_MISSION",
+            schedule=schedule,
+        )
+        db.session.commit()
+
+        processed = _process_unrecorded_office_attendance(
+            reference_dt=datetime(2026, 9, 14, 17, 0),
+            day_from=date(2026, 9, 14),
+            day_to=date(2026, 9, 14),
+        )
+        report_row = _administrative_affairs_daily_rows(
+            date(2026, 9, 14),
+            date(2026, 9, 14),
+            user_ids=[employee.id],
+        )[0]
+
+        self.assertEqual(processed["created"], 0)
+        self.assertEqual(report_row["category"], "INTERNAL_MISSION")
+        self.assertEqual(report_row["category_label"], "مهمة عمل داخلية")
+        self.assertEqual(
+            _effective_schedule_for_user(employee.id, "2026-09-14").kind,
+            "REMOTE",
+        )
+
+    def test_official_mission_remains_allowed_on_internal_mission_day(self):
+        employee = self._user("internal-official@example.test", "موظف مهمة رسمية")
+        schedule = WorkSchedule(
+            name="الدوام الاعتيادي",
+            kind="FIXED",
+            start_time="08:00",
+            end_time="15:00",
+        )
+        mission_status = HRStatusDef(
+            entity="MISSION",
+            code="APPROVED",
+            name_ar="معتمدة",
+        )
+        db.session.add_all((schedule, mission_status))
+        db.session.flush()
+        self._final_schedule_day(
+            employee,
+            "2026-09-14",
+            "INTERNAL_MISSION",
+            schedule=schedule,
+        )
+        db.session.add(HROfficialMission(
+            user_id=employee.id,
+            title="مهمة خارجية معتمدة",
+            start_day="2026-09-14",
+            end_day="2026-09-14",
+            status_def_id=mission_status.id,
+        ))
+        db.session.commit()
+
+        report_row = _administrative_affairs_daily_rows(
+            date(2026, 9, 14),
+            date(2026, 9, 14),
+            user_ids=[employee.id],
+        )[0]
+
+        self.assertEqual(report_row["category"], "OFFICIAL_DUTY")
+        self.assertEqual(report_row["category_label"], "مهمة رسمية")
 
     def test_daily_summary_passes_present_leave_remote_and_absent_statuses_to_template(self):
         viewer = self._user(

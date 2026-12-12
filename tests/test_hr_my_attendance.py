@@ -1,6 +1,7 @@
 import unittest
 from datetime import date, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from flask import Flask
 from jinja2 import Environment
@@ -17,7 +18,11 @@ from models import (
     WorkPolicy,
     WorkSchedule,
 )
-from portal.routes import _my_attendance_month_bounds, _my_attendance_month_rows
+from portal.routes import (
+    _my_attendance_day_states,
+    _my_attendance_month_bounds,
+    _my_attendance_month_rows,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -155,6 +160,29 @@ class MyAttendanceMonthlyRowsTests(unittest.TestCase):
             "remote_days": 0,
         })
         self.assertEqual(AttendanceDailySummary.query.count(), 2)
+
+    def test_loads_published_schedule_days_with_one_bulk_lookup(self):
+        scope_start = date(2026, 3, 1)
+        scope_end = date(2026, 3, 31)
+
+        with patch(
+            "portal.routes._approved_schedule_day_map",
+            return_value={},
+        ) as bulk_lookup, patch(
+            "portal.routes._approved_attendance_schedule_day",
+            side_effect=AssertionError("schedule lookup must not run per day"),
+        ):
+            _my_attendance_day_states(
+                self.employee_file,
+                scope_start,
+                scope_end,
+            )
+
+        bulk_lookup.assert_called_once_with(
+            [self.user.id],
+            scope_start,
+            scope_end,
+        )
 
     def test_does_not_mark_the_current_day_absent_before_it_ends(self):
         db.session.add(AttendanceDailySummary(

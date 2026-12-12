@@ -5,6 +5,7 @@
   'PRESENT': 'bg-success',
   'LEAVE': 'bg-primary',
   'REMOTE': 'bg-info text-dark',
+  'INTERNAL_MISSION': 'bg-warning text-dark',
   'LEAVE_PENDING': 'bg-warning text-dark',
   'MISSING_PUNCH': 'bg-danger',
   'OFFICIAL_DUTY': 'bg-secondary',
@@ -80,7 +81,7 @@
       <label class="form-label">الحالة</label>
       <select class="form-select" name="category">
         <option value="">— جميع الحالات —</option>
-        {% for code, label in [('PRESENT', 'حاضر'), ('LEAVE', 'مجاز'), ('REMOTE', 'مناوب / عن بُعد'), ('LEAVE_PENDING', 'إجازة قيد الاعتماد'), ('MISSING_PUNCH', 'دوام مكتبي بلا بصمة'), ('OFFICIAL_DUTY', 'مهمة / تدريب رسمي'), ('OFF', 'راحة / عطلة'), ('UNSCHEDULED', 'لا يوجد سجل'), ('SCHEDULE_CHANGE_REQUEST', 'طلب تغيير جدول الدوام')] %}
+        {% for code, label in [('PRESENT', 'حاضر'), ('LEAVE', 'مجاز'), ('REMOTE', 'مناوب / عن بُعد'), ('INTERNAL_MISSION', 'مهمة عمل داخلية'), ('LEAVE_PENDING', 'إجازة قيد الاعتماد'), ('MISSING_PUNCH', 'دوام مكتبي بلا بصمة'), ('OFFICIAL_DUTY', 'مهمة / تدريب رسمي'), ('OFF', 'راحة / عطلة'), ('UNSCHEDULED', 'لا يوجد سجل'), ('SCHEDULE_CHANGE_REQUEST', 'طلب تغيير جدول الدوام')] %}
         <option value="{{ code }}" {% if selected_category == code %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
@@ -130,6 +131,7 @@
       ('PRESENT', 'الحاضرون', 'success'),
       ('LEAVE', 'المجازون', 'primary'),
       ('REMOTE', 'المناوبون / عن بُعد', 'info'),
+      ('INTERNAL_MISSION', 'المهام الداخلية', 'warning'),
       ('LEAVE_PENDING', 'إجازات قيد الاعتماد', 'warning'),
       ('MISSING_PUNCH', 'دوام بلا بصمة', 'danger')
     ] %}

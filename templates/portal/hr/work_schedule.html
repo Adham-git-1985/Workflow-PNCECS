@@ -43,6 +43,7 @@
     .ws-day-grid { display:grid; grid-template-columns:repeat(7,minmax(150px,1fr)); gap:.65rem; overflow-x:auto; padding-bottom:.35rem; }
     .ws-day { min-width:150px; padding:.8rem; border:1px solid var(--ws-border); border-top:4px solid #725be4; border-radius:16px; background:linear-gradient(180deg,#fff,#fbfcff); }
     .ws-day[data-kind="REMOTE"] { border-top-color:#1687e8; background:#f4fbff; }
+    .ws-day[data-kind="INTERNAL_MISSION"] { border-top-color:#c77b17; background:#fff9ef; }
     .ws-day[data-kind="OFF"] { border-top-color:#aab1bf; background:#f7f8fa; }
     .ws-day-head { display:flex; justify-content:space-between; gap:.35rem; margin-bottom:.7rem; }
     .ws-day-name { font-weight:800; }
@@ -67,6 +68,7 @@
     .ws-cell { min-width:102px; padding:.45rem; border:1px solid transparent; border-radius:11px; font-size:.72rem; }
     .ws-cell[data-kind="WORK"] { color:#5741ba; border-color:#ddd7ff; background:#f4f1ff; }
     .ws-cell[data-kind="REMOTE"] { color:#0872ba; border-color:#cfeaff; background:#eef8ff; }
+    .ws-cell[data-kind="INTERNAL_MISSION"] { color:#9a5b08; border-color:#f1d7a8; background:#fff7e8; }
     .ws-cell[data-kind="OFF"] { color:#6f7787; border-color:#e3e6eb; background:#f5f6f8; }
     .ws-cell strong { display:block; direction:ltr; }
     .ws-cell small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -349,7 +351,7 @@
           var card = select.closest('[data-kind]');
           if (option && option.dataset.kind === 'REMOTE') {
             var type = card && card.querySelector('[data-day-type]');
-            if (type) type.value = 'REMOTE';
+            if (type && type.value !== 'INTERNAL_MISSION') type.value = 'REMOTE';
           }
           if (card) {
             var start = card.querySelector('[data-start-time]');
