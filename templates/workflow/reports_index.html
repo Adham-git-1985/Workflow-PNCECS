@@ -57,11 +57,16 @@
           <h5 class="mb-0">تقرير الدوام الفعلي الأسبوعي</h5>
         </div>
         <p class="text-muted mb-4">
-          عرض حضور الموظفين الفعلي من جدول الدوام، موزعًا على أيام الأحد إلى الخميس مع تجميع الجهات والعدد الإجمالي لكل يوم.
+          عرض الحضور الفعلي حسب الفئات مع إجمالي المفترض والحاضر والغياب والإجازات لكل يوم.
         </p>
-        <a class="btn btn-success mt-auto" href="{{ url_for('workflow.workflow_actual_attendance_report') }}">
-          <i class="bi bi-box-arrow-up-left"></i> فتح التقرير
-        </a>
+        <div class="d-flex gap-2 flex-wrap mt-auto">
+          <a class="btn btn-success" href="{{ url_for('workflow.workflow_actual_attendance_report') }}">
+            <i class="bi bi-box-arrow-up-left"></i> فتح التقرير
+          </a>
+          <a class="btn btn-outline-dark" href="{{ url_for('workflow.workflow_actual_attendance_mapping') }}">
+            <i class="bi bi-diagram-3"></i> ربط الأشخاص
+          </a>
+        </div>
       </div>
     </div>
   </div>

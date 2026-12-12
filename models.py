@@ -4659,6 +4659,40 @@ class AttendanceDailySummary(db.Model):
     )
 
 
+class AttendanceReportAssignment(db.Model):
+    """Independent placement of an employee in the printed attendance report.
+
+    This is deliberately separate from the employee's real organisational
+    structure.  The same employee may be placed in more than one report
+    group, which is useful for the compact printed roster requested by HR.
+    """
+
+    __tablename__ = "attendance_report_assignment"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    group_key = db.Column(db.String(64), nullable=False, index=True)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    user = db.relationship("User", foreign_keys=[user_id], lazy="joined")
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "user_id",
+            "group_key",
+            name="uq_attendance_report_assignment_user_group",
+        ),
+        db.Index(
+            "ix_attendance_report_assignment_group_order",
+            "group_key",
+            "sort_order",
+            "id",
+        ),
+    )
+
+
 class HRAttendanceDelayRequest(db.Model):
     """Explanation notice for one employee's late day.
 

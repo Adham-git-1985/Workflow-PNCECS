@@ -11,25 +11,32 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import noload, selectinload
 
+from extensions import db
 from services.attendance_schedule import (
     ATTENDANCE_SCHEDULE_PERIOD_DAYS,
     ATTENDANCE_SCHEDULE_PUBLISHED_STATUSES,
 )
 from models import (
+    AttendanceDailySummary,
+    AttendanceEvent,
+    AttendanceReportAssignment,
     Department,
     Directorate,
     Division,
     EmployeeFile,
     HRAttendanceSchedulePlan,
+    HRAttendanceSpecialCase,
+    HRLeaveRequest,
     HRLookupItem,
     OrgNode,
     OrgNodeAssignment,
     Section,
+    SystemSetting,
     TransportDriver,
     User,
 )
@@ -58,6 +65,34 @@ REPORT_GROUPS = (
 )
 
 OTHER_GROUP = ("other", "جهات أخرى / غير مصنفة")
+
+# These are the printed report groups.  They intentionally do not mirror the
+# system's organisational tree.  Membership is stored in
+# AttendanceReportAssignment and a user may belong to several groups.
+DISPLAY_REPORT_GROUPS = (
+    ("secretariat", "الأمانة العامة"),
+    ("assistant_planning", "مساعد الأمين العام للتخطيط والخدمات المساندة"),
+    ("planning_hr_finance", "الإدارة العامة للتخطيط والموارد البشرية والمالية"),
+    ("messengers_drivers", "المراسلين والسائقين"),
+    ("informatics_publications", "الإدارة العامة للمعلوماتية والمطبوعات"),
+    ("organizations", "الإدارة العامة للمنظمات"),
+    ("specialized", "الإدارة العامة المتخصصة"),
+    ("programs_projects", "الإدارة العامة للبرامج والمشاريع"),
+    ("public_relations", "وحدة العلاقات العامة والإعلام"),
+    ("legal_unit", "وحدة الشؤون القانونية"),
+    ("gender_unit", "وحدة النوع الإجتماعي"),
+    ("advisor_48", "مستشار شؤون ال 48"),
+)
+
+DISPLAY_REPORT_GROUP_KEYS = frozenset(key for key, _label in DISPLAY_REPORT_GROUPS)
+REPORT_MAPPING_SETTING_KEY = "WORKFLOW_ATTENDANCE_REPORT_MAPPING_INITIALIZED"
+
+DISPLAY_STATUS_META = {
+    "PRESENT": {"label": "حاضر", "class": "status-present"},
+    "ABSENT": {"label": "غائب بدون عذر", "class": "status-absent"},
+    "LEAVE": {"label": "مجاز", "class": "status-leave"},
+    "SCHEDULED": {"label": "مجدول", "class": "status-scheduled"},
+}
 
 LEADERSHIP_ROLE_CODES = frozenset(
     {
@@ -557,6 +592,426 @@ def _employee_group(
     )
 
 
+def _display_group_from_legacy_context(
+    legacy_group: str,
+    *,
+    org_context: tuple[str, ...] = (),
+    legacy_context: tuple[str, ...] = (),
+    user: User | None = None,
+    employee_file: EmployeeFile | None = None,
+) -> str:
+    """Translate the old automatic placement into the new printed groups.
+
+    The result is only used for the one-time initial setup (and as a safe
+    fallback before that setup).  Once the report mapping page is saved, the
+    persisted assignments are the sole source for printed placement.
+    """
+
+    context = _normalise_text(
+        " ".join(
+            value
+            for value in (*org_context, *legacy_context)
+            if _clean_value(value)
+        )
+    )
+    title = _normalise_text(
+        " ".join(
+            value
+            for value in (
+                getattr(user, "job_title", "") if user else "",
+                getattr(employee_file, "job_title", "") if employee_file else "",
+            )
+            if _clean_value(value)
+        )
+    )
+    combined = " ".join(part for part in (context, title) if part)
+
+    if "مساعد الامين العام" in combined and any(
+        token in combined for token in ("تخطيط", "خدمات مسانده", "خدمات مساندة")
+    ):
+        return "assistant_planning"
+
+    # Informatic/publication placement is more specific than a parent label
+    # such as "الإدارة العامة المتخصصة".
+    if any(token in combined for token in ("معلومات", "معلوماتيه", "مطبوعات")):
+        return "informatics_publications"
+    if any(token in combined for token in ("منظمات", "الكسو", "يونسكو", "ايسيسكو")):
+        return "organizations"
+    if any(token in combined for token in ("متخصص", "تخصصي", "التخصصيه", "التخصصية")):
+        return "specialized"
+
+    return {
+        "office": "secretariat",
+        "finance": "planning_hr_finance",
+        "drivers": "messengers_drivers",
+        "messengers": "messengers_drivers",
+        "projects": "programs_projects",
+        "publications": "informatics_publications",
+        "organizations": "organizations",
+        "relations": "public_relations",
+        "legal": "legal_unit",
+        "social": "gender_unit",
+        "advisor_48": "advisor_48",
+        # Keep an unclassified employee visible in the report until HR places
+        # them explicitly on the mapping screen.
+        "other": "secretariat",
+    }.get(legacy_group, "secretariat")
+
+
+def _report_mapping_setting() -> bool:
+    try:
+        row = SystemSetting.query.filter_by(key=REPORT_MAPPING_SETTING_KEY).first()
+        return bool(row and str(row.value or "").strip() == "1")
+    except Exception:
+        # Older test/temporary databases may not have the optional setting
+        # table.  The report can still use the legacy fallback safely.
+        return False
+
+
+def _set_report_mapping_setting() -> None:
+    row = SystemSetting.query.filter_by(key=REPORT_MAPPING_SETTING_KEY).first()
+    if row is None:
+        row = SystemSetting(key=REPORT_MAPPING_SETTING_KEY, value="1")
+        db.session.add(row)
+    else:
+        row.value = "1"
+
+
+def _report_users() -> list[User]:
+    return (
+        User.query
+        .options(
+            noload(User.permissions),
+            noload(User.shared_files),
+            selectinload(User.employee_file),
+        )
+        .join(EmployeeFile, EmployeeFile.user_id == User.id)
+        .order_by(User.id.asc())
+        .all()
+    )
+
+
+def _legacy_display_mapping(
+    users: list[User],
+    employee_files: list[EmployeeFile],
+    lookup_labels: dict[int, str],
+    user_legacy_contexts: dict[int, tuple[str, ...]],
+    dynamic_org_contexts: dict[int, tuple[str, ...]],
+    transport_driver_user_ids: set[int],
+) -> dict[int, set[str]]:
+    employee_file_map = {int(item.user_id): item for item in employee_files}
+    result: dict[int, set[str]] = {}
+    for user in users:
+        user_id = getattr(user, "id", None)
+        if not user_id:
+            continue
+        user_id = int(user_id)
+        employee_file = employee_file_map.get(user_id)
+        dynamic_context = dynamic_org_contexts.get(user_id, ())
+        legacy_context = user_legacy_contexts.get(user_id, ())
+        finance_context = tuple(label for label in legacy_context if _is_finance_context(label))
+        group_context = dynamic_context + finance_context if dynamic_context else legacy_context
+        legacy_group = _employee_group(
+            employee_file,
+            lookup_labels,
+            user=user,
+            org_context=group_context,
+            finance_context=(dynamic_context[:2] + finance_context if dynamic_context else legacy_context),
+            force_driver=user_id in transport_driver_user_ids,
+        )
+        result[user_id] = {
+            _display_group_from_legacy_context(
+                legacy_group,
+                org_context=group_context,
+                legacy_context=legacy_context,
+                user=user,
+                employee_file=employee_file,
+            )
+        }
+    return result
+
+
+def _saved_report_mapping(
+    user_ids: list[int],
+    *,
+    fallback: dict[int, set[str]] | None = None,
+) -> tuple[dict[int, set[str]], bool]:
+    """Return saved report placements, or the legacy initial placement."""
+
+    valid_ids = {int(value) for value in user_ids if value}
+    if not valid_ids:
+        return {}, _report_mapping_setting()
+    assignments = (
+        AttendanceReportAssignment.query
+        .filter(AttendanceReportAssignment.user_id.in_(valid_ids))
+        .filter(AttendanceReportAssignment.group_key.in_(DISPLAY_REPORT_GROUP_KEYS))
+        .order_by(
+            AttendanceReportAssignment.user_id.asc(),
+            AttendanceReportAssignment.sort_order.asc(),
+            AttendanceReportAssignment.id.asc(),
+        )
+        .all()
+    )
+    initialized = _report_mapping_setting()
+    if assignments or initialized:
+        result: dict[int, set[str]] = {}
+        for assignment in assignments:
+            result.setdefault(int(assignment.user_id), set()).add(assignment.group_key)
+        return result, True
+    return fallback or {}, False
+
+
+def ensure_actual_attendance_report_mapping() -> bool:
+    """Create the independent report mapping once from the old placement.
+
+    This is called when the report or its mapping screen is first opened.  It
+    gives existing installations the same initial employee placement while
+    ensuring all later edits are independent of the real organisation tree.
+    """
+
+    if _report_mapping_setting():
+        return False
+    users = _report_users()
+    if not users:
+        _set_report_mapping_setting()
+        db.session.commit()
+        return False
+
+    existing = AttendanceReportAssignment.query.count()
+    if existing:
+        _set_report_mapping_setting()
+        db.session.commit()
+        return False
+
+    employee_files = [
+        user.employee_file
+        for user in users
+        if getattr(user, "employee_file", None) is not None
+    ]
+    lookup_labels = _lookup_labels(employee_files)
+    legacy_contexts = _user_legacy_contexts(users)
+    dynamic_contexts = _dynamic_org_contexts(users)
+    driver_ids = _transport_driver_user_ids(users, employee_files)
+    legacy_mapping = _legacy_display_mapping(
+        users,
+        employee_files,
+        lookup_labels,
+        legacy_contexts,
+        dynamic_contexts,
+        driver_ids,
+    )
+    for user_id, group_keys in legacy_mapping.items():
+        for sort_order, group_key in enumerate(
+            key for key, _label in DISPLAY_REPORT_GROUPS if key in group_keys
+        ):
+            db.session.add(
+                AttendanceReportAssignment(
+                    user_id=user_id,
+                    group_key=group_key,
+                    sort_order=sort_order,
+                )
+            )
+    _set_report_mapping_setting()
+    db.session.commit()
+    return True
+
+
+def _actual_attendance_statuses(
+    users: list[User],
+    days: list[date],
+    *,
+    today: date | None = None,
+) -> dict[tuple[int, str], dict]:
+    """Resolve the actual attendance state for each employee/day pair."""
+
+    user_ids = [int(user.id) for user in users if getattr(user, "id", None)]
+    if not user_ids or not days:
+        return {}
+    start_day, end_day = min(days), max(days)
+    start_text, end_text = start_day.isoformat(), end_day.isoformat()
+    summary_rows = (
+        AttendanceDailySummary.query
+        .filter(AttendanceDailySummary.user_id.in_(user_ids))
+        .filter(AttendanceDailySummary.day >= start_text)
+        .filter(AttendanceDailySummary.day <= end_text)
+        .all()
+    )
+    summary_map = {(int(row.user_id), row.day): row for row in summary_rows}
+
+    event_rows = (
+        AttendanceEvent.query
+        .filter(AttendanceEvent.user_id.in_(user_ids))
+        .filter(AttendanceEvent.event_dt >= datetime.combine(start_day, datetime.min.time()))
+        .filter(
+            AttendanceEvent.event_dt
+            < datetime.combine(end_day + timedelta(days=1), datetime.min.time())
+        )
+        .all()
+    )
+    event_keys = {
+        (int(row.user_id), row.event_dt.date().isoformat())
+        for row in event_rows
+        if getattr(row, "event_dt", None)
+    }
+
+    leave_rows = (
+        HRLeaveRequest.query
+        .filter(HRLeaveRequest.user_id.in_(user_ids))
+        .filter(HRLeaveRequest.start_date <= end_text)
+        .filter(HRLeaveRequest.end_date >= start_text)
+        .filter(HRLeaveRequest.status == "APPROVED")
+        .order_by(HRLeaveRequest.id.desc())
+        .all()
+    )
+    leave_map: dict[tuple[int, str], object] = {}
+    for leave in leave_rows:
+        try:
+            leave_start = max(start_day, date.fromisoformat(leave.start_date))
+            leave_end = min(end_day, date.fromisoformat(leave.end_date))
+        except (TypeError, ValueError):
+            continue
+        current = leave_start
+        while current <= leave_end:
+            leave_map.setdefault((int(leave.user_id), current.isoformat()), leave)
+            current += timedelta(days=1)
+
+    manual_rows = (
+        HRAttendanceSpecialCase.query
+        .filter(HRAttendanceSpecialCase.user_id.in_(user_ids))
+        .filter(HRAttendanceSpecialCase.kind == "MANUAL_ATTENDANCE")
+        .filter(HRAttendanceSpecialCase.applied.is_(True))
+        .filter(
+            (HRAttendanceSpecialCase.approval_status.is_(None))
+            | (HRAttendanceSpecialCase.approval_status.in_(("APPROVED", "FINAL_APPROVED")))
+        )
+        .filter(HRAttendanceSpecialCase.day <= end_text)
+        .filter(
+            (HRAttendanceSpecialCase.day_to.is_(None))
+            | (HRAttendanceSpecialCase.day_to >= start_text)
+        )
+        .order_by(HRAttendanceSpecialCase.id.desc())
+        .all()
+    )
+    manual_map: dict[tuple[int, str], object] = {}
+    for row in manual_rows:
+        try:
+            row_start = max(start_day, date.fromisoformat(row.day))
+            row_end = min(end_day, date.fromisoformat(row.day_to or row.day))
+        except (TypeError, ValueError):
+            continue
+        current = row_start
+        while current <= row_end:
+            manual_map.setdefault((int(row.user_id), current.isoformat()), row)
+            current += timedelta(days=1)
+
+    status_rows = (
+        HRAttendanceSpecialCase.query
+        .filter(HRAttendanceSpecialCase.user_id.in_(user_ids))
+        .filter(HRAttendanceSpecialCase.kind == "STATUS")
+        .filter(HRAttendanceSpecialCase.applied.is_(True))
+        .filter(HRAttendanceSpecialCase.day <= end_text)
+        .filter(
+            (HRAttendanceSpecialCase.day_to.is_(None))
+            | (HRAttendanceSpecialCase.day_to >= start_text)
+        )
+        .order_by(HRAttendanceSpecialCase.id.desc())
+        .all()
+    )
+    status_map: dict[tuple[int, str], object] = {}
+    for row in status_rows:
+        try:
+            row_start = max(start_day, date.fromisoformat(row.day))
+            row_end = min(end_day, date.fromisoformat(row.day_to or row.day))
+        except (TypeError, ValueError):
+            continue
+        current = row_start
+        while current <= row_end:
+            status_map.setdefault((int(row.user_id), current.isoformat()), row)
+            current += timedelta(days=1)
+
+    excused_status_labels = {
+        "APPROVED_LEAVE": "إجازة معتمدة",
+        "LEAVE": "إجازة معتمدة",
+        "SPECIAL_LEAVE": "إجازة معتمدة",
+        "OFFICIAL_MISSION": "مهمة رسمية",
+        "SPECIAL_MISSION": "مهمة رسمية",
+        "OFFICIAL_TRAINING": "تدريب رسمي",
+        "SPECIAL_OFFICIAL_TRAINING": "تدريب رسمي",
+        "HOLIDAY": "عطلة رسمية",
+        "OFF": "راحة / عطلة",
+        "SPECIAL_HOLIDAY": "عطلة رسمية",
+        "SPECIAL_OFF": "راحة / عطلة",
+        "SUSPENDED": "موقوف حسب النظام",
+        "SPECIAL_SUSPENDED": "موقوف حسب النظام",
+    }
+    today = today or date.today()
+    result: dict[tuple[int, str], dict] = {}
+    for user_id in user_ids:
+        for work_day in days:
+            day_key = work_day.isoformat()
+            summary = summary_map.get((user_id, day_key))
+            leave = leave_map.get((user_id, day_key))
+            manual = manual_map.get((user_id, day_key))
+            special_status = status_map.get((user_id, day_key))
+            has_punch = (user_id, day_key) in event_keys
+            special_status_code = str(
+                getattr(special_status, "status", "") or ""
+            ).upper()
+            has_attendance = bool(
+                has_punch
+                or getattr(summary, "first_in", None)
+                or getattr(summary, "last_out", None)
+                or manual
+                or special_status_code in {"PRESENT", "MANUAL_ATTENDANCE"}
+            )
+            summary_status = str(getattr(summary, "status", "") or "").upper()
+            excused_label = excused_status_labels.get(summary_status)
+            if has_attendance:
+                status = "PRESENT"
+                detail = (
+                    "بصمة حضور"
+                    if has_punch
+                    else "حالة حضور معتمدة"
+                    if special_status_code in {"PRESENT", "MANUAL_ATTENDANCE"}
+                    else "إثبات حضور يدوي"
+                )
+                if leave:
+                    detail = "حضر رغم وجود إجازة معتمدة"
+            elif leave:
+                status = "LEAVE"
+                detail = (
+                    getattr(getattr(leave, "leave_type", None), "name_ar", None)
+                    or getattr(getattr(leave, "leave_type", None), "code", None)
+                    or "إجازة معتمدة"
+                )
+            elif special_status_code in excused_status_labels:
+                status = "LEAVE"
+                detail = (
+                    getattr(special_status, "note", None)
+                    or excused_status_labels[special_status_code]
+                )
+            elif excused_label:
+                status = "LEAVE"
+                detail = excused_label
+            elif work_day > today:
+                status = "SCHEDULED"
+                detail = "لم يحن موعد الدوام"
+            else:
+                status = "ABSENT"
+                detail = "لا توجد بصمة حضور أو إجازة/سبب معتمد"
+            meta = DISPLAY_STATUS_META[status]
+            result[(user_id, day_key)] = {
+                "user_id": user_id,
+                "status": status,
+                "status_label": meta["label"],
+                "status_class": meta["class"],
+                "detail": detail,
+                "first_in": getattr(summary, "first_in", None),
+                "last_out": getattr(summary, "last_out", None),
+            }
+    return result
+
+
 def _leadership_user_ids(
     users: list[User],
     employee_files: list[EmployeeFile],
@@ -688,6 +1143,181 @@ def _effective_schedule_days(users: list[User], days: list[date]) -> dict[str, d
                 continue
             result[day_key][user_id] = schedule_day
     return result
+
+
+def _build_display_report(
+    *,
+    users: list[User],
+    employee_files: list[EmployeeFile],
+    lookup_labels: dict[int, str],
+    user_legacy_contexts: dict[int, tuple[str, ...]],
+    dynamic_org_contexts: dict[int, tuple[str, ...]],
+    transport_driver_user_ids: set[int],
+    schedule_days: dict[str, dict[int, object]],
+    days: list[date],
+    today: date | None = None,
+) -> dict:
+    """Build the numbered, status-coloured print matrix."""
+
+    user_ids = [int(user.id) for user in users if getattr(user, "id", None)]
+    legacy_mapping = _legacy_display_mapping(
+        users,
+        employee_files,
+        lookup_labels,
+        user_legacy_contexts,
+        dynamic_org_contexts,
+        transport_driver_user_ids,
+    )
+    mapping, mapping_initialized = _saved_report_mapping(
+        user_ids,
+        fallback=legacy_mapping,
+    )
+    statuses = _actual_attendance_statuses(users, days, today=today)
+    employee_file_map = {int(item.user_id): item for item in employee_files}
+    user_map = {int(user.id): user for user in users if getattr(user, "id", None)}
+
+    # A person's saved placement may contain multiple report groups.  The
+    # schedule total is intentionally unique even when the same person appears
+    # in more than one printed group.
+    ordered_group_keys = [key for key, _label in DISPLAY_REPORT_GROUPS]
+    group_days_by_key: dict[str, list[dict]] = {key: [] for key in ordered_group_keys}
+    unique_expected_by_day: dict[str, set[int]] = {
+        day.isoformat(): set(schedule_days.get(day.isoformat(), {}))
+        for day in days
+    }
+    employee_entries_by_day: dict[str, dict[int, dict]] = {}
+
+    for work_day in days:
+        day_key = work_day.isoformat()
+        day_entries = {}
+        for user_id in sorted(unique_expected_by_day[day_key]):
+            employee_file = employee_file_map.get(user_id)
+            user = user_map.get(user_id)
+            entry = {
+                **statuses.get(
+                    (user_id, day_key),
+                    {
+                        "user_id": user_id,
+                        "status": "ABSENT",
+                        "status_label": DISPLAY_STATUS_META["ABSENT"]["label"],
+                        "status_class": DISPLAY_STATUS_META["ABSENT"]["class"],
+                        "detail": "لا توجد بصمة حضور أو إجازة/سبب معتمد",
+                    },
+                ),
+                "name": _short_employee_name(_employee_name(employee_file, user)),
+                "full_name": _employee_name(employee_file, user),
+            }
+            day_entries[user_id] = entry
+        employee_entries_by_day[day_key] = day_entries
+
+        for group_key in ordered_group_keys:
+            entries = [
+                day_entries[user_id]
+                for user_id in day_entries
+                if group_key in mapping.get(user_id, set())
+            ]
+            entries.sort(key=lambda item: (item["name"], item["full_name"], item["user_id"]))
+            group_days_by_key[group_key].append(
+                {
+                    "date": work_day,
+                    "key": day_key,
+                    "label": WORKDAY_LABELS.get(work_day.weekday(), work_day.strftime("%A")),
+                    "entries": entries,
+                    "names": [item["name"] for item in entries],
+                    "count": len(entries),
+                }
+            )
+
+    display_groups = []
+    for number, (group_key, label) in enumerate(DISPLAY_REPORT_GROUPS, start=1):
+        group_days = group_days_by_key[group_key]
+        row_count = max((len(day["entries"]) for day in group_days), default=0) or 1
+        rows = [
+            {
+                "cells": [
+                    day["entries"][row_index]
+                    if row_index < len(day["entries"])
+                    else None
+                    for day in group_days
+                ]
+            }
+            for row_index in range(row_count)
+        ]
+        display_groups.append(
+            {
+                "number": number,
+                "key": group_key,
+                "label": label,
+                "days": group_days,
+                "rows": rows,
+                "row_count": row_count,
+            }
+        )
+
+    day_summaries = []
+    for work_day in days:
+        day_key = work_day.isoformat()
+        expected_ids = unique_expected_by_day[day_key]
+        entries = employee_entries_by_day[day_key]
+        present_count = sum(1 for entry in entries.values() if entry["status"] == "PRESENT")
+        leave_count = sum(1 for entry in entries.values() if entry["status"] == "LEAVE")
+        absent_count = sum(1 for entry in entries.values() if entry["status"] == "ABSENT")
+        scheduled_count = sum(1 for entry in entries.values() if entry["status"] == "SCHEDULED")
+        mismatches = []
+        for user_id, entry in entries.items():
+            if entry["status"] in {"ABSENT", "LEAVE"}:
+                mismatches.append(
+                    {
+                        "name": entry["name"],
+                        "status_label": entry["status_label"],
+                        "reason": entry["detail"],
+                        "status_class": entry["status_class"],
+                    }
+                )
+
+        # Also flag a punch by an employee who was not expected on that day.
+        unexpected = []
+        for user_id in user_ids:
+            if user_id in expected_ids:
+                continue
+            entry = statuses.get((user_id, day_key))
+            if not entry or entry["status"] != "PRESENT":
+                continue
+            employee_file = employee_file_map.get(user_id)
+            unexpected.append(
+                {
+                    "name": _short_employee_name(_employee_name(employee_file, user_map.get(user_id))),
+                    "status_label": "حضر خارج الجدول",
+                    "reason": "سُجلت بصمة حضور رغم عدم إدراجه في جدول الدوام لهذا اليوم",
+                    "status_class": "status-unexpected",
+                }
+            )
+        mismatches.extend(unexpected)
+        mismatches.sort(key=lambda item: item["name"])
+        day_summaries.append(
+            {
+                "date": work_day,
+                "key": day_key,
+                "label": WORKDAY_LABELS.get(work_day.weekday(), work_day.strftime("%A")),
+                "expected": len(expected_ids),
+                "present": present_count,
+                "leave": leave_count,
+                "absent": absent_count,
+                "scheduled": scheduled_count,
+                "mismatches": mismatches,
+            }
+        )
+
+    display_total_counts = [summary["expected"] for summary in day_summaries]
+    display_present_counts = [summary["present"] for summary in day_summaries]
+    return {
+        "display_groups": display_groups,
+        "display_total_counts": display_total_counts,
+        "display_present_counts": display_present_counts,
+        "display_day_summaries": day_summaries,
+        "display_mapping_initialized": mapping_initialized,
+        "display_status_meta": DISPLAY_STATUS_META,
+    }
 
 
 def build_actual_attendance_report(
@@ -897,6 +1527,17 @@ def build_actual_attendance_report(
         for index in range(max_leadership_rows)
     ]
     total_counts = [len(ordered_day_people[day_key]) for day_key in day_keys]
+    display_report = _build_display_report(
+        users=all_users,
+        employee_files=all_employee_files,
+        lookup_labels=lookup_labels,
+        user_legacy_contexts=user_legacy_contexts,
+        dynamic_org_contexts=dynamic_org_contexts,
+        transport_driver_user_ids=transport_driver_user_ids,
+        schedule_days=schedule_days,
+        days=days,
+        today=today,
+    )
 
     return {
         "period_start": period_start,
@@ -914,4 +1555,5 @@ def build_actual_attendance_report(
         "leadership_rows": leadership_rows,
         "total_attendance": sum(total_counts),
         "has_data": any(schedule_days[day_key] for day_key in day_keys),
+        **display_report,
     }

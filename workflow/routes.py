@@ -129,6 +129,7 @@ from models import (
     Notification,
     PortalCircular,
     User,
+    EmployeeFile,
     Message,
     MessageRecipient,
     WorkflowTemplate,
@@ -139,6 +140,7 @@ from models import (
     WorkflowStepTask,
     WorkflowReportEmailDelivery,
     WorkflowQuickEndorsement,
+    AttendanceReportAssignment,
     RequestEscalation,
     RequestAttachment,
     Approval,
@@ -223,7 +225,11 @@ from workflow.engine import (
 )
 from workflow.reports import build_employee_workflow_report
 from workflow.approval_reports import build_open_approval_report
-from workflow.attendance_reports import build_actual_attendance_report
+from workflow.attendance_reports import (
+    DISPLAY_REPORT_GROUPS,
+    build_actual_attendance_report,
+    ensure_actual_attendance_report_mapping,
+)
 from services.workflow_report_email import (
     get_report_email_config,
     save_report_email_config,
@@ -6811,8 +6817,73 @@ def workflow_open_approvals_report():
 @perm_required("WORKFLOW_REPORTS_READ")
 def workflow_actual_attendance_report():
     """Weekly matrix built from the actual daily attendance table."""
+    ensure_actual_attendance_report_mapping()
     report = build_actual_attendance_report(request.args.get("week_start"))
     return render_template("workflow/actual_attendance_report.html", **report)
+
+
+@workflow_bp.route("/reports/actual-attendance/mapping", methods=["GET", "POST"])
+@login_required
+@perm_required("WORKFLOW_REPORTS_READ")
+def workflow_actual_attendance_mapping():
+    """Manage the independent printed-report placement of employees."""
+
+    ensure_actual_attendance_report_mapping()
+    users = (
+        User.query
+        .join(EmployeeFile, EmployeeFile.user_id == User.id)
+        .order_by(User.name.asc(), User.email.asc(), User.id.asc())
+        .all()
+    )
+    valid_user_ids = {int(user.id) for user in users if getattr(user, "id", None)}
+
+    if request.method == "POST":
+        db.session.query(AttendanceReportAssignment).delete(synchronize_session=False)
+        for user in users:
+            user_id = int(user.id)
+            selected = {
+                value
+                for value in request.form.getlist(f"groups_{user_id}")
+                if value in {key for key, _label in DISPLAY_REPORT_GROUPS}
+            }
+            for sort_order, group_key in enumerate(
+                key for key, _label in DISPLAY_REPORT_GROUPS if key in selected
+            ):
+                db.session.add(
+                    AttendanceReportAssignment(
+                        user_id=user_id,
+                        group_key=group_key,
+                        sort_order=sort_order,
+                    )
+                )
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            flash("تعذر حفظ ربط الأشخاص بالفئات.", "danger")
+        else:
+            flash("تم حفظ ربط الأشخاص بالفئات.", "success")
+        return redirect(url_for("workflow.workflow_actual_attendance_mapping"))
+
+    assignments = (
+        AttendanceReportAssignment.query
+        .filter(AttendanceReportAssignment.user_id.in_(valid_user_ids or {-1}))
+        .order_by(
+            AttendanceReportAssignment.user_id.asc(),
+            AttendanceReportAssignment.sort_order.asc(),
+            AttendanceReportAssignment.id.asc(),
+        )
+        .all()
+    )
+    assignments_by_user = {}
+    for assignment in assignments:
+        assignments_by_user.setdefault(int(assignment.user_id), set()).add(assignment.group_key)
+    return render_template(
+        "workflow/actual_attendance_mapping.html",
+        users=users,
+        report_groups=DISPLAY_REPORT_GROUPS,
+        assignments_by_user=assignments_by_user,
+    )
 
 
 @workflow_bp.route("/reports/email-settings", methods=["GET", "POST"])

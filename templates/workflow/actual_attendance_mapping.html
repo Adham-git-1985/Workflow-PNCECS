@@ -1,0 +1,76 @@
+{% extends "layout.html" %}
+{% block title %}ربط أشخاص تقرير الدوام{% endblock %}
+{% block content %}
+<div dir="rtl">
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <div>
+      <h3 class="mb-1"><i class="bi bi-diagram-3"></i> ربط الأشخاص بفئات تقرير الدوام</h3>
+      <div class="text-muted">هذا الربط خاص بالتقرير فقط، ولا يغيّر الهيكلية الفعلية في النظام.</div>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('workflow.workflow_actual_attendance_report') }}"><i class="bi bi-arrow-right"></i> العودة للتقرير</a>
+  </div>
+
+  <form method="post" class="card shadow-sm">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="card-body">
+      <div class="row g-2 align-items-end mb-3">
+        <div class="col-md-6 col-lg-4">
+          <label class="form-label" for="attendance-report-person-search">بحث عن شخص</label>
+          <input id="attendance-report-person-search" class="form-control" type="search" placeholder="الاسم أو البريد">
+        </div>
+        <div class="col-md-auto text-muted small">يمكن اختيار أكثر من فئة للشخص نفسه.</div>
+      </div>
+
+      <div class="table-responsive">
+        <table class="table table-bordered align-middle" id="attendance-report-mapping-table">
+          <thead class="table-light">
+            <tr>
+              <th style="width: 34%;">الشخص</th>
+              <th>الفئات التي يظهر فيها</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for user in users %}
+            {% set selected_groups = assignments_by_user.get(user.id, set()) %}
+            <tr data-person-row data-search="{{ ((user.employee_file.full_name_quad if user.employee_file else '') ~ ' ' ~ (user.email or ''))|lower }}">
+              <td>
+                <div class="fw-semibold">{{ user.employee_file.full_name_quad if user.employee_file else (user.name or user.email) }}</div>
+                {% if user.email %}<div class="small text-muted">{{ user.email }}</div>{% endif %}
+              </td>
+              <td>
+                <select class="form-select" name="groups_{{ user.id }}" multiple size="4" aria-label="فئات {{ user.employee_file.full_name_quad if user.employee_file else user.email }}">
+                  {% for number, group in report_groups %}
+                  <option value="{{ number }}" {% if number in selected_groups %}selected{% endif %}>{{ loop.index }}- {{ group }}</option>
+                  {% endfor %}
+                </select>
+              </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="2" class="text-center text-muted">لا يوجد أشخاص مرتبطون بملفات موظفين.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card-footer bg-white d-flex justify-content-end gap-2">
+      <a class="btn btn-outline-secondary" href="{{ url_for('workflow.workflow_actual_attendance_report') }}">إلغاء</a>
+      <button class="btn btn-primary" type="submit"><i class="bi bi-check2"></i> حفظ الربط</button>
+    </div>
+  </form>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+  (function () {
+    const input = document.getElementById('attendance-report-person-search');
+    if (!input) return;
+    const rows = Array.from(document.querySelectorAll('[data-person-row]'));
+    input.addEventListener('input', function () {
+      const query = (input.value || '').trim().toLowerCase();
+      rows.forEach(function (row) {
+        row.hidden = query && !(row.dataset.search || '').includes(query);
+      });
+    });
+  })();
+</script>
+{% endblock %}

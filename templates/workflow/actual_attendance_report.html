@@ -1,128 +1,71 @@
 {% extends "layout.html" %}
-{% block title %}تقرير الدوام الفعلي الأسبوعي{% endblock %}
+{% block title %}تقرير الدوام الفعلي{% endblock %}
 {% block extra_css %}
 <style>
   .actual-attendance-print-heading { display: none; }
-  .actual-attendance-table {
-    width: 100%;
-    border-collapse: collapse;
-    border: 1px solid #4d463d;
-    color: #241f19;
-  }
-  .actual-attendance-table th,
-  .actual-attendance-table td {
-    border: 1px solid #6e665b;
-    padding: 3px 4px;
-    text-align: center;
-    vertical-align: middle;
-  }
-  .actual-attendance-table thead th {
-    background: #e1a52a;
-    font-weight: 700;
-    text-align: center;
-    vertical-align: middle;
-  }
-  .actual-attendance-table .group-name {
-    width: 25%;
-    min-width: 190px;
-    background: #fff;
-    vertical-align: middle;
-    font-weight: 700;
-  }
-  .actual-attendance-table thead .group-name { background: #e1a52a; }
-  .actual-attendance-table .day-heading { width: 15%; }
-  .actual-attendance-table .day-heading small { display: block; color: #6c757d; font-weight: 400; }
-  .actual-attendance-table .names-cell { line-height: 1.25; }
-  .actual-attendance-table .name-line { white-space: nowrap; }
-  .actual-attendance-table .section-band td {
-    height: 8px;
-    padding: 0;
-    background: #e1a52a;
-    border-color: #6e665b;
-  }
-  .actual-attendance-table .count-row th,
-  .actual-attendance-table .count-row td {
-    background: #fff;
-    font-weight: 700;
-    text-align: center;
-  }
-  .actual-attendance-table .grand-total-row th,
-  .actual-attendance-table .grand-total-row td,
-  .actual-attendance-table .grand-name-row th,
-  .actual-attendance-table .grand-name-row td {
-    background: #e1e5c8;
-    font-weight: 700;
-    text-align: center;
-  }
-  .actual-attendance-table .number-cell { width: 25%; }
+  .actual-attendance-table { width: 100%; border-collapse: collapse; border: 1px solid #4b5563; color: #17202a; table-layout: fixed; }
+  .actual-attendance-table th, .actual-attendance-table td { border: 1px solid #6b7280; padding: 4px 5px; text-align: center; vertical-align: middle; }
+  .actual-attendance-table thead th { background: #e5a928; font-weight: 800; }
+  .actual-attendance-table .category-cell { width: 27%; background: #fffaf0; font-weight: 800; line-height: 1.35; }
+  .actual-attendance-table .day-heading { width: 14.6%; }
+  .actual-attendance-table .day-heading small { display: block; color: #374151; font-weight: 600; margin-top: 2px; }
+  .actual-attendance-table .status-cell { min-height: 34px; line-height: 1.2; }
+  .status-person { display: block; border-radius: 4px; padding: 3px 4px; margin: 2px 0; font-weight: 700; white-space: nowrap; }
+  .status-present { background: #bce8c8 !important; color: #125c2a; }
+  .status-absent { background: #ffc7c7 !important; color: #8b1515; }
+  .status-leave { background: #ffe68a !important; color: #6b4d00; }
+  .status-scheduled { background: #edf0f3 !important; color: #5b6570; }
+  .status-unexpected { background: #ddd6fe !important; color: #4c1d95; }
+  .actual-attendance-table .section-band td { height: 7px; padding: 0; background: #e5a928; border-color: #6b7280; }
+  .actual-attendance-table .grand-total-row th, .actual-attendance-table .grand-total-row td { background: #dce8c4; font-weight: 800; }
+  .grand-total-value { display: block; font-size: 1.15em; }
+  .grand-total-detail { display: block; font-size: .78em; font-weight: 600; margin-top: 2px; }
+  .attendance-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+  .attendance-legend-item { display: inline-flex; align-items: center; gap: 5px; font-weight: 700; }
+  .attendance-legend-swatch { width: 16px; height: 16px; border: 1px solid #8a8a8a; border-radius: 3px; display: inline-block; }
+  .attendance-summary-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+  .attendance-day-summary { border: 1px solid #9ca3af; border-radius: 6px; background: #fff; overflow: hidden; }
+  .attendance-day-summary h4 { font-size: 1rem; margin: 0; padding: 7px 8px; background: #f1f3f5; text-align: center; }
+  .attendance-summary-counts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; padding: 7px; }
+  .attendance-summary-counts span { border-radius: 4px; padding: 4px; text-align: center; font-weight: 700; font-size: .88rem; }
+  .attendance-summary-counts .expected { background: #e5e7eb; }
+  .attendance-summary-counts .present { background: #bce8c8; color: #125c2a; }
+  .attendance-summary-counts .leave { background: #ffe68a; color: #6b4d00; }
+  .attendance-summary-counts .absent { background: #ffc7c7; color: #8b1515; }
+  .attendance-mismatches { border-top: 1px solid #d1d5db; padding: 7px 9px; font-size: .82rem; }
+  .attendance-mismatches ul { margin: 4px 0 0; padding-right: 17px; }
+  .attendance-mismatches li { margin-bottom: 3px; }
+  .attendance-mismatches .mismatch-status { font-weight: 800; }
   .actual-attendance-print-actions .btn-group { direction: rtl; }
-
+  @media (max-width: 1100px) { .attendance-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media print {
-    @page { size: A4 landscape; margin: 4mm; }
-    *, *::before, *::after {
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
+    @page { size: A4 landscape; margin: 5mm; }
+    *, *::before, *::after { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     body { padding-top: 0 !important; background: #fff !important; }
-    .main-header, .admin-sidebar, .offcanvas, .main-footer, .breadcrumb,
-    .actual-attendance-screen-header { display: none !important; }
-    .admin-wrapper, .admin-content, #app-main, #actual-attendance-print {
-      display: block !important;
-      width: 100% !important;
-      max-width: none !important;
-      min-height: 0 !important;
-      height: auto !important;
-      margin: 0 !important;
-      padding: 0 !important;
-      border-radius: 0 !important;
-      box-shadow: none !important;
-      overflow: visible !important;
-    }
-    .actual-attendance-page { width: 100% !important; max-width: none !important; margin: 0 !important; }
-    .actual-attendance-print-heading { display: none !important; }
+    .main-header, .admin-sidebar, .offcanvas, .main-footer, .breadcrumb, .actual-attendance-screen-header { display: none !important; }
+    .admin-wrapper, .admin-content, #app-main, #actual-attendance-print, .actual-attendance-page { display: block !important; width: 100% !important; max-width: none !important; min-height: 0 !important; height: auto !important; margin: 0 !important; padding: 0 !important; border-radius: 0 !important; box-shadow: none !important; overflow: visible !important; }
+    .actual-attendance-print-heading { display: block !important; text-align: center; margin-bottom: 3mm; }
+    .actual-attendance-print-heading h1 { font-size: 15pt; margin: 0 0 1mm; }
+    .actual-attendance-print-heading p { margin: 0 0 1mm; font-size: 9pt; }
+    .actual-attendance-print-heading .attendance-legend { justify-content: center; font-size: 8.5pt; }
     .actual-attendance-print .no-print { display: none !important; }
-    .actual-attendance-print .card {
-      border: 0 !important;
-      border-radius: 0 !important;
-      box-shadow: none !important;
-      background: #fff !important;
-      color: #111 !important;
-      margin: 0 !important;
-    }
-    .actual-attendance-print .card-header { display: none !important; }
+    .actual-attendance-print .card { border: 0 !important; border-radius: 0 !important; box-shadow: none !important; background: #fff !important; color: #111 !important; margin: 0 !important; }
     .actual-attendance-print .table-responsive { overflow: visible !important; }
-    .actual-attendance-print table {
-      width: 100% !important;
-      height: calc(100vh - 8mm) !important;
-      min-width: 0 !important;
-      table-layout: fixed;
-      font-size: 6.8pt !important;
-    }
-    .actual-attendance-print th,
-    .actual-attendance-print td {
-      padding: 1px 2px !important;
-      white-space: normal !important;
-      overflow-wrap: normal;
-      word-break: normal;
-      line-height: 1.05 !important;
-    }
+    .actual-attendance-print table { width: 100% !important; min-width: 0 !important; font-size: 9pt !important; }
+    .actual-attendance-print th, .actual-attendance-print td { padding: 2px 3px !important; line-height: 1.15 !important; overflow-wrap: anywhere; }
+    .actual-attendance-print .category-cell { width: 27% !important; }
+    .actual-attendance-print .day-heading { width: 14.6% !important; }
+    .actual-attendance-print .day-heading small { font-size: 8pt; }
+    .actual-attendance-print .status-person { white-space: normal; font-size: 8.5pt !important; padding: 2px 3px; }
     .actual-attendance-print tr { break-inside: avoid; page-break-inside: avoid; }
     .actual-attendance-print thead { display: table-header-group; }
-    .actual-attendance-print .day-heading { width: 15% !important; }
-    .actual-attendance-print .day-heading small { display: none !important; }
-    .actual-attendance-print .group-name,
-    .actual-attendance-print .number-cell {
-      width: 25% !important;
-      min-width: 0 !important;
-    }
-    .actual-attendance-print .name-line {
-      white-space: nowrap;
-      font-size: 6.5pt !important;
-    }
-    .actual-attendance-print .section-band td {
-      height: 2.5mm !important;
-      padding: 0 !important;
-    }
+    .actual-attendance-print .section-band td { height: 2mm !important; padding: 0 !important; }
+    .attendance-summary-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2mm; margin-top: 3mm !important; }
+    .attendance-day-summary { break-inside: avoid; page-break-inside: avoid; }
+    .attendance-day-summary h4 { font-size: 9pt; padding: 2mm 1mm; }
+    .attendance-summary-counts { padding: 1.5mm; gap: 1mm; }
+    .attendance-summary-counts span { font-size: 8pt; padding: 1mm; }
+    .attendance-mismatches { font-size: 7.5pt; padding: 1.5mm 2mm; }
   }
 </style>
 {% endblock %}
@@ -131,23 +74,28 @@
 <div class="actual-attendance-page" dir="rtl">
   <div class="actual-attendance-screen-header d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3 no-print">
     <div>
-      <h3 class="mb-1"><i class="bi bi-calendar2-week"></i> تقرير الدوام الفعلي الأسبوعي</h3>
-      <div class="text-muted">من جدول الدوام الفعلي — من {{ period_start.strftime('%d/%m/%Y') }} إلى {{ period_end.strftime('%d/%m/%Y') }}</div>
+      <h3 class="mb-1"><i class="bi bi-calendar2-week"></i> تقرير الدوام الفعلي</h3>
+      <div class="text-muted">من {{ period_start.strftime('%d/%m/%Y') }} إلى {{ period_end.strftime('%d/%m/%Y') }}</div>
     </div>
     <div class="d-flex flex-wrap gap-2 actual-attendance-print-actions">
-      <a class="btn btn-outline-secondary" href="{{ url_for('workflow.workflow_reports') }}"><i class="bi bi-arrow-right"></i> فهرس التقارير</a>
+      <a class="btn btn-outline-secondary" href="{{ url_for('workflow.workflow_reports') }}"><i class="bi bi-arrow-right"></i> التقارير</a>
+      <a class="btn btn-outline-dark" href="{{ url_for('workflow.workflow_actual_attendance_mapping') }}"><i class="bi bi-diagram-3"></i> ربط الأشخاص بالفئات</a>
       <div class="btn-group" role="group" aria-label="اتجاه طباعة التقرير">
-        <button class="btn btn-outline-primary" type="button" onclick="wfPrintSmart('#actual-attendance-print', 'portrait')" title="طباعة على ورق عمودي"><i class="bi bi-file-earmark"></i> طباعة عمودي</button>
-        <button class="btn btn-primary" type="button" onclick="wfPrintSmart('#actual-attendance-print', 'landscape')" title="طباعة على ورق أفقي"><i class="bi bi-layout-text-sidebar-reverse"></i> طباعة أفقي</button>
+        <button class="btn btn-outline-primary" type="button" onclick="wfPrintSmart('#actual-attendance-print', 'portrait')"><i class="bi bi-file-earmark"></i> عمودي</button>
+        <button class="btn btn-primary" type="button" onclick="wfPrintSmart('#actual-attendance-print', 'landscape')"><i class="bi bi-layout-text-sidebar-reverse"></i> أفقي</button>
       </div>
     </div>
   </div>
 
   <section id="actual-attendance-print" class="actual-attendance-print">
     <div class="actual-attendance-print-heading">
-      <h1>تقرير الدوام الفعلي الأسبوعي</h1>
-      <p>الموظفون المدرجون في جدول الدوام الساري للحضور الحضوري، موزعون حسب الجهة.</p>
-      <div>الفترة: {{ period_start.strftime('%d/%m/%Y') }} — {{ period_end.strftime('%d/%m/%Y') }}</div>
+      <h1>تقرير الدوام الفعلي</h1>
+      <p>الفترة: {{ period_start.strftime('%d/%m/%Y') }} — {{ period_end.strftime('%d/%m/%Y') }}</p>
+      <div class="attendance-legend">
+        <span class="attendance-legend-item"><i class="attendance-legend-swatch status-present"></i> حاضر</span>
+        <span class="attendance-legend-item"><i class="attendance-legend-swatch status-absent"></i> غائب بدون عذر</span>
+        <span class="attendance-legend-item"><i class="attendance-legend-swatch status-leave"></i> مجاز</span>
+      </div>
     </div>
 
     <div class="card shadow-sm mb-3 no-print">
@@ -157,68 +105,74 @@
             <label class="form-label" for="actual-attendance-week-start">أسبوع التقرير</label>
             <input id="actual-attendance-week-start" class="form-control" type="date" name="week_start" value="{{ period_start.isoformat() }}">
           </div>
-          <div class="col-md-3 col-lg-2"><button class="btn btn-primary w-100" type="submit"><i class="bi bi-search"></i> عرض الأسبوع</button></div>
+          <div class="col-md-3 col-lg-2"><button class="btn btn-primary w-100" type="submit"><i class="bi bi-search"></i> عرض</button></div>
           <div class="col-md-3 col-lg-2"><a class="btn btn-outline-secondary w-100" href="{{ url_for('workflow.workflow_actual_attendance_report') }}">الأسبوع الحالي</a></div>
-          <div class="col-12 col-lg text-muted small align-self-center">
-            المصدر: جدول الدوام الساري. يظهر الحضور الحضوري فقط؛ أيام العمل عن بُعد والعطلة لا تظهر.
-          </div>
+          <div class="col-12 col-lg text-muted small align-self-center">المفترض من جدول الدوام المعتمد، والحالة من الدوام الفعلي والبصمات والإجازات المعتمدة.</div>
         </form>
       </div>
     </div>
 
-    {% if not has_data %}
-    <div class="alert alert-info no-print">
-      لا توجد خطط دوام معتمدة في الفترة المحددة. يمكنك اختيار أسبوع آخر من حقل التاريخ أعلاه.
-    </div>
-    {% endif %}
-
     <div class="card shadow-sm mb-3">
-      <div class="card-header bg-white">
-        <strong>جدول الدوام حسب الجهة</strong>
-        <span class="badge text-bg-secondary">{{ total_attendance }} موظف مجدول</span>
+      <div class="card-header bg-white d-flex justify-content-between align-items-center">
+        <strong>جدول الدوام الفعلي حسب الفئة</strong>
+        <span class="badge text-bg-secondary no-print">الأسماء قابلة للتكرار عند ارتباطها بأكثر من فئة</span>
       </div>
       <div class="table-responsive">
         <table class="table mb-0 actual-attendance-table" dir="rtl">
           <thead>
             <tr>
-              <th class="group-name"></th>
+              <th class="category-cell">الفئة</th>
               {% for day in days %}
               <th class="day-heading">{{ day.label }}<small>{{ day.date.strftime('%d/%m/%Y') }}</small></th>
               {% endfor %}
             </tr>
           </thead>
           <tbody>
-            {% for group in groups %}
-            {% if not loop.first %}
-            <tr class="section-band" aria-hidden="true"><td colspan="6"></td></tr>
-            {% endif %}
+            {% for group in display_groups %}
+            {% if not loop.first %}<tr class="section-band" aria-hidden="true"><td colspan="6"></td></tr>{% endif %}
             {% for row in group.rows %}
-            <tr class="employee-row">
-              {% if loop.first %}<th class="group-name" rowspan="{{ group.row_count }}">{{ group.label }}</th>{% endif %}
-              {% for name in row.names %}
-              <td class="names-cell">{% if name %}<div class="name-line">{{ name }}</div>{% endif %}</td>
+            <tr>
+              {% if loop.first %}<th class="category-cell" rowspan="{{ group.row_count }}">{{ group.number }}- {{ group.label }}</th>{% endif %}
+              {% for entry in row.cells %}
+              <td class="status-cell">{% if entry %}<span class="status-person {{ entry.status_class }}" title="{{ entry.detail }}">{{ entry.name }}</span>{% endif %}</td>
               {% endfor %}
             </tr>
             {% endfor %}
-            <tr class="count-row">
-              <th>العدد</th>
-              {% for day in group.days %}<td>{{ day.count }}</td>{% endfor %}
-            </tr>
             {% endfor %}
             <tr class="section-band" aria-hidden="true"><td colspan="6"></td></tr>
             <tr class="grand-total-row">
-              <th>الإجمالي الكلي</th>
-              {% for count in total_counts %}<td>{{ count }}</td>{% endfor %}
+              <th class="category-cell">13- الإجمالي الكلي</th>
+              {% for summary in display_day_summaries %}
+              <td><span class="grand-total-value">{{ summary.expected }}</span><span class="grand-total-detail">حضر {{ summary.present }}</span></td>
+              {% endfor %}
             </tr>
-            {% for row in leadership_rows %}
-            <tr class="grand-name-row">
-              <th class="number-cell">{{ row.number }}</th>
-              {% for name in row.names %}<td>{{ name }}</td>{% endfor %}
-            </tr>
-            {% endfor %}
           </tbody>
         </table>
       </div>
+    </div>
+
+    <div class="attendance-summary-grid">
+      {% for summary in display_day_summaries %}
+      <article class="attendance-day-summary">
+        <h4>{{ summary.label }} — {{ summary.date.strftime('%d/%m/%Y') }}</h4>
+        <div class="attendance-summary-counts">
+          <span class="expected">المفترض: {{ summary.expected }}</span>
+          <span class="present">حضر: {{ summary.present }}</span>
+          <span class="leave">مجاز: {{ summary.leave }}</span>
+          <span class="absent">غياب: {{ summary.absent }}</span>
+        </div>
+        {% if summary.mismatches %}
+        <div class="attendance-mismatches">
+          <strong>غير المتوافق مع الجدول:</strong>
+          <ul>
+            {% for item in summary.mismatches %}
+            <li><span class="mismatch-status">{{ item.name }} — {{ item.status_label }}</span>: {{ item.reason }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+      </article>
+      {% endfor %}
     </div>
   </section>
 </div>
