@@ -60,6 +60,9 @@
         orientationStyle.parentNode.removeChild(orientationStyle);
       }
       orientationStyle = null;
+      if (target) {
+        target.removeAttribute('data-wf-print-orientation');
+      }
     };
 
     // remember current open states of <details>
@@ -78,6 +81,9 @@
       // validated rule after the page styles so the browser honours the
       // orientation selected by the user for this print operation only.
       if (normalizedOrientation) {
+        if (target) {
+          target.setAttribute('data-wf-print-orientation', normalizedOrientation);
+        }
         orientationStyle = document.createElement('style');
         orientationStyle.setAttribute('data-wf-print-orientation', normalizedOrientation);
         orientationStyle.textContent = '@media print { @page { size: A4 ' + normalizedOrientation + '; } }';
