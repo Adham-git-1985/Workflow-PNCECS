@@ -31,7 +31,7 @@
           </thead>
           <tbody>
             {% for user in users %}
-            {% set selected_groups = assignments_by_user.get(user.id, set()) %}
+            {% set selected_groups = assignments_by_user.get(user.id, []) %}
             <tr data-person-row data-search="{{ ((user.employee_file.full_name_quad if user.employee_file else '') ~ ' ' ~ (user.email or ''))|lower }}">
               <td>
                 <div class="fw-semibold">{{ user.employee_file.full_name_quad if user.employee_file else (user.name or user.email) }}</div>

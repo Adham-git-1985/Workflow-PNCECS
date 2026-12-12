@@ -10,6 +10,7 @@ from jinja2 import ChoiceLoader, DictLoader
 from extensions import db
 from models import (
     AttendanceReportAssignment,
+    EmployeeFile,
     HRAttendanceSchedulePlan,
     HRAttendanceSpecialCase,
     HREmployeeAchievement,
@@ -215,6 +216,10 @@ class WorkflowReportsTests(unittest.TestCase):
             key="WORKFLOW_REPORTS_READ",
             is_allowed=True,
         ))
+        db.session.add(EmployeeFile(
+            user_id=self.employee.id,
+            full_name_quad="Employee Report",
+        ))
         db.session.commit()
         AttendanceReportAssignment.__table__.drop(bind=db.engine)
         db.session.commit()
@@ -225,7 +230,7 @@ class WorkflowReportsTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("ربط الأشخاص بفئات تقرير الدوام", response.get_data(as_text=True))
-        self.assertEqual(AttendanceReportAssignment.query.count(), 0)
+        self.assertEqual(AttendanceReportAssignment.query.count(), 1)
 
     def test_email_settings_are_available_only_to_email_managers(self):
         db.session.add(UserPermission(
