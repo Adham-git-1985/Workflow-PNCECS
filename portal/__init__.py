@@ -2,10 +2,11 @@ from flask import Blueprint, request, url_for
 from markupsafe import Markup, escape
 
 from extensions import db
-from utils.timezone import format_local_datetime
+from utils.timezone import arabic_weekday_name, format_local_datetime
 
 portal_bp = Blueprint("portal", __name__, url_prefix="/portal")
 portal_bp.add_app_template_filter(format_local_datetime, "local_datetime")
+portal_bp.add_app_template_filter(arabic_weekday_name, "arabic_weekday")
 
 
 @portal_bp.before_request

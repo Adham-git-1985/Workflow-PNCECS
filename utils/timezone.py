@@ -7,6 +7,24 @@ import pytz
 
 DEFAULT_APP_TIMEZONE = "Asia/Jerusalem"
 
+ARABIC_WEEKDAY_NAMES = (
+    "الاثنين",
+    "الثلاثاء",
+    "الأربعاء",
+    "الخميس",
+    "الجمعة",
+    "السبت",
+    "الأحد",
+)
+
+
+def arabic_weekday_name(value: date | datetime | None) -> str:
+    """Return the Arabic weekday name for a date or datetime value."""
+    try:
+        return ARABIC_WEEKDAY_NAMES[value.weekday()]
+    except (AttributeError, IndexError, TypeError):
+        return ""
+
 
 def app_timezone_name() -> str:
     if not has_app_context():

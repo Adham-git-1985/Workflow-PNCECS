@@ -106,8 +106,8 @@
                   <div class="text-dark fw-semibold mt-1"><i class="bi bi-person-fill text-secondary"></i> منشئ الاجتماع: {{ m.created_by.name if m.created_by and m.created_by.name else (m.created_by.email if m.created_by else '-') }}</div>
                   <div class="text-primary fw-bold fs-6 mt-1">
                     <i class="bi bi-clock-fill"></i>
-                    {{ m.start_at.strftime('%Y-%m-%d %H:%M') if m.start_at else '' }}
-                    {% if m.end_at %} - {{ m.end_at.strftime('%H:%M') if m.end_at.date() == m.start_at.date() else m.end_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}
+                    {% if m.start_at %}<span dir="auto">{{ m.start_at|arabic_weekday }} {{ m.start_at.strftime('%Y-%m-%d %H:%M') }}</span>{% endif %}
+                    {% if m.end_at %} - {% if m.end_at.date() == m.start_at.date() %}{{ m.end_at.strftime('%H:%M') }}{% else %}<span dir="auto">{{ m.end_at|arabic_weekday }} {{ m.end_at.strftime('%Y-%m-%d %H:%M') }}</span>{% endif %}{% endif %}
                     {% if m.location %}<span class="mx-1 text-secondary">|</span><span class="text-secondary fw-normal"><i class="bi bi-geo-alt"></i> {{ m.location }}</span>{% endif %}
                   </div>
                 </div>
