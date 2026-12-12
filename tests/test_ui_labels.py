@@ -24,6 +24,7 @@ class UiLabelsArabicTests(unittest.TestCase):
 
     def test_camel_case_and_workflow_codes_are_arabic(self):
         self.assertEqual(ui_label("WorkflowRequest"), "طلب مسار")
+        self.assertEqual(ui_label("WORKFLOW_DELAY_SUMMARY"), "ملخص تأخير سير العمل")
         self.assertEqual(ui_label("Message"), "رسالة")
         self.assertEqual(ui_label("PARALLEL_SYNC"), "متزامن")
         self.assertEqual(

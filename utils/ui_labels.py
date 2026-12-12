@@ -184,6 +184,7 @@ UI_LABELS_AR = {
     "USER_ROLE_CHANGED": "تغيير دور المستخدم",
     "UPDATE_USER": "تحديث مستخدم",
     "WORKFLOW": "مسار",
+    "WORKFLOW_DELAY_SUMMARY": "ملخص تأخير سير العمل",
     "WORKFLOW_REQUEST": "طلب مسار",
     "WORKFLOW_REPORTS_READ": "تقارير مسار",
     "WORKFLOW_REPORTS_EMAIL_MANAGE": "إدارة إرسال تقارير مسار",
