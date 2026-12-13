@@ -51,6 +51,7 @@
     .actual-attendance-print-heading p { margin: 0 0 .5mm; font-size: 7pt; }
     .actual-attendance-print-heading .attendance-legend { justify-content: center; font-size: 7pt; gap: 3mm 5mm; }
     .actual-attendance-print-heading .attendance-legend-swatch { width: 10px; height: 10px; }
+    .actual-attendance-print[data-wf-print-orientation="landscape"] .actual-attendance-print-heading { display: none !important; }
     .actual-attendance-print[data-wf-print-orientation="portrait"] .actual-attendance-print-heading,
     .actual-attendance-print[data-wf-print-orientation="portrait"] .card-header { display: none !important; }
     .actual-attendance-print .no-print { display: none !important; }
@@ -115,7 +116,6 @@
           </div>
           <div class="col-md-3 col-lg-2"><button class="btn btn-primary w-100" type="submit"><i class="bi bi-search"></i> عرض</button></div>
           <div class="col-md-3 col-lg-2"><a class="btn btn-outline-secondary w-100" href="{{ url_for('workflow.workflow_actual_attendance_report') }}">الأسبوع الحالي</a></div>
-          <div class="col-12 col-lg text-muted small align-self-center">المفترض من جدول الدوام المعتمد، والحالة من الدوام الفعلي والبصمات والإجازات المعتمدة.</div>
         </form>
       </div>
     </div>
