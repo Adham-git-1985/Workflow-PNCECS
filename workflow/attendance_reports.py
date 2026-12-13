@@ -1398,6 +1398,7 @@ def _build_display_report(
         "display_day_summaries": day_summaries,
         "display_mapping_initialized": mapping_initialized,
         "display_status_meta": DISPLAY_STATUS_META,
+        "_display_hidden_user_ids": hidden_user_ids,
     }
 
 
@@ -1558,6 +1559,19 @@ def build_actual_attendance_report(
             )
         ordered_day_people[day_key] = ordered_entries
 
+    display_report = _build_display_report(
+        users=all_users,
+        employee_files=all_employee_files,
+        lookup_labels=lookup_labels,
+        user_legacy_contexts=user_legacy_contexts,
+        dynamic_org_contexts=dynamic_org_contexts,
+        transport_driver_user_ids=transport_driver_user_ids,
+        schedule_days=schedule_days,
+        days=days,
+        today=today,
+    )
+    hidden_user_ids = display_report.pop("_display_hidden_user_ids", set())
+
     # Preserve the existing leadership order for all other directors, while
     # keeping Raef first and Khaloud immediately after him when she is on the
     # schedule for that day.
@@ -1567,6 +1581,7 @@ def build_actual_attendance_report(
             user_id = entry["user_id"]
             if (
                 user_id in leadership_user_ids
+                and user_id not in hidden_user_ids
                 and user_id not in leadership_base_rank
             ):
                 leadership_base_rank[user_id] = len(leadership_base_rank)
@@ -1585,40 +1600,47 @@ def build_actual_attendance_report(
             (
                 entry
                 for entry in ordered_day_people[day_key]
-                if entry["user_id"] in leadership_user_ids
+                if (
+                    entry["user_id"] in leadership_user_ids
+                    and entry["user_id"] not in hidden_user_ids
+                )
             ),
             key=leadership_sort_key,
         )
         for day_key in day_keys
     }
-    max_leadership_rows = max(
-        (len(items) for items in leadership_day_people.values()),
-        default=0,
-    )
+    leadership_entries_by_user_id = {}
+    leadership_entries_by_day = {}
+    for day_key, entries in leadership_day_people.items():
+        entries_by_user_id = {entry["user_id"]: entry for entry in entries}
+        leadership_entries_by_day[day_key] = entries_by_user_id
+        for entry in entries:
+            leadership_entries_by_user_id.setdefault(entry["user_id"], entry)
+    ordered_leadership_user_ids = [
+        user_id
+        for user_id, _entry in sorted(
+            leadership_entries_by_user_id.items(),
+            key=lambda item: leadership_sort_key(item[1]),
+        )
+    ]
     leadership_rows = [
         {
             "number": index + 1,
             "names": [
-                leadership_day_people[day_key][index]["name"]
-                if index < len(leadership_day_people[day_key])
-                else ""
+                leadership_entries_by_day[day_key]
+                .get(user_id, {})
+                .get("name", "")
                 for day_key in day_keys
             ],
         }
-        for index in range(max_leadership_rows)
+        for index, user_id in enumerate(ordered_leadership_user_ids)
+    ]
+    # Keep the count row useful even when a week has no scheduled leaders.
+    leadership_counts = [
+        len(leadership_day_people[day_key])
+        for day_key in day_keys
     ]
     total_counts = [len(ordered_day_people[day_key]) for day_key in day_keys]
-    display_report = _build_display_report(
-        users=all_users,
-        employee_files=all_employee_files,
-        lookup_labels=lookup_labels,
-        user_legacy_contexts=user_legacy_contexts,
-        dynamic_org_contexts=dynamic_org_contexts,
-        transport_driver_user_ids=transport_driver_user_ids,
-        schedule_days=schedule_days,
-        days=days,
-        today=today,
-    )
 
     return {
         "period_start": period_start,
@@ -1634,6 +1656,7 @@ def build_actual_attendance_report(
         "groups": groups,
         "total_counts": total_counts,
         "leadership_rows": leadership_rows,
+        "leadership_counts": leadership_counts,
         "total_attendance": sum(total_counts),
         "has_data": any(schedule_days[day_key] for day_key in day_keys),
         **display_report,

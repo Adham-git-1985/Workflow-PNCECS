@@ -4,22 +4,25 @@
 <style>
   .actual-attendance-print-heading { display: none; }
   .actual-attendance-table { width: 100%; border-collapse: collapse; border: 1px solid #4b5563; color: #17202a; table-layout: fixed; }
-  .actual-attendance-table th, .actual-attendance-table td { border: 1px solid #6b7280; padding: 4px 5px; text-align: center; vertical-align: middle; }
+  .actual-attendance-table th, .actual-attendance-table td { border: 1px solid #6b7280; padding: 3px 4px; text-align: center; vertical-align: middle; }
   .actual-attendance-table thead th { background: #e5a928; font-weight: 800; }
-  .actual-attendance-table .category-cell { width: 27%; background: #fffaf0; font-weight: 800; line-height: 1.35; }
-  .actual-attendance-table .day-heading { width: 14.6%; }
+  .actual-attendance-table .category-cell { width: 24%; background: #fffaf0; font-weight: 800; font-size: .92em; line-height: 1.15; }
+  .actual-attendance-table .day-heading { width: 15.2%; }
   .actual-attendance-table .day-heading small { display: block; color: #374151; font-weight: 600; margin-top: 2px; }
-  .actual-attendance-table .status-cell { min-height: 34px; line-height: 1.2; }
-  .status-person { display: block; border-radius: 4px; padding: 3px 4px; margin: 2px 0; font-weight: 700; white-space: nowrap; }
+  .actual-attendance-table .status-cell { min-height: 30px; line-height: 1.1; }
+  .status-person { display: block; border-radius: 4px; padding: 2px 3px; margin: 1px 0; font-weight: 700; white-space: nowrap; }
   .status-present { background: #bce8c8 !important; color: #125c2a; }
   .status-absent { background: #ffc7c7 !important; color: #8b1515; }
   .status-leave { background: #ffe68a !important; color: #6b4d00; }
   .status-scheduled { background: #edf0f3 !important; color: #5b6570; }
   .status-unexpected { background: #ddd6fe !important; color: #4c1d95; }
-  .actual-attendance-table .section-band td { height: 7px; padding: 0; background: #e5a928; border-color: #6b7280; }
+  .actual-attendance-table .section-band td { height: 4px; padding: 0; background: #e5a928; border-color: #6b7280; }
   .actual-attendance-table .count-row th,
   .actual-attendance-table .count-row td { background: #fff; font-weight: 800; }
   .actual-attendance-table .grand-total-row th, .actual-attendance-table .grand-total-row td { background: #dce8c4; font-weight: 800; }
+  .actual-attendance-table .leadership-name-row th, .actual-attendance-table .leadership-name-row td { background: #eef2d9; font-weight: 700; }
+  .actual-attendance-table .leadership-count-row th, .actual-attendance-table .leadership-count-row td { background: #f7e1e4; font-weight: 800; }
+  .actual-attendance-table .number-cell { width: 24%; }
   .grand-total-value { display: block; font-size: 1.15em; }
   .grand-total-detail { display: block; font-size: .78em; font-weight: 600; margin-top: 2px; }
   .attendance-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
@@ -61,14 +64,18 @@
     .actual-attendance-print .table-responsive { overflow: visible !important; }
     .actual-attendance-print table { width: 100% !important; height: calc(100vh - 18mm) !important; min-width: 0 !important; table-layout: fixed; font-size: 6.8pt !important; }
     .actual-attendance-print th, .actual-attendance-print td { padding: 1px 2px !important; white-space: normal !important; overflow-wrap: normal; word-break: normal; line-height: 1.05 !important; }
-    .actual-attendance-print .category-cell { width: 27% !important; }
-    .actual-attendance-print .day-heading { width: 14.6% !important; }
+    .actual-attendance-print .category-cell { width: 24% !important; font-size: 6.3pt !important; }
+    .actual-attendance-print .day-heading { width: 15.2% !important; }
     .actual-attendance-print .day-heading small { display: none !important; }
     .actual-attendance-print .status-person { white-space: nowrap; font-size: 6.5pt !important; line-height: 1.05 !important; padding: 1px 2px; margin: 0; border-radius: 2px; }
     .actual-attendance-print .count-row th, .actual-attendance-print .count-row td { padding-top: 1px !important; padding-bottom: 1px !important; }
     .actual-attendance-print tr { break-inside: avoid; page-break-inside: avoid; }
     .actual-attendance-print thead { display: table-header-group; }
-    .actual-attendance-print .section-band td { height: 1.5mm !important; padding: 0 !important; }
+    .actual-attendance-print .section-band td { height: 1mm !important; padding: 0 !important; }
+    .actual-attendance-print .leadership-name-row th,
+    .actual-attendance-print .leadership-name-row td,
+    .actual-attendance-print .leadership-count-row th,
+    .actual-attendance-print .leadership-count-row td { font-size: 6.5pt !important; }
     .attendance-summary-grid { break-before: page; page-break-before: always; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2mm; margin-top: 0 !important; }
     .attendance-day-summary { break-inside: avoid; page-break-inside: avoid; }
     .attendance-day-summary h4 { font-size: 9pt; padding: 2mm 1mm; }
@@ -156,6 +163,16 @@
               {% for summary in display_day_summaries %}
               <td><span class="grand-total-value">{{ summary.expected }}</span><span class="grand-total-detail">حضر {{ summary.present }}</span></td>
               {% endfor %}
+            </tr>
+            {% for row in leadership_rows %}
+            <tr class="leadership-name-row">
+              <th class="number-cell">{{ row.number }}</th>
+              {% for name in row.names %}<td>{{ name }}</td>{% endfor %}
+            </tr>
+            {% endfor %}
+            <tr class="leadership-count-row">
+              <th class="number-cell">عدد المدراء</th>
+              {% for count in leadership_counts %}<td>{{ count }}</td>{% endfor %}
             </tr>
           </tbody>
         </table>

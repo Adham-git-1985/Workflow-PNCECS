@@ -288,6 +288,28 @@ class ActualAttendanceScheduleReportTests(unittest.TestCase):
             [row["names"][0] for row in report["leadership_rows"]],
             ["رائف سلامة", "خلود حنتش", "رائد عصبة"],
         )
+        self.assertEqual(report["leadership_counts"], [3, 3, 3, 3, 3])
+
+    def test_leadership_footer_keeps_rows_aligned_when_a_manager_is_off(self):
+        raef = self._add_user("رائف عزات زهدي سلامة")
+        raef.role = "ASSISTANT_SECRETARY_GENERAL"
+        director = self._add_user("رائد سامي احمد عصبة")
+        director.role = "DIRECTORATE_HEAD"
+        report_day = date(2026, 10, 18)
+        self._add_plan(raef, report_day)
+        self._add_plan(director, report_day, off_offsets=(1,))
+        db.session.commit()
+
+        report = build_actual_attendance_report(report_day.isoformat())
+
+        self.assertEqual(
+            [row["names"] for row in report["leadership_rows"]],
+            [
+                ["رائف سلامة"] * 5,
+                ["رائد عصبة", "", "رائد عصبة", "رائد عصبة", "رائد عصبة"],
+            ],
+        )
+        self.assertEqual(report["leadership_counts"], [2, 1, 2, 2, 2])
 
     def test_confirmed_current_placements_override_ambiguous_legacy_titles(self):
         office_user = self._add_user("دعاء عبد الله أحمد سلامة")
