@@ -1285,12 +1285,39 @@ def _build_display_report(
     display_groups = []
     for number, (group_key, label) in enumerate(DISPLAY_REPORT_GROUPS, start=1):
         group_days = group_days_by_key[group_key]
-        row_count = max((len(day["entries"]) for day in group_days), default=0) or 1
+        # Keep each person's row fixed across the whole week.  Sorting each
+        # day independently makes everyone below a missing/off-schedule person
+        # move up, which makes the printed matrix difficult to compare.
+        group_entries_by_user_id = {}
+        for day in group_days:
+            for entry in day["entries"]:
+                group_entries_by_user_id.setdefault(entry["user_id"], entry)
+        ordered_group_user_ids = [
+            user_id
+            for user_id, _entry in sorted(
+                group_entries_by_user_id.items(),
+                key=lambda item: (
+                    item[1]["name"],
+                    item[1]["full_name"],
+                    item[0],
+                ),
+            )
+        ]
+        for day in group_days:
+            entries_by_user_id = {
+                entry["user_id"]: entry for entry in day["entries"]
+            }
+            day["row_entries"] = [
+                entries_by_user_id.get(user_id)
+                for user_id in ordered_group_user_ids
+            ]
+
+        row_count = len(ordered_group_user_ids) or 1
         rows = [
             {
                 "cells": [
-                    day["entries"][row_index]
-                    if row_index < len(day["entries"])
+                    day["row_entries"][row_index]
+                    if row_index < len(day["row_entries"])
                     else None
                     for day in group_days
                 ]

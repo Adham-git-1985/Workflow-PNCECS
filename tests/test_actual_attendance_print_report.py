@@ -57,7 +57,7 @@ class ActualAttendancePrintReportTests(unittest.TestCase):
         db.session.add(EmployeeFile(user_id=user.id, full_name_quad=name))
         return user
 
-    def _add_plan(self, user, start_day):
+    def _add_plan(self, user, start_day, *, off_offsets=()):
         plan = HRAttendanceSchedulePlan(
             user_id=user.id,
             period_start=start_day.isoformat(),
@@ -74,7 +74,7 @@ class ActualAttendancePrintReportTests(unittest.TestCase):
                 HRAttendanceScheduleDay(
                     plan_id=plan.id,
                     work_date=(start_day + timedelta(days=offset)).isoformat(),
-                    day_type="WORK",
+                    day_type="OFF" if offset in off_offsets else "WORK",
                 )
             )
 
@@ -159,6 +159,44 @@ class ActualAttendancePrintReportTests(unittest.TestCase):
             group for group in report["display_groups"] if group["key"] == "secretariat"
         )
         self.assertEqual(secretariat["days"][0]["names"], ["Visible Employee"])
+
+    def test_print_report_keeps_each_person_on_the_same_row_across_days(self):
+        report_day = date(2026, 12, 13)
+        first = self._add_user("Alpha Employee")
+        second = self._add_user("Zeta Employee")
+        self._add_plan(first, report_day)
+        self._add_plan(second, report_day, off_offsets=(1,))
+        db.session.add_all(
+            [
+                AttendanceReportAssignment(user_id=first.id, group_key="secretariat"),
+                AttendanceReportAssignment(user_id=second.id, group_key="secretariat"),
+            ]
+        )
+        db.session.commit()
+
+        report = build_actual_attendance_report(
+            report_day.isoformat(),
+            today=date(2026, 12, 14),
+        )
+        secretariat = next(
+            group for group in report["display_groups"] if group["key"] == "secretariat"
+        )
+
+        self.assertEqual(secretariat["row_count"], 2)
+        self.assertEqual(
+            [
+                entry["name"] if entry else None
+                for entry in secretariat["rows"][0]["cells"]
+            ],
+            ["Alpha Employee"] * 5,
+        )
+        self.assertEqual(
+            [
+                entry["name"] if entry else None
+                for entry in secretariat["rows"][1]["cells"]
+            ],
+            ["Zeta Employee", None, "Zeta Employee", "Zeta Employee", "Zeta Employee"],
+        )
 
 
 if __name__ == "__main__":
