@@ -32,6 +32,7 @@ from models import (
 from utils.ui_labels import ui_label, workflow_status_label
 from workflow import workflow_bp
 from workflow.approval_reports import build_open_approval_report
+from workflow.attendance_reports import REPORT_HIDDEN_GROUP_KEY
 from workflow.reports import build_employee_workflow_report
 
 
@@ -227,10 +228,19 @@ class WorkflowReportsTests(unittest.TestCase):
         with self.app.test_client() as client:
             self._login(client)
             response = client.get("/workflow/reports/actual-attendance/mapping")
+            save_response = client.post(
+                "/workflow/reports/actual-attendance/mapping",
+                data={f"hide_{self.employee.id}": "1"},
+            )
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("ربط الأشخاص بفئات تقرير الدوام", response.get_data(as_text=True))
+        self.assertEqual(save_response.status_code, 302)
         self.assertEqual(AttendanceReportAssignment.query.count(), 1)
+        self.assertEqual(
+            AttendanceReportAssignment.query.first().group_key,
+            REPORT_HIDDEN_GROUP_KEY,
+        )
 
     def test_email_settings_are_available_only_to_email_managers(self):
         db.session.add(UserPermission(

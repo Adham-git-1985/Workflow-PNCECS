@@ -87,6 +87,8 @@ DISPLAY_REPORT_GROUPS = (
 )
 
 DISPLAY_REPORT_GROUP_KEYS = frozenset(key for key, _label in DISPLAY_REPORT_GROUPS)
+REPORT_HIDDEN_GROUP_KEY = "__hidden__"
+REPORT_MAPPING_GROUP_KEYS = DISPLAY_REPORT_GROUP_KEYS | {REPORT_HIDDEN_GROUP_KEY}
 REPORT_MAPPING_SETTING_KEY = "WORKFLOW_ATTENDANCE_REPORT_MAPPING_INITIALIZED"
 
 DISPLAY_STATUS_META = {
@@ -762,7 +764,7 @@ def _saved_report_mapping(
         assignments = (
             AttendanceReportAssignment.query
             .filter(AttendanceReportAssignment.user_id.in_(valid_ids))
-            .filter(AttendanceReportAssignment.group_key.in_(DISPLAY_REPORT_GROUP_KEYS))
+            .filter(AttendanceReportAssignment.group_key.in_(REPORT_MAPPING_GROUP_KEYS))
             .order_by(
                 AttendanceReportAssignment.user_id.asc(),
                 AttendanceReportAssignment.sort_order.asc(),
@@ -781,7 +783,7 @@ def _saved_report_mapping(
             assignments = (
                 AttendanceReportAssignment.query
                 .filter(AttendanceReportAssignment.user_id.in_(valid_ids))
-                .filter(AttendanceReportAssignment.group_key.in_(DISPLAY_REPORT_GROUP_KEYS))
+                .filter(AttendanceReportAssignment.group_key.in_(REPORT_MAPPING_GROUP_KEYS))
                 .order_by(
                     AttendanceReportAssignment.user_id.asc(),
                     AttendanceReportAssignment.sort_order.asc(),
@@ -1200,7 +1202,7 @@ def _build_display_report(
 ) -> dict:
     """Build the numbered, status-coloured print matrix."""
 
-    user_ids = [int(user.id) for user in users if getattr(user, "id", None)]
+    all_user_ids = [int(user.id) for user in users if getattr(user, "id", None)]
     legacy_mapping = _legacy_display_mapping(
         users,
         employee_files,
@@ -1210,10 +1212,21 @@ def _build_display_report(
         transport_driver_user_ids,
     )
     mapping, mapping_initialized = _saved_report_mapping(
-        user_ids,
+        all_user_ids,
         fallback=legacy_mapping,
     )
-    statuses = _actual_attendance_statuses(users, days, today=today)
+    hidden_user_ids = {
+        int(user_id)
+        for user_id, group_keys in mapping.items()
+        if REPORT_HIDDEN_GROUP_KEY in group_keys
+    }
+    visible_users = [
+        user
+        for user in users
+        if getattr(user, "id", None) and int(user.id) not in hidden_user_ids
+    ]
+    user_ids = [int(user.id) for user in visible_users]
+    statuses = _actual_attendance_statuses(visible_users, days, today=today)
     employee_file_map = {int(item.user_id): item for item in employee_files}
     user_map = {int(user.id): user for user in users if getattr(user, "id", None)}
 
@@ -1223,7 +1236,7 @@ def _build_display_report(
     ordered_group_keys = [key for key, _label in DISPLAY_REPORT_GROUPS]
     group_days_by_key: dict[str, list[dict]] = {key: [] for key in ordered_group_keys}
     unique_expected_by_day: dict[str, set[int]] = {
-        day.isoformat(): set(schedule_days.get(day.isoformat(), {}))
+        day.isoformat(): set(schedule_days.get(day.isoformat(), {})) - hidden_user_ids
         for day in days
     }
     employee_entries_by_day: dict[str, dict[int, dict]] = {}

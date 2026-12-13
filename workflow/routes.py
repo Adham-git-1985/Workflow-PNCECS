@@ -228,6 +228,7 @@ from workflow.reports import build_employee_workflow_report
 from workflow.approval_reports import build_open_approval_report
 from workflow.attendance_reports import (
     DISPLAY_REPORT_GROUPS,
+    REPORT_HIDDEN_GROUP_KEY,
     build_actual_attendance_report,
     ensure_actual_attendance_report_mapping,
     ensure_actual_attendance_report_mapping_tables,
@@ -6845,6 +6846,15 @@ def workflow_actual_attendance_mapping():
             db.session.query(AttendanceReportAssignment).delete(synchronize_session=False)
             for user in users:
                 user_id = int(user.id)
+                if request.form.get(f"hide_{user_id}") == "1":
+                    db.session.add(
+                        AttendanceReportAssignment(
+                            user_id=user_id,
+                            group_key=REPORT_HIDDEN_GROUP_KEY,
+                            sort_order=0,
+                        )
+                    )
+                    continue
                 selected = {
                     value
                     for value in request.form.getlist(f"groups_{user_id}")
@@ -6892,6 +6902,7 @@ def workflow_actual_attendance_mapping():
         "workflow/actual_attendance_mapping.html",
         users=users,
         report_groups=DISPLAY_REPORT_GROUPS,
+        report_hidden_key=REPORT_HIDDEN_GROUP_KEY,
         assignments_by_user=assignments_by_user,
     )
 

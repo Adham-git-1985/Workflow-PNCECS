@@ -14,7 +14,10 @@ from models import (
     HRLeaveType,
     User,
 )
-from workflow.attendance_reports import build_actual_attendance_report
+from workflow.attendance_reports import (
+    REPORT_HIDDEN_GROUP_KEY,
+    build_actual_attendance_report,
+)
 
 
 class ActualAttendancePrintReportTests(unittest.TestCase):
@@ -129,6 +132,33 @@ class ActualAttendancePrintReportTests(unittest.TestCase):
         )
         self.assertEqual(relations["days"][0]["entries"][0]["status"], "PRESENT")
         self.assertEqual(report["display_total_counts"][0], 3)
+
+    def test_print_report_excludes_people_marked_hidden(self):
+        report_day = date(2026, 12, 13)
+        visible = self._add_user("Visible Employee")
+        hidden = self._add_user("Hidden Employee")
+        self._add_plan(visible, report_day)
+        self._add_plan(hidden, report_day)
+        db.session.add_all(
+            [
+                AttendanceReportAssignment(user_id=visible.id, group_key="secretariat"),
+                AttendanceReportAssignment(user_id=hidden.id, group_key=REPORT_HIDDEN_GROUP_KEY),
+            ]
+        )
+        db.session.commit()
+
+        report = build_actual_attendance_report(
+            report_day.isoformat(),
+            today=date(2026, 12, 14),
+        )
+        summary = report["display_day_summaries"][0]
+        self.assertEqual(summary["expected"], 1)
+        self.assertEqual(summary["absent"], 1)
+        self.assertFalse(any("Hidden Employee" in item["name"] for item in summary["mismatches"]))
+        secretariat = next(
+            group for group in report["display_groups"] if group["key"] == "secretariat"
+        )
+        self.assertEqual(secretariat["days"][0]["names"], ["Visible Employee"])
 
 
 if __name__ == "__main__":

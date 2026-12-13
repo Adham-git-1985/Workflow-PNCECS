@@ -38,7 +38,12 @@
                 {% if user.email %}<div class="small text-muted">{{ user.email }}</div>{% endif %}
               </td>
               <td>
-                <select class="form-select" name="groups_{{ user.id }}" multiple size="4" aria-label="فئات {{ user.employee_file.full_name_quad if user.employee_file else user.email }}">
+                {% set is_hidden = report_hidden_key in selected_groups %}
+                <div class="form-check mb-2">
+                  <input class="form-check-input" type="checkbox" name="hide_{{ user.id }}" value="1" id="hide-report-{{ user.id }}" data-report-hide-toggle {% if is_hidden %}checked{% endif %}>
+                  <label class="form-check-label fw-semibold" for="hide-report-{{ user.id }}">عدم إظهار في التقرير</label>
+                </div>
+                <select class="form-select" name="groups_{{ user.id }}" multiple size="4" aria-label="فئات {{ user.employee_file.full_name_quad if user.employee_file else user.email }}" data-report-groups-select {% if is_hidden %}disabled{% endif %}>
                   {% for number, group in report_groups %}
                   <option value="{{ number }}" {% if number in selected_groups %}selected{% endif %}>{{ loop.index }}- {{ group }}</option>
                   {% endfor %}
@@ -69,6 +74,20 @@
       const query = (input.value || '').trim().toLowerCase();
       rows.forEach(function (row) {
         row.hidden = query && !(row.dataset.search || '').includes(query);
+      });
+    });
+
+    document.querySelectorAll('[data-person-row]').forEach(function (row) {
+      const hideToggle = row.querySelector('[data-report-hide-toggle]');
+      const groupsSelect = row.querySelector('[data-report-groups-select]');
+      if (!hideToggle || !groupsSelect) return;
+      hideToggle.addEventListener('change', function () {
+        groupsSelect.disabled = hideToggle.checked;
+        if (hideToggle.checked) {
+          Array.from(groupsSelect.options).forEach(function (option) {
+            option.selected = false;
+          });
+        }
       });
     });
   })();
