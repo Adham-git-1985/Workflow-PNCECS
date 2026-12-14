@@ -4010,6 +4010,98 @@ class HRAttendanceScheduleDay(db.Model):
     )
 
 
+class HRAttendanceScheduleChangeRequest(db.Model):
+    """Snapshot for the standalone workflow that changes an employee schedule.
+
+    The current schedule is copied into JSON for an immutable comparison.  A
+    requested schedule is kept here while the workflow is pending; an actual
+    ``HRAttendanceSchedulePlan`` is created only after the final approval.
+    """
+
+    __tablename__ = "hr_attendance_schedule_change_request"
+
+    id = db.Column(db.Integer, primary_key=True)
+    workflow_request_id = db.Column(
+        db.Integer,
+        db.ForeignKey("workflow_request.id"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    employee_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    source_plan_id = db.Column(
+        db.Integer,
+        db.ForeignKey("hr_attendance_schedule_plan.id"),
+        nullable=True,
+        index=True,
+    )
+    period_start = db.Column(db.String(10), nullable=False, index=True)
+    period_end = db.Column(db.String(10), nullable=False, index=True)
+    change_scope = db.Column(db.String(16), nullable=False, default="PERMANENT", index=True)
+    reason = db.Column(db.Text, nullable=False)
+    current_schedule_json = db.Column(db.Text, nullable=False)
+    requested_schedule_json = db.Column(db.Text, nullable=False)
+    comparison_text = db.Column(db.Text, nullable=False)
+
+    # Freeze the concrete approval chain at submission time for auditability.
+    manager_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    general_director_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    hr_approver_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    secretary_general_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+
+    status = db.Column(db.String(20), nullable=False, default="PENDING", index=True)
+    applied_plan_id = db.Column(
+        db.Integer,
+        db.ForeignKey("hr_attendance_schedule_plan.id"),
+        nullable=True,
+        index=True,
+    )
+    activated_at = db.Column(db.DateTime, nullable=True)
+    activated_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+    rejected_at = db.Column(db.DateTime, nullable=True)
+    rejected_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    workflow_request = db.relationship(
+        "WorkflowRequest",
+        backref=db.backref("attendance_schedule_change_request", uselist=False),
+        foreign_keys=[workflow_request_id],
+    )
+    employee = db.relationship("User", foreign_keys=[employee_id], lazy="joined")
+    source_plan = db.relationship(
+        "HRAttendanceSchedulePlan",
+        foreign_keys=[source_plan_id],
+        lazy="joined",
+    )
+    applied_plan = db.relationship(
+        "HRAttendanceSchedulePlan",
+        foreign_keys=[applied_plan_id],
+        lazy="joined",
+    )
+    manager = db.relationship("User", foreign_keys=[manager_user_id], lazy="joined")
+    general_director = db.relationship("User", foreign_keys=[general_director_user_id], lazy="joined")
+    hr_approver = db.relationship("User", foreign_keys=[hr_approver_user_id], lazy="joined")
+    secretary_general = db.relationship("User", foreign_keys=[secretary_general_user_id], lazy="joined")
+    activated_by = db.relationship("User", foreign_keys=[activated_by_id], lazy="joined")
+    rejected_by = db.relationship("User", foreign_keys=[rejected_by_id], lazy="joined")
+
+    __table_args__ = (
+        db.Index(
+            "ix_hr_att_schedule_change_status_period",
+            "status",
+            "period_start",
+            "id",
+        ),
+        db.Index(
+            "ix_hr_att_schedule_change_employee_status",
+            "employee_id",
+            "status",
+            "updated_at",
+        ),
+    )
+
+
 class WorkPolicy(db.Model):
     """Work policies control *days* and *place* rules.
 
@@ -4780,6 +4872,12 @@ class HRAttendanceDelayRequest(db.Model):
     employee = db.relationship("User", foreign_keys=[employee_id], lazy="joined")
     initiated_by = db.relationship("User", foreign_keys=[initiated_by_id], lazy="joined")
     current_assignee = db.relationship("User", foreign_keys=[current_assignee_id], lazy="joined")
+    delay_assignments = db.relationship(
+        "HRAttendanceDelayAssignment",
+        back_populates="case",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
     secretary_general_action_by = db.relationship(
         "User",
         foreign_keys=[secretary_general_action_by_id],
@@ -4827,6 +4925,53 @@ class HRAttendanceDelayRequest(db.Model):
         except Exception:
             value = {}
         return value if isinstance(value, dict) else {}
+
+
+class HRAttendanceDelayAssignment(db.Model):
+    """One Secretary-General assignment in one delay-notice round.
+
+    ``HRAttendanceDelayRequest.current_assignee_id`` is retained as a
+    compatibility pointer for older reports.  This table is the authoritative
+    record when the Secretary-General directs a request to several people or
+    sends it through more than one round of responses.
+    """
+
+    __tablename__ = "hr_attendance_delay_assignment"
+
+    id = db.Column(db.Integer, primary_key=True)
+    case_id = db.Column(
+        db.Integer,
+        db.ForeignKey("hr_attendance_delay_request.id"),
+        nullable=False,
+        index=True,
+    )
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    assigned_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    round_no = db.Column(db.Integer, nullable=False, default=1, server_default="1", index=True)
+    status = db.Column(db.String(20), nullable=False, default="PENDING", server_default="PENDING", index=True)
+    assignment_note = db.Column(db.Text, nullable=True)
+    response_note = db.Column(db.Text, nullable=True)
+    assigned_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
+    responded_at = db.Column(db.DateTime, nullable=True, index=True)
+
+    case = db.relationship("HRAttendanceDelayRequest", back_populates="delay_assignments")
+    user = db.relationship("User", foreign_keys=[user_id], lazy="joined")
+    assigned_by = db.relationship("User", foreign_keys=[assigned_by_id], lazy="joined")
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "case_id",
+            "round_no",
+            "user_id",
+            name="uq_hr_attendance_delay_assignment_round_user",
+        ),
+        db.Index(
+            "ix_hr_attendance_delay_assignment_case_round_status",
+            "case_id",
+            "round_no",
+            "status",
+        ),
+    )
 
 
 class HRAttendanceHRRecommendation(db.Model):

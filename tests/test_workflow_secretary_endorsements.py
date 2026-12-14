@@ -285,6 +285,23 @@ class WorkflowSecretaryEndorsementTests(unittest.TestCase):
         self.assertTrue(added.is_active)
         self.assertEqual(added.created_by_id, self.admin.id)
 
+        with self.app.test_request_context(
+            "/workflow/endorsements/manage",
+            method="POST",
+            data={
+                "action": "EDIT",
+                "endorsement_id": str(added.id),
+                "endorsement_text": "للتحويل والمتابعة",
+                "endorsement_audience": ENDORSEMENT_AUDIENCE_EMPLOYEE,
+                "request_id": str(self.request_row.id),
+            },
+        ), patch("workflow.routes.current_user", self.admin):
+            response = manage()
+
+        db.session.refresh(added)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(added.text, "للتحويل والمتابعة")
+
         # The administrator may manage the same wording in the independent
         # Secretary-General list without affecting the employee list.
         with self.app.test_request_context(

@@ -244,6 +244,7 @@ from models import (
     HRLeaveGradeEntitlement,
     AttendanceDailySummary,
     HRAttendanceDelayRequest,
+    HRAttendanceDelayAssignment,
     HRAttendanceHRRecommendation,
     HRAttendanceEmailReportDelivery,
     SystemSetting,
@@ -13375,6 +13376,57 @@ def _attendance_delay_case_is_secretary(case, user_id: int | None = None) -> boo
     return actor_id in attendance_delay_secretary_user_ids()
 
 
+def _attendance_delay_assignment_rows(case, *, round_no: int | None = None):
+    """Load standalone delay assignments in stable display order."""
+    query = HRAttendanceDelayAssignment.query.filter_by(case_id=case.id)
+    if round_no is not None:
+        query = query.filter_by(round_no=int(round_no))
+    return query.order_by(
+        HRAttendanceDelayAssignment.round_no.asc(),
+        HRAttendanceDelayAssignment.assigned_at.asc(),
+        HRAttendanceDelayAssignment.id.asc(),
+    ).all()
+
+
+def _attendance_delay_current_round(case) -> int:
+    value = (
+        db.session.query(func.max(HRAttendanceDelayAssignment.round_no))
+        .filter(HRAttendanceDelayAssignment.case_id == case.id)
+        .scalar()
+    )
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _attendance_delay_note_with_endorsements(note: str, endorsement_ids) -> str | None:
+    """Compose selected Secretary-General endorsements with free text."""
+    note = (note or "").strip()
+    endorsement_ids = [value for value in (endorsement_ids or []) if str(value or "").strip()]
+    if not endorsement_ids:
+        return note or None
+
+    try:
+        from workflow.routes import (
+            ENDORSEMENT_AUDIENCE_SECRETARY,
+            _quick_endorsement_notes,
+        )
+
+        endorsement_notes = _quick_endorsement_notes(
+            endorsement_ids,
+            ENDORSEMENT_AUDIENCE_SECRETARY,
+        )
+    except Exception:
+        endorsement_notes = None
+    if endorsement_notes is None:
+        raise ValueError("تأشيرة الأمين العام المحددة غير متاحة")
+    parts = [text.strip() for text in endorsement_notes if (text or "").strip()]
+    if note:
+        parts.append(note)
+    return "\n".join(parts).strip() or None
+
+
 def _attendance_delay_case_can_view(case) -> bool:
     try:
         actor_id = int(current_user.id)
@@ -13391,6 +13443,16 @@ def _attendance_delay_case_can_view(case) -> bool:
         )
         if value
     }
+    try:
+        participant_ids.update(
+            int(assignment.user_id)
+            for assignment in getattr(case, "delay_assignments", ())
+            if getattr(assignment, "user_id", None)
+        )
+    except Exception:
+        # Keep old installations readable while the runtime table is being
+        # created, and let the broad HR/super-admin gate below decide access.
+        pass
     if actor_id in participant_ids or _attendance_delay_case_is_secretary(case, actor_id):
         return True
     return _attendance_delay_access_allowed()
@@ -13489,6 +13551,54 @@ def hr_attendance_delay_case(case_id):
     )
     payload = case.response_payload()
     status = (getattr(case, "case_status", None) or ATTENDANCE_DELAY_CASE_PENDING_EMPLOYEE).upper()
+    assignments = _attendance_delay_assignment_rows(case)
+    current_round = _attendance_delay_current_round(case)
+    current_round_assignments = (
+        [row for row in assignments if int(row.round_no or 0) == current_round]
+        if current_round
+        else []
+    )
+    pending_assignments = [
+        row
+        for row in assignments
+        if (getattr(row, "status", "") or "").upper() == "PENDING"
+    ]
+    pending_my_assignment = next(
+        (
+            row
+            for row in pending_assignments
+            if int(getattr(row, "user_id", 0) or 0) == int(current_user.id)
+        ),
+        None,
+    )
+    try:
+        from workflow.routes import (
+            _can_manage_quick_endorsements,
+            _can_use_secretary_endorsements,
+            _get_secretary_endorsements,
+        )
+        can_use_secretary_endorsements = _can_use_secretary_endorsements(current_user)
+        can_manage_quick_endorsements = _can_manage_quick_endorsements(current_user)
+        secretary_endorsements = (
+            _get_secretary_endorsements(
+                seed_defaults=can_manage_quick_endorsements,
+                seeded_by=current_user,
+            )
+            if can_use_secretary_endorsements or can_manage_quick_endorsements
+            else []
+        )
+    except Exception:
+        can_use_secretary_endorsements = False
+        can_manage_quick_endorsements = False
+        secretary_endorsements = []
+    chat_enabled = "chats.open_workflow_chat" in current_app.view_functions
+    can_chat = bool(
+        chat_enabled
+        and (
+            current_user.has_perm("CHAT_ACCESS")
+            or int(current_user.id) in attendance_delay_participant_user_ids(req_row)
+        )
+    )
     return render_template(
         'portal/hr/attendance_delay_case.html',
         case=case,
@@ -13499,6 +13609,15 @@ def hr_attendance_delay_case(case_id):
         stage_label=attendance_delay_case_stage_label(status),
         attachments=attachments,
         audit_rows=audit_rows,
+        assignments=assignments,
+        current_round=current_round,
+        current_round_assignments=current_round_assignments,
+        pending_assignments=pending_assignments,
+        secretary_endorsements=secretary_endorsements,
+        can_use_secretary_endorsements=can_use_secretary_endorsements,
+        can_manage_quick_endorsements=can_manage_quick_endorsements,
+        chat_enabled=chat_enabled,
+        can_chat=can_chat,
         secretary_ids=attendance_delay_secretary_user_ids(),
         admin_finance_users=attendance_delay_admin_finance_users(),
         can_employee=(
@@ -13507,7 +13626,8 @@ def hr_attendance_delay_case(case_id):
         ),
         can_secretary=_attendance_delay_case_is_secretary(case),
         can_assignee=(
-            int(getattr(case, "current_assignee_id", 0) or 0) == int(current_user.id)
+            pending_my_assignment is not None
+            or int(getattr(case, "current_assignee_id", 0) or 0) == int(current_user.id)
             or _is_super_admin()
         ),
         can_hr=_attendance_delay_access_allowed(),
@@ -13935,7 +14055,7 @@ def hr_attendance_delay_respond(case_id):
 @portal_bp.route('/hr/attendance/delay/<int:case_id>/secretary-action', methods=['POST'])
 @login_required
 def hr_attendance_delay_secretary_action(case_id):
-    """Finish a notice or assign it to one Administrative/Financial employee."""
+    """Finish a notice or assign it to one or more Administrative/Financial employees."""
     case = HRAttendanceDelayRequest.query.get_or_404(case_id)
     req_row = case.workflow_request
     if WorkflowInstance.query.filter_by(request_id=req_row.id).first():
@@ -13943,25 +14063,69 @@ def hr_attendance_delay_secretary_action(case_id):
     if not _attendance_delay_case_is_secretary(case):
         abort(403)
     status = (getattr(case, "case_status", None) or "").upper()
-    if status not in {ATTENDANCE_DELAY_CASE_PENDING_SECRETARY, ATTENDANCE_DELAY_CASE_RETURNED_SECRETARY}:
+    if status not in {
+        ATTENDANCE_DELAY_CASE_PENDING_SECRETARY,
+        ATTENDANCE_DELAY_CASE_ASSIGNED_ADMIN_FINANCE,
+        ATTENDANCE_DELAY_CASE_RETURNED_SECRETARY,
+    }:
         flash("لا توجد معاملة بانتظار إجراء الأمين العام.", "warning")
         return redirect(url_for('portal.hr_attendance_delay_case', case_id=case.id))
 
     action = (request.form.get("action") or "").strip().upper()
-    note = (request.form.get("note") or "").strip()
+    raw_note = (request.form.get("note") or "").strip()
+    try:
+        note = _attendance_delay_note_with_endorsements(
+            raw_note,
+            request.form.getlist("endorsement_ids"),
+        )
+    except ValueError as exc:
+        flash(str(exc), "warning")
+        return redirect(url_for('portal.hr_attendance_delay_case', case_id=case.id))
     now = datetime.utcnow()
     old_status = status
     try:
         if action == "ASSIGN":
-            assignee_raw = (request.form.get("assignee_id") or "").strip()
-            if not assignee_raw.isdigit() or int(assignee_raw) not in set(attendance_delay_admin_finance_user_ids()):
+            submitted_assignee_ids = request.form.getlist("assignee_ids")
+            # Keep the old one-person form/API working for existing clients.
+            if not submitted_assignee_ids:
+                legacy_assignee_id = (request.form.get("assignee_id") or "").strip()
+                if legacy_assignee_id:
+                    submitted_assignee_ids = [legacy_assignee_id]
+            assignee_ids = []
+            for raw_id in submitted_assignee_ids:
+                try:
+                    user_id = int(raw_id)
+                except (TypeError, ValueError):
+                    continue
+                if user_id > 0 and user_id not in assignee_ids:
+                    assignee_ids.append(user_id)
+            eligible_ids = set(attendance_delay_admin_finance_user_ids())
+            if not assignee_ids or not set(assignee_ids).issubset(eligible_ids):
                 flash("اختر موظفاً صالحاً من الشؤون الإدارية والمالية.", "warning")
                 return redirect(url_for('portal.hr_attendance_delay_case', case_id=case.id))
-            assignee = User.query.get(int(assignee_raw))
-            if not assignee:
+            assignees = (
+                User.query
+                .filter(User.id.in_(assignee_ids))
+                .all()
+            )
+            assignees_by_id = {int(user.id): user for user in assignees}
+            if len(assignees_by_id) != len(assignee_ids):
                 flash("تعذر العثور على الموظف المحدد.", "warning")
                 return redirect(url_for('portal.hr_attendance_delay_case', case_id=case.id))
-            case.current_assignee_id = assignee.id
+            round_no = _attendance_delay_current_round(case) + 1
+            db.session.add_all(
+                HRAttendanceDelayAssignment(
+                    case_id=case.id,
+                    user_id=user_id,
+                    assigned_by_id=current_user.id,
+                    round_no=round_no,
+                    status="PENDING",
+                    assignment_note=note,
+                    assigned_at=now,
+                )
+                for user_id in assignee_ids
+            )
+            case.current_assignee_id = assignee_ids[0]
             case.secretary_general_note = note or None
             case.secretary_general_action_at = now
             case.secretary_general_action_by_id = current_user.id
@@ -13973,7 +14137,14 @@ def hr_attendance_delay_secretary_action(case_id):
                 action=ATTENDANCE_DELAY_CASE_ASSIGNED,
                 old_status=old_status,
                 new_status=case.case_status,
-                note=(note or f"تم التكليف إلى {assignee.full_name}").strip(),
+                note=(
+                    note
+                    or "تم التكليف إلى: "
+                    + "، ".join(
+                        assignees_by_id[user_id].full_name
+                        for user_id in assignee_ids
+                    )
+                ).strip(),
                 actor_id=current_user.id,
             )
             archive_delay_workflow_snapshot(req_row, owner_id=current_user.id)
@@ -13984,13 +14155,16 @@ def hr_attendance_delay_secretary_action(case_id):
             notify_attendance_delay_case(
                 case,
                 message,
-                user_ids={int(assignee.id)},
+                user_ids=set(assignee_ids),
                 notification_type=ATTENDANCE_DELAY_CASE_ASSIGNED,
                 actor_id=current_user.id,
-                event_suffix="ASSIGNED",
+                event_suffix=f"ASSIGNED_ROUND_{round_no}",
             )
-            flash("تمت إعادة إرسال المعاملة إلى الموظف المحدد في الشؤون الإدارية والمالية.", "success")
+            flash("تمت إعادة إرسال المعاملة إلى الأشخاص المحددين في الشؤون الإدارية والمالية.", "success")
         elif action == "CLOSE":
+            for assignment in _attendance_delay_assignment_rows(case):
+                if (getattr(assignment, "status", "") or "").upper() == "PENDING":
+                    assignment.status = "CANCELLED"
             case.current_assignee_id = None
             case.secretary_general_note = note or None
             case.secretary_general_action_at = now
@@ -14036,20 +14210,62 @@ def hr_attendance_delay_secretary_action(case_id):
 @portal_bp.route('/hr/attendance/delay/<int:case_id>/administrative-action', methods=['POST'])
 @login_required
 def hr_attendance_delay_administrative_action(case_id):
-    """Record the selected employee's action and return the case to SG."""
+    """Record one assigned person's response and return the case when the round is complete."""
     case = HRAttendanceDelayRequest.query.get_or_404(case_id)
     req_row = case.workflow_request
     if WorkflowInstance.query.filter_by(request_id=req_row.id).first():
         return redirect(url_for('workflow.view_request', request_id=req_row.id))
-    if (
-        not _is_super_admin()
-        and int(getattr(case, "current_assignee_id", 0) or 0) != int(current_user.id)
-    ):
-        abort(403)
     status = (getattr(case, "case_status", None) or "").upper()
     if status != ATTENDANCE_DELAY_CASE_ASSIGNED_ADMIN_FINANCE:
         flash("لا توجد معاملة بانتظار إجراءك.", "warning")
         return redirect(url_for('portal.hr_attendance_delay_case', case_id=case.id))
+
+    current_round = _attendance_delay_current_round(case)
+    all_assignments = _attendance_delay_assignment_rows(case)
+    round_assignments = (
+        [
+            row for row in all_assignments
+            if int(getattr(row, "round_no", 0) or 0) == current_round
+        ]
+        if current_round
+        else []
+    )
+    pending_assignments = [
+        row
+        for row in all_assignments
+        if (getattr(row, "status", "") or "").upper() == "PENDING"
+    ]
+    assignment = None
+    if round_assignments:
+        submitted_assignment_id = request.form.get("assignment_id", type=int)
+        if submitted_assignment_id:
+            assignment = next(
+                (
+                    row for row in pending_assignments
+                    if int(row.id) == int(submitted_assignment_id)
+                ),
+                None,
+            )
+            if not assignment and _is_super_admin():
+                abort(403)
+        if assignment is None and _is_super_admin() and pending_assignments:
+            assignment = pending_assignments[0]
+        if assignment is None:
+            assignment = next(
+                (
+                    row for row in pending_assignments
+                    if int(getattr(row, "user_id", 0) or 0) == int(current_user.id)
+                ),
+                None,
+            )
+        if assignment is None:
+            abort(403)
+    elif (
+        not _is_super_admin()
+        and int(getattr(case, "current_assignee_id", 0) or 0) != int(current_user.id)
+    ):
+        abort(403)
+
     note = (request.form.get("note") or "").strip()
     if not note:
         flash("بيان الإجراء الإداري مطلوب.", "warning")
@@ -14057,38 +14273,90 @@ def hr_attendance_delay_administrative_action(case_id):
     old_status = status
     now = datetime.utcnow()
     try:
-        case.administrative_action_note = note
+        if assignment is not None:
+            assignment.status = "RESPONDED"
+            assignment.response_note = note
+            assignment.responded_at = now
+            response_lines = [
+                (
+                    f"{getattr(row.user, 'full_name', row.user_id)}: "
+                    f"{(row.response_note or '').strip()}"
+                )
+                for row in all_assignments
+                if (getattr(row, "status", "") or "").upper() == "RESPONDED"
+                and (row.response_note or "").strip()
+            ]
+            case.administrative_action_note = "\n".join(response_lines) or note
+            pending_assignments = [
+                row
+                for row in all_assignments
+                if (getattr(row, "status", "") or "").upper() == "PENDING"
+            ]
+            all_assignments_responded = not pending_assignments
+        else:
+            # Compatibility for a legacy standalone row created before the
+            # assignment-round table existed.
+            all_assignments_responded = True
+            case.administrative_action_note = note
+
         case.administrative_action_at = now
         case.administrative_action_by_id = current_user.id
-        case.current_assignee_id = None
-        case.case_status = ATTENDANCE_DELAY_CASE_RETURNED_SECRETARY
+        case.current_assignee_id = (
+            pending_assignments[0].user_id
+            if pending_assignments
+            else None
+        )
+        case.case_status = (
+            ATTENDANCE_DELAY_CASE_RETURNED_SECRETARY
+            if all_assignments_responded
+            else ATTENDANCE_DELAY_CASE_ASSIGNED_ADMIN_FINANCE
+        )
         req_row.status = "IN_PROGRESS"
-        req_row.current_role = "ATTENDANCE_DELAY_SECRETARY_GENERAL"
+        req_row.current_role = (
+            "ATTENDANCE_DELAY_SECRETARY_GENERAL"
+            if all_assignments_responded
+            else "ATTENDANCE_DELAY_ADMIN_FINANCE"
+        )
         _attendance_delay_case_audit(
             case,
             action=ATTENDANCE_DELAY_CASE_ADMIN_ACTION,
             old_status=old_status,
             new_status=case.case_status,
-            note=note,
+            note=(
+                f"{getattr(assignment.user, 'full_name', current_user.full_name)}: "
+                if assignment is not None
+                else ""
+            ) + note,
             actor_id=current_user.id,
         )
         archive_delay_workflow_snapshot(req_row, owner_id=current_user.id)
         secretary_ids = attendance_delay_secretary_user_ids()
+        if all_assignments_responded:
+            secretary_message = (
+                f"اكتملت ردود المكلّفين بشأن تبرير التأخير #{case.id}، "
+                "والمعاملة عادت إلى الأمين العام لاتخاذ الإجراء النهائي."
+            )
+            flash_message = "تم حفظ الإجراء وإعادة المعاملة إلى الأمين العام."
+        else:
+            secretary_message = (
+                f"تم تسجيل رد أحد المكلّفين بشأن تبرير التأخير #{case.id}، "
+                "وما زالت المعاملة بانتظار بقية الردود."
+            )
+            flash_message = "تم حفظ ردك، وتبقى المعاملة بانتظار بقية المكلّفين."
         notify_attendance_delay_case(
             case,
-            (
-                f"تم تسجيل الإجراء الإداري بشأن تبرير التأخير #{case.id}، "
-                "والمعاملة عادت إلى الأمين العام لاتخاذ الإجراء النهائي."
-            ),
+            secretary_message,
             user_ids=secretary_ids,
             notification_type=ATTENDANCE_DELAY_CASE_ADMIN_ACTION,
             actor_id=current_user.id,
-            event_suffix="ADMIN_ACTION",
+            event_suffix=(
+                f"ADMIN_ACTION_{getattr(assignment, 'id', current_user.id)}"
+            ),
         )
         db.session.add(case)
         db.session.add(req_row)
         db.session.commit()
-        flash("تم حفظ الإجراء وإعادة المعاملة إلى الأمين العام.", "success")
+        flash(flash_message, "success")
     except Exception:
         db.session.rollback()
         current_app.logger.exception("Failed to submit administrative attendance delay action")

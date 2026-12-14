@@ -10,13 +10,17 @@ from flask_wtf.csrf import generate_csrf
 
 from extensions import db
 from assistant import assistant_bp
+from chats import chats_bp
 from models import (
     AttendanceDailySummary,
     ArchivedFile,
+    ChatConversation,
+    HRAttendanceDelayAssignment,
     EmployeeFile,
     HRAttendanceDelayRequest,
     Notification,
     User,
+    WorkflowQuickEndorsement,
     WorkflowInstance,
 )
 from portal import portal_bp
@@ -56,6 +60,7 @@ class AttendanceDelayNoticeFlowTests(unittest.TestCase):
 
         cls.app.register_blueprint(workflow_bp)
         cls.app.register_blueprint(portal_bp)
+        cls.app.register_blueprint(chats_bp)
         cls.app.register_blueprint(users_bp)
         cls.app.register_blueprint(assistant_bp)
         cls.context = cls.app.app_context()
@@ -232,6 +237,147 @@ class AttendanceDelayNoticeFlowTests(unittest.TestCase):
         self.assertEqual(closed.status_code, 302)
         db.session.refresh(case)
         self.assertEqual(case.case_status, "CLOSED")
+
+    def test_secretary_can_use_endorsement_and_route_multiple_people_in_rounds(self):
+        second_assignee = User(
+            email="notice-assignee-2@example.test",
+            name="Notice Administrative Employee 2",
+            password_hash="x",
+            role="EMPLOYEE",
+            job_title="موظف الشؤون الإدارية والمالية",
+        )
+        db.session.add(second_assignee)
+        db.session.commit()
+
+        self._login(self.admin)
+        self.client.post(
+            f"/portal/hr/reports/attendance/delay/{self.summary.id}/start",
+        )
+        case = HRAttendanceDelayRequest.query.one()
+        self._login(self.employee)
+        self.client.post(
+            f"/portal/hr/reports/attendance/delay/{case.id}/respond",
+            data={"reason": "سبب متعدد المكلّفين", "has_document": "NO"},
+        )
+
+        # Opening the SG page seeds the shared prepared list and exposes it to
+        # the standalone response screen.
+        self._login(self.secretary)
+        self.client.get(f"/portal/hr/attendance/delay/{case.id}")
+        endorsement = WorkflowQuickEndorsement.query.filter_by(
+            audience="SECRETARY",
+            is_active=True,
+        ).first()
+        self.assertIsNotNone(endorsement)
+        self.client.post(
+            f"/portal/hr/attendance/delay/{case.id}/secretary-action",
+            data={
+                "action": "ASSIGN",
+                "assignee_ids": [str(self.assignee.id), str(second_assignee.id)],
+                "endorsement_ids": [str(endorsement.id)],
+                "note": "يرجى الرد كلٌ من جهته",
+            },
+        )
+        db.session.refresh(case)
+        self.assertEqual(case.case_status, "ASSIGNED_ADMIN_FINANCE")
+        self.assertIn(endorsement.text, case.secretary_general_note)
+        assignments = HRAttendanceDelayAssignment.query.filter_by(case_id=case.id).all()
+        self.assertEqual({row.user_id for row in assignments}, {self.assignee.id, second_assignee.id})
+
+        self._login(self.assignee)
+        self.client.post(
+            f"/portal/hr/attendance/delay/{case.id}/administrative-action",
+            data={"note": "رد الشخص الأول"},
+        )
+        db.session.refresh(case)
+        self.assertEqual(case.case_status, "ASSIGNED_ADMIN_FINANCE")
+        self.assertEqual(
+            HRAttendanceDelayAssignment.query.filter_by(
+                case_id=case.id,
+                user_id=self.assignee.id,
+            ).one().status,
+            "RESPONDED",
+        )
+
+        self._login(second_assignee)
+        self.client.post(
+            f"/portal/hr/attendance/delay/{case.id}/administrative-action",
+            data={"note": "رد الشخص الثاني"},
+        )
+        db.session.refresh(case)
+        self.assertEqual(case.case_status, "RETURNED_TO_SECRETARY_GENERAL")
+        self.assertIn("رد الشخص الأول", case.administrative_action_note)
+        self.assertIn("رد الشخص الثاني", case.administrative_action_note)
+
+        # A later SG instruction creates a new round without overwriting the
+        # history of the first one.
+        self._login(self.secretary)
+        self.client.post(
+            f"/portal/hr/attendance/delay/{case.id}/secretary-action",
+            data={
+                "action": "ASSIGN",
+                "assignee_ids": [str(self.assignee.id)],
+                "note": "يرجى متابعة نقطة إضافية",
+            },
+        )
+        rounds = {
+            row.round_no
+            for row in HRAttendanceDelayAssignment.query.filter_by(case_id=case.id).all()
+        }
+        self.assertEqual(rounds, {1, 2})
+
+    def test_delay_path_participant_can_open_and_reply_in_protected_chat(self):
+        outsider = User(
+            email="notice-outsider@example.test",
+            name="Notice Outsider",
+            password_hash="x",
+            role="EMPLOYEE",
+        )
+        db.session.add(outsider)
+        db.session.commit()
+
+        self._login(self.admin)
+        self.client.post(
+            f"/portal/hr/reports/attendance/delay/{self.summary.id}/start",
+        )
+        case = HRAttendanceDelayRequest.query.one()
+        self._login(self.employee)
+        self.client.post(
+            f"/portal/hr/reports/attendance/delay/{case.id}/respond",
+            data={"reason": "تمهيد للمحادثة", "has_document": "NO"},
+        )
+        self._login(self.secretary)
+        self.client.post(
+            f"/portal/hr/attendance/delay/{case.id}/secretary-action",
+            data={
+                "action": "ASSIGN",
+                "assignee_ids": [str(self.assignee.id)],
+                "note": "يرجى الرد عبر المسار",
+            },
+        )
+
+        # The selected employee has no CHAT_ACCESS permission, but is a
+        # participant in this protected workflow conversation.
+        self._login(self.assignee)
+        opened = self.client.post(
+            f"/chats/workflow/{case.workflow_request_id}/open",
+        )
+        self.assertEqual(opened.status_code, 302)
+        conversation = ChatConversation.query.filter_by(
+            workflow_request_id=case.workflow_request_id,
+            kind="WORKFLOW",
+        ).one()
+        replied = self.client.post(
+            f"/chats/{conversation.id}",
+            data={"body": "رد المكلّف في محادثة المسار"},
+        )
+        self.assertEqual(replied.status_code, 302)
+
+        self._login(outsider)
+        denied = self.client.post(
+            f"/chats/workflow/{case.workflow_request_id}/open",
+        )
+        self.assertEqual(denied.status_code, 403)
 
     def test_detailed_collection_pdf_is_removed_and_summary_remains(self):
         self._login(self.admin)

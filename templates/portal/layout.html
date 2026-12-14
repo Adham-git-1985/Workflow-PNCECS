@@ -602,23 +602,25 @@
               </a>
             </li>
             {% endif %}
-            {% if au.has_perm('HR_EVALUATIONS_MANAGE') %}
+            {% if au.has_perm('HR_EVALUATIONS_MANAGE') and admin_evaluations_url %}
             <li>
-              <a class="dropdown-item" href="{{ url_for('admin.evaluations_index') }}">
+              <a class="dropdown-item" href="{{ admin_evaluations_url }}">
                 <i class="bi bi-star"></i> تقييم الموظفين
               </a>
             </li>
             {% endif %}
-            {% if au.has_perm('AUDIT_DASHBOARD_READ') %}
+            {% set _audit_dashboard_url = portal_optional_url('audit.audit_dashboard') %}
+            {% if au.has_perm('AUDIT_DASHBOARD_READ') and _audit_dashboard_url %}
             <li>
-              <a class="dropdown-item" href="{{ url_for('audit.audit_dashboard') }}">
+              <a class="dropdown-item" href="{{ _audit_dashboard_url }}">
                 <i class="bi bi-clipboard-data"></i> سجل التدقيق
               </a>
             </li>
             {% endif %}
-            {% if au.has_perm('AUDIT_TIMELINE_READ') %}
+            {% set _audit_timeline_url = portal_optional_url('audit.system_timeline') %}
+            {% if au.has_perm('AUDIT_TIMELINE_READ') and _audit_timeline_url %}
             <li>
-              <a class="dropdown-item" href="{{ url_for('audit.system_timeline') }}">
+              <a class="dropdown-item" href="{{ _audit_timeline_url }}">
                 <i class="bi bi-clock"></i> الخط الزمني
               </a>
             </li>

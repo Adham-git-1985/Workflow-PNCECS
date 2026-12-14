@@ -19,6 +19,7 @@ from flask import (
     flash, jsonify, Response, stream_with_context, current_app
 )
 from flask_login import login_required, current_user
+from werkzeug.routing import BuildError
 from reportlab.platypus import (
     SimpleDocTemplate, Paragraph,
     Spacer, Table, TableStyle
@@ -102,6 +103,17 @@ from services.workflow_cycles import (
     WORKFLOW_CYCLE_PREVIOUS_VIEW_ACTION,
     workflow_request_participant_ids,
 )
+from services.attendance_schedule_change_workflow import (
+    SCHEDULE_CHANGE_REQUEST_TYPE,
+    SCHEDULE_CHANGE_TEMPLATE_NAME,
+    build_schedule_change_payload,
+    create_schedule_change_record,
+    add_initial_schedule_change_comment,
+    ensure_schedule_change_workflow_template,
+    is_schedule_change_template,
+    schedule_change_form_context,
+    schedule_change_view_context,
+)
 from services.correspondence_procedure import (
     ACTION_LABELS as CORR_ACTION_LABELS,
     STATUS_LABELS as CORR_STATUS_LABELS,
@@ -158,6 +170,7 @@ from models import (
     Committee,
     CommitteeAssignee,
     HREmployeeAchievement,
+    HRAttendanceScheduleChangeRequest,
 
     OrgUnitManager,
 
@@ -272,6 +285,11 @@ def _predefined_template_steps_data(templates) -> dict[str, list[dict]]:
     """Build concise, readable step summaries for the new-request picker."""
     template_ids = [int(template.id) for template in (templates or []) if template.id]
     result = {str(template_id): [] for template_id in template_ids}
+    template_names = {
+        int(template.id): (template.name or "")
+        for template in (templates or [])
+        if template.id
+    }
     if not template_ids:
         return result
 
@@ -320,7 +338,14 @@ def _predefined_template_steps_data(templates) -> dict[str, list[dict]]:
     for step in steps:
         kind = (getattr(step, "approver_kind", "") or "").strip().upper()
         label = "وجهة غير محددة"
-        if kind == "USER":
+        if template_names.get(int(step.template_id)) == SCHEDULE_CHANGE_TEMPLATE_NAME:
+            label = {
+                1: "المدير المباشر",
+                2: "المدير العام",
+                3: "الشؤون البشرية",
+                4: "الأمين العام",
+            }.get(int(step.step_order), "معتمد المسار")
+        elif kind == "USER":
             user = users_map.get(int(step.approver_user_id or 0))
             label = user.full_name if user else f"مستخدم #{step.approver_user_id}"
         elif kind == "ROLE":
@@ -493,12 +518,15 @@ def _can_use_quick_endorsements(user: User | None) -> bool:
 
 
 def _can_manage_quick_endorsements(user: User | None) -> bool:
-    """Only Admin and Super Admin may create, restore, or remove templates."""
+    """Allow the Secretary-General and administrators to maintain shared lists."""
     if not user:
         return False
     try:
-        # User.has_role("ADMIN") intentionally includes SUPER_ADMIN.
-        return bool(user.has_role("ADMIN"))
+        # User.has_role("ADMIN") intentionally includes SUPER_ADMIN.  The
+        # Secretary-General owns the list used on the delay-justification
+        # response screen, so the same account may add, edit, restore, or
+        # remove its prepared endorsements.
+        return bool(user.has_role("ADMIN") or _can_use_secretary_endorsements(user))
     except Exception:
         return False
 
@@ -629,7 +657,20 @@ def _employee_endorsement_notes(
     )
 
 
-def _endorsement_redirect(request_id: str | int | None):
+def _endorsement_redirect(
+    request_id: str | int | None,
+    delay_case_id: str | int | None = None,
+):
+    if delay_case_id is not None:
+        try:
+            return redirect(
+                url_for(
+                    "portal.hr_attendance_delay_case",
+                    case_id=int(delay_case_id),
+                )
+            )
+        except (TypeError, ValueError, BuildError):
+            pass
     try:
         return redirect(url_for("workflow.view_request", request_id=int(request_id)))
     except (TypeError, ValueError):
@@ -4136,6 +4177,22 @@ def _user_can_view_request(user, req: WorkflowRequest) -> bool:
     if user.has_role("SUPER_ADMIN"):
         return True
 
+    try:
+        user_id = int(user.id)
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+    # Standalone attendance-delay notices do not create a WorkflowInstance,
+    # but they are still protected workflow requests.  Resolve their frozen
+    # participants before the generic instance-only branch so the configured
+    # Secretary-General, assigned responders, employee, and initiator can all
+    # open the linked conversation.
+    try:
+        if user_id in attendance_delay_participant_user_ids(req):
+            return True
+    except Exception:
+        pass
+
     inst = WorkflowInstance.query.filter_by(request_id=req.id).first()
     if not inst:
         return False
@@ -4202,7 +4259,7 @@ def _user_can_view_request(user, req: WorkflowRequest) -> bool:
     # reachable by all parties in the path.  The employee remains a viewer,
     # but the reopen helper applies the separate employee exception.
     try:
-        if user_id in attendance_delay_participant_user_ids(req):
+        if int(user.id) in attendance_delay_participant_user_ids(req):
             return True
     except Exception:
         pass
@@ -4816,6 +4873,26 @@ def new_request():
         1,
         int(current_app.config.get("CORR_INTAKE_MAX_BYTES", 25 * 1024 * 1024)),
     )
+    # The schedule-change route is a separate predefined workflow.  Seed only
+    # this new entry here so the existing attendance-schedule screens keep
+    # their current lifecycle untouched.
+    schedule_change_template = None
+    try:
+        schedule_change_template = ensure_schedule_change_workflow_template()
+        if request.method == "GET":
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("Unable to ensure attendance schedule change workflow template")
+
+    schedule_change_form = None
+    try:
+        schedule_change_form = schedule_change_form_context(working_user)
+    except Exception:
+        current_app.logger.exception(
+            "Unable to build attendance schedule change form for user %s",
+            getattr(working_user, "id", None),
+        )
     # load request types (may be empty)
     request_types = (
         RequestType.query
@@ -4876,13 +4953,6 @@ def new_request():
         if route_mode not in {"PREDEFINED", "DYNAMIC"}:
             route_mode = "PREDEFINED"
 
-        if not request_type_name:
-            flash("يرجى كتابة نوع الطلب.", "danger")
-            return redirect(request.url)
-        if len(request_type_name) > 200:
-            flash("نوع الطلب يجب ألا يتجاوز 200 حرف.", "danger")
-            return redirect(request.url)
-
         parent_request = None
         link_old_workflow = (request.form.get("link_old_workflow") or "").strip().lower() in {
             "1", "true", "on", "yes"
@@ -4918,6 +4988,7 @@ def new_request():
         # Route selection is independent from the user-entered request type.
         template = None
         dynamic_path = None
+        schedule_change_payload = None
         workflow_label = ""
         if route_mode == "DYNAMIC":
             dynamic_sla_days = _requested_dynamic_sla_days()
@@ -4958,6 +5029,28 @@ def new_request():
                 return redirect(request.url)
             workflow_label = template.name
 
+            if is_schedule_change_template(template):
+                try:
+                    schedule_change_payload = build_schedule_change_payload(
+                        working_user,
+                        request.form,
+                    )
+                except ValueError as exc:
+                    flash(str(exc), "danger")
+                    return redirect(request.url)
+                # The new workflow owns these values; the generic free-text
+                # fields must not be able to change its title or request type.
+                title = SCHEDULE_CHANGE_TEMPLATE_NAME
+                description = schedule_change_payload["comparison_text"]
+                request_type_name = SCHEDULE_CHANGE_REQUEST_TYPE
+
+        if not request_type_name:
+            flash("يرجى كتابة نوع الطلب.", "danger")
+            return redirect(request.url)
+        if len(request_type_name) > 200:
+            flash("نوع الطلب يجب ألا يتجاوز 200 حرف.", "danger")
+            return redirect(request.url)
+
         try:
             request_type = _find_or_create_request_type(request_type_name)
         except ValueError as exc:
@@ -4978,6 +5071,16 @@ def new_request():
         )
         db.session.add(req)
         db.session.flush()
+
+        if schedule_change_payload:
+            schedule_change_record = create_schedule_change_record(
+                req,
+                schedule_change_payload,
+            )
+            add_initial_schedule_change_comment(
+                schedule_change_record,
+                user_id=working_user.id,
+            )
 
         if parent_request:
             db.session.add(AuditLog(
@@ -5011,7 +5114,11 @@ def new_request():
             template,
             created_by_user_id=working_user.id,
             auto_commit=False,
-            runtime_steps=dynamic_path["steps"] if dynamic_path else None,
+            runtime_steps=(
+                schedule_change_payload["runtime_steps"]
+                if schedule_change_payload
+                else (dynamic_path["steps"] if dynamic_path else None)
+            ),
             workflow_label=workflow_label,
         )
 
@@ -5160,6 +5267,11 @@ def new_request():
         dynamic_sla_days_default=get_sla_days(),
         intake_max_bytes=intake_max_bytes,
         intake_max_megabytes=f"{intake_max_bytes / (1024 * 1024):g}",
+        schedule_change_template_id=(
+            int(schedule_change_template.id) if schedule_change_template else None
+        ),
+        schedule_change_template_name=SCHEDULE_CHANGE_TEMPLATE_NAME,
+        schedule_change_form=schedule_change_form,
     )
 
 
@@ -7901,6 +8013,9 @@ def view_request(request_id):
     view_as_user = getattr(g, "_workflow_view_as_user", None)
     view_as_readonly = bool(view_as_user)
     attendance_delay_case = get_delay_case_for_request(req.id)
+    attendance_schedule_change = schedule_change_view_context(
+        getattr(req, "attendance_schedule_change_request", None)
+    )
     attendance_delay_direct_managers = []
     if attendance_delay_case and getattr(attendance_delay_case, "employee_id", None):
         try:
@@ -9266,6 +9381,7 @@ def view_request(request_id):
             else execution
         ),
         attendance_delay_case=attendance_delay_case,
+        attendance_schedule_change=attendance_schedule_change,
         attendance_delay_direct_managers=attendance_delay_direct_managers,
         attendance_delay_employee=attendance_delay_employee,
         attendance_delay_employee_form=attendance_delay_employee_form,
@@ -11067,13 +11183,14 @@ def delete_workflow_comment(request_id, audit_log_id):
 @workflow_bp.route("/endorsements/manage", methods=["POST"])
 @login_required
 def manage_secretary_endorsements():
-    """Add or remove prepared endorsements for one selected audience."""
+    """Add, edit, or remove prepared endorsements for one selected audience."""
     working_user = _workflow_actor()
     if not _can_manage_quick_endorsements(working_user):
         abort(403)
 
     action = (request.form.get("action") or "").strip().upper()
     request_id = request.form.get("request_id")
+    delay_case_id = request.form.get("delay_case_id")
     raw_audience = request.form.get("endorsement_audience")
     audience = _normalize_endorsement_audience(raw_audience)
     # Forms from the old single-list screen continue to manage the Secretary
@@ -11088,7 +11205,7 @@ def manage_secretary_endorsements():
             text = " ".join((request.form.get("endorsement_text") or "").split())
             if not text or len(text) > 160:
                 flash("اكتب تأشيرة بين حرف واحد و160 حرفًا.", "warning")
-                return _endorsement_redirect(request_id)
+                return _endorsement_redirect(request_id, delay_case_id)
 
             row = WorkflowQuickEndorsement.query.filter(
                 WorkflowQuickEndorsement.audience == audience,
@@ -11096,7 +11213,7 @@ def manage_secretary_endorsements():
             ).first()
             if row and row.is_active:
                 flash("هذه التأشيرة موجودة بالفعل.", "info")
-                return _endorsement_redirect(request_id)
+                return _endorsement_redirect(request_id, delay_case_id)
             if row:
                 row.is_active = True
                 row.sort_order = (
@@ -11130,6 +11247,43 @@ def manage_secretary_endorsements():
             db.session.commit()
             flash("تمت إضافة التأشيرة.", "success")
 
+        elif action == "EDIT":
+            try:
+                endorsement_id = int(request.form.get("endorsement_id"))
+            except (TypeError, ValueError):
+                abort(400)
+            text = " ".join((request.form.get("endorsement_text") or "").split())
+            if not text or len(text) > 160:
+                flash("اكتب تأشيرة بين حرف واحد و160 حرفًا.", "warning")
+                return _endorsement_redirect(request_id, delay_case_id)
+            row = WorkflowQuickEndorsement.query.filter_by(
+                id=endorsement_id,
+                audience=audience,
+                is_active=True,
+            ).first()
+            if not row:
+                abort(404)
+            duplicate = WorkflowQuickEndorsement.query.filter(
+                WorkflowQuickEndorsement.id != row.id,
+                WorkflowQuickEndorsement.audience == audience,
+                WorkflowQuickEndorsement.is_active.is_(True),
+                func.lower(WorkflowQuickEndorsement.text) == text.casefold(),
+            ).first()
+            if duplicate:
+                flash("هذه التأشيرة موجودة بالفعل.", "info")
+                return _endorsement_redirect(request_id, delay_case_id)
+            old_text = row.text
+            row.text = text
+            db.session.add(AuditLog(
+                user_id=working_user.id,
+                action="WORKFLOW_ENDORSEMENT_UPDATED",
+                note=f"{old_text} ← {text}",
+                target_type=f"WORKFLOW_{audience}_ENDORSEMENT",
+                target_id=row.id,
+            ))
+            db.session.commit()
+            flash("تم تعديل التأشيرة.", "success")
+
         elif action == "REMOVE":
             try:
                 endorsement_id = int(request.form.get("endorsement_id"))
@@ -11159,7 +11313,7 @@ def manage_secretary_endorsements():
         logger.exception("Failed to update workflow quick endorsements")
         flash("تعذر تحديث التأشيرات.", "danger")
 
-    return _endorsement_redirect(request_id)
+    return _endorsement_redirect(request_id, delay_case_id)
 
 
 @workflow_bp.route("/request/<int:request_id>/note", methods=["POST"])
@@ -11243,9 +11397,8 @@ def add_request_note(request_id):
     else:
         endorsement_notes = []
 
-    note = "\n".join(endorsement_notes or []) or _strip_workflow_operation_source(
-        request.form.get("note")
-    )
+    free_note = _strip_workflow_operation_source(request.form.get("note"))
+    note = "\n".join(endorsement_notes or []) or free_note
     # A note never changes the workflow state. Keep one unified action for
     # all users; legacy WORKFLOW_REPLY audit entries remain readable.
     kind = "COMMENT"
@@ -11285,7 +11438,7 @@ def add_request_note(request_id):
         # 1) Save note (if any)
         if note:
             audit_note = note
-            if step_order is not None:
+            if step_order is not None and free_note:
                 # Keep the step context in an internal line.  Display helpers
                 # remove it from the visible comment, while the story reader
                 # can still place the later comment beside its originating

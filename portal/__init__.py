@@ -1,4 +1,4 @@
-from flask import Blueprint, request, url_for
+from flask import Blueprint, current_app, request, url_for
 from markupsafe import Markup, escape
 
 from extensions import db
@@ -91,6 +91,22 @@ def inject_portal_sort_helpers():
         "portal_sort_link": portal_sort_link,
         "portal_current_sort": _current_sort,
         "portal_current_dir": _current_dir,
+    }
+
+
+@portal_bp.app_context_processor
+def inject_optional_portal_urls():
+    """Expose optional admin links without breaking lightweight test apps."""
+    endpoint = "admin.evaluations_index"
+
+    def optional_url(endpoint_name: str, **values):
+        if endpoint_name not in current_app.view_functions:
+            return None
+        return url_for(endpoint_name, **values)
+
+    return {
+        "admin_evaluations_url": optional_url(endpoint),
+        "portal_optional_url": optional_url,
     }
 
 from . import routes  # noqa

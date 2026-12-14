@@ -424,6 +424,77 @@
 </div>
 {% endif %}
 
+{% if attendance_schedule_change %}
+<div class="card shadow-sm mb-3 border-danger">
+  <div class="card-header bg-danger bg-opacity-10 d-flex flex-wrap align-items-center justify-content-between gap-2">
+    <strong><i class="bi bi-calendar2-week"></i> تعديل جدول الدوام</strong>
+    <span class="badge {% if attendance_schedule_change.status == 'ACTIVE' %}text-bg-success{% elif attendance_schedule_change.status == 'REJECTED' %}text-bg-danger{% else %}text-bg-warning{% endif %}">
+      {{ attendance_schedule_change.status_label }}
+    </span>
+  </div>
+  <div class="card-body">
+    {% if attendance_schedule_change.status != 'ACTIVE' %}
+      <div class="alert alert-danger fw-bold fs-5 py-2" role="alert">
+        {{ attendance_schedule_change.warning }}
+      </div>
+    {% else %}
+      <div class="alert alert-success fw-bold py-2" role="status">
+        تم اعتماد الأمين العام، وأصبح الجدول المطلوب نافذاً تلقائياً.
+      </div>
+    {% endif %}
+
+    <div class="small text-muted mb-3">
+      مسار الاعتماد: الموظف ← المدير المباشر ← المدير العام ← الشؤون البشرية ← الأمين العام
+      · {{ attendance_schedule_change.scope_label }}
+      · الفترة: <span dir="ltr">{{ attendance_schedule_change.period_start }} — {{ attendance_schedule_change.period_end }}</span>
+    </div>
+
+    <div class="row g-3">
+      <div class="col-lg-6">
+        <div class="border rounded-3 h-100">
+          <div class="px-3 py-2 bg-body-tertiary border-bottom fw-bold">الجدول الحالي</div>
+          <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+              <thead><tr><th>اليوم</th><th>الدوام</th></tr></thead>
+              <tbody>
+                {% for row in attendance_schedule_change.current_rows %}
+                  <tr>
+                    <td class="text-nowrap">{{ row.day_label }}<div class="small text-muted" dir="ltr">{{ row.work_date }}</div></td>
+                    <td>{{ {'WORK':'دوام حضوري','REMOTE':'عن بُعد','INTERNAL_MISSION':'مهمة داخلية','OFF':'لا يوجد دوام'}.get(row.day_type, row.day_type) }}{% if row.schedule_name %} — {{ row.schedule_name }}{% endif %}{% if row.start_time or row.end_time %}<div class="small text-muted" dir="ltr">{{ row.start_time or '—' }} - {{ row.end_time or '—' }}</div>{% endif %}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="col-lg-6">
+        <div class="border rounded-3 h-100">
+          <div class="px-3 py-2 bg-body-tertiary border-bottom fw-bold">الجدول المطلوب التغيير إليه</div>
+          <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+              <thead><tr><th>اليوم</th><th>الدوام المطلوب</th></tr></thead>
+              <tbody>
+                {% for row in attendance_schedule_change.requested_rows %}
+                  <tr>
+                    <td class="text-nowrap">{{ row.day_label }}<div class="small text-muted" dir="ltr">{{ row.work_date }}</div></td>
+                    <td>{{ {'WORK':'دوام حضوري','REMOTE':'عن بُعد','INTERNAL_MISSION':'مهمة داخلية','OFF':'لا يوجد دوام'}.get(row.day_type, row.day_type) }}{% if row.schedule_name %} — {{ row.schedule_name }}{% endif %}{% if row.start_time or row.end_time %}<div class="small text-muted" dir="ltr">{{ row.start_time or '—' }} - {{ row.end_time or '—' }}</div>{% endif %}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="border rounded-3 p-3 mt-3 bg-body-tertiary">
+      <strong>سبب التعديل:</strong> {{ attendance_schedule_change.reason }}
+    </div>
+  </div>
+</div>
+{% endif %}
+
 <div class="row g-3">
 
   <div class="col-lg-7">
@@ -1466,15 +1537,23 @@
             </form>
             <div class="d-flex flex-wrap gap-2 mt-3">
               {% for endorsement in secretary_endorsements %}
-              <form method="post" action="{{ url_for('workflow.manage_secretary_endorsements') }}">
-                <input type="hidden" name="request_id" value="{{ req.id }}">
-                <input type="hidden" name="action" value="REMOVE">
-                <input type="hidden" name="endorsement_audience" value="SECRETARY">
-                <input type="hidden" name="endorsement_id" value="{{ endorsement.id }}">
-                <button type="submit" class="btn btn-sm btn-outline-danger" title="إزالة التأشيرة: {{ endorsement.text }}">
-                  <i class="bi bi-x-lg"></i> {{ endorsement.text }}
-                </button>
-              </form>
+              <div class="border rounded p-2 flex-grow-1" style="min-width: 280px;">
+                <form method="post" action="{{ url_for('workflow.manage_secretary_endorsements') }}" class="input-group input-group-sm">
+                  <input type="hidden" name="request_id" value="{{ req.id }}">
+                  <input type="hidden" name="action" value="EDIT">
+                  <input type="hidden" name="endorsement_audience" value="SECRETARY">
+                  <input type="hidden" name="endorsement_id" value="{{ endorsement.id }}">
+                  <input class="form-control" name="endorsement_text" value="{{ endorsement.text }}" maxlength="160" required>
+                  <button type="submit" class="btn btn-outline-primary" title="تعديل التأشيرة"><i class="bi bi-pencil"></i></button>
+                </form>
+                <form method="post" action="{{ url_for('workflow.manage_secretary_endorsements') }}" class="mt-1">
+                  <input type="hidden" name="request_id" value="{{ req.id }}">
+                  <input type="hidden" name="action" value="REMOVE">
+                  <input type="hidden" name="endorsement_audience" value="SECRETARY">
+                  <input type="hidden" name="endorsement_id" value="{{ endorsement.id }}">
+                  <button type="submit" class="btn btn-sm btn-outline-danger" title="إزالة التأشيرة: {{ endorsement.text }}"><i class="bi bi-x-lg"></i> حذف</button>
+                </form>
+              </div>
               {% endfor %}
             </div>
           </div>
@@ -1530,15 +1609,23 @@
             </form>
             <div class="d-flex flex-wrap gap-2 mt-3">
               {% for endorsement in employee_endorsements %}
-              <form method="post" action="{{ url_for('workflow.manage_secretary_endorsements') }}">
-                <input type="hidden" name="request_id" value="{{ req.id }}">
-                <input type="hidden" name="action" value="REMOVE">
-                <input type="hidden" name="endorsement_audience" value="EMPLOYEE">
-                <input type="hidden" name="endorsement_id" value="{{ endorsement.id }}">
-                <button type="submit" class="btn btn-sm btn-outline-danger" title="إزالة تأشيرة الموظفين: {{ endorsement.text }}">
-                  <i class="bi bi-x-lg"></i> {{ endorsement.text }}
-                </button>
-              </form>
+              <div class="border rounded p-2 flex-grow-1" style="min-width: 280px;">
+                <form method="post" action="{{ url_for('workflow.manage_secretary_endorsements') }}" class="input-group input-group-sm">
+                  <input type="hidden" name="request_id" value="{{ req.id }}">
+                  <input type="hidden" name="action" value="EDIT">
+                  <input type="hidden" name="endorsement_audience" value="EMPLOYEE">
+                  <input type="hidden" name="endorsement_id" value="{{ endorsement.id }}">
+                  <input class="form-control" name="endorsement_text" value="{{ endorsement.text }}" maxlength="160" required>
+                  <button type="submit" class="btn btn-outline-primary" title="تعديل التأشيرة"><i class="bi bi-pencil"></i></button>
+                </form>
+                <form method="post" action="{{ url_for('workflow.manage_secretary_endorsements') }}" class="mt-1">
+                  <input type="hidden" name="request_id" value="{{ req.id }}">
+                  <input type="hidden" name="action" value="REMOVE">
+                  <input type="hidden" name="endorsement_audience" value="EMPLOYEE">
+                  <input type="hidden" name="endorsement_id" value="{{ endorsement.id }}">
+                  <button type="submit" class="btn btn-sm btn-outline-danger" title="إزالة تأشيرة الموظفين: {{ endorsement.text }}"><i class="bi bi-x-lg"></i> حذف</button>
+                </form>
+              </div>
               {% endfor %}
             </div>
           </div>

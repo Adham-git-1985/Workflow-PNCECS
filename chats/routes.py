@@ -19,10 +19,42 @@ CHAT_ACCESS = "CHAT_ACCESS"
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
 
+def _workflow_path_chat_access_allowed() -> bool:
+    """Allow a workflow participant into its protected thread only."""
+    if current_user.has_perm(CHAT_ACCESS):
+        return True
+
+    view_args = getattr(request, "view_args", None) or {}
+    request_id = view_args.get("request_id")
+    conversation_id = view_args.get("conversation_id")
+    conversation = None
+    if conversation_id:
+        conversation = ChatConversation.query.get(conversation_id)
+        if not conversation or conversation.kind != "WORKFLOW":
+            return False
+        request_id = conversation.workflow_request_id
+    if not request_id:
+        return False
+
+    req = WorkflowRequest.query.get(request_id)
+    if not req:
+        return False
+    try:
+        from workflow.routes import _user_can_view_request
+
+        return bool(_user_can_view_request(current_user, req))
+    except Exception:
+        current_app.logger.exception(
+            "Unable to authorize workflow chat access for request %s",
+            request_id,
+        )
+        return False
+
+
 def chat_access_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if not current_user.has_perm(CHAT_ACCESS):
+        if not current_user.has_perm(CHAT_ACCESS) and not _workflow_path_chat_access_allowed():
             abort(403)
         return view(*args, **kwargs)
     return wrapped
@@ -561,19 +593,86 @@ def open_workflow_chat(request_id):
     from workflow.routes import _user_can_view_request
     if not _user_can_view_request(current_user, req):
         abort(403)
+
+    participant_ids = {int(req.requester_id)} if req.requester_id else set()
+    instance = WorkflowInstance.query.filter_by(request_id=req.id).first()
+    if instance:
+        participant_ids.update(
+            int(uid)
+            for (uid,) in db.session.query(WorkflowStepTask.assignee_user_id)
+            .filter_by(instance_id=instance.id)
+            .all()
+            if uid
+        )
+    # The standalone attendance-delay notice has no runtime instance.  Its
+    # service resolver includes the configured Secretary-General audience and
+    # every person selected in each assignment round.
+    try:
+        from services.attendance_delay_workflow import attendance_delay_participant_user_ids
+
+        participant_ids.update(attendance_delay_participant_user_ids(req))
+    except Exception:
+        current_app.logger.exception(
+            "Unable to resolve protected workflow-chat participants for request %s",
+            req.id,
+        )
+
+    explicit_ids = _explicit_chat_user_ids()
+    candidate_users = User.query.filter(User.id.in_(participant_ids)).all() if participant_ids else []
+    delay_participant_ids = set()
+    try:
+        from services.attendance_delay_workflow import attendance_delay_participant_user_ids
+
+        delay_participant_ids = attendance_delay_participant_user_ids(req)
+    except Exception:
+        delay_participant_ids = set()
+    is_delay_path = bool(delay_participant_ids)
+    allowed_ids = {
+        int(user.id)
+        for user in candidate_users
+        if (
+            (is_delay_path and int(user.id) in delay_participant_ids)
+            or int(user.id) in explicit_ids
+            or user.has_perm(CHAT_ACCESS)
+        )
+    }
+    allowed_ids.add(int(current_user.id))
+
     conversation = ChatConversation.query.filter_by(workflow_request_id=req.id, kind="WORKFLOW").first()
     if not conversation:
-        participant_ids = {current_user.id, req.requester_id}
-        instance = WorkflowInstance.query.filter_by(request_id=req.id).first()
-        if instance:
-            participant_ids.update(uid for (uid,) in db.session.query(WorkflowStepTask.assignee_user_id).filter_by(instance_id=instance.id).all() if uid)
-        allowed_ids = {u.id for u in User.query.filter(User.id.in_(participant_ids)).all() if u.id in _explicit_chat_user_ids()}
-        allowed_ids.add(current_user.id)
         conversation = ChatConversation(title=f"محادثة الطلب #{req.id}", kind="WORKFLOW", workflow_request_id=req.id, created_by_id=current_user.id)
         db.session.add(conversation)
         db.session.flush()
         db.session.add_all([ChatParticipant(conversation_id=conversation.id, user_id=uid) for uid in allowed_ids])
         db.session.commit()
+    else:
+        # Re-open after a later Secretary-General routing round and extend the
+        # same protected thread with newly eligible path participants.
+        # Membership is never inferred from a direct chat.
+        existing_ids = {
+            int(participant.user_id)
+            for participant in conversation.participants
+            if participant.user_id
+        }
+        missing_ids = sorted(allowed_ids - existing_ids)
+        if missing_ids:
+            db.session.add_all(
+                ChatParticipant(conversation_id=conversation.id, user_id=user_id)
+                for user_id in missing_ids
+            )
+            for user_id in missing_ids:
+                emit_event(
+                    actor_id=current_user.id,
+                    action="CHAT_MEMBER_ADDED",
+                    message="تمت إضافتك إلى محادثة مسار المعاملة",
+                    target_type="ChatConversation",
+                    target_id=conversation.id,
+                    notify_user_id=user_id,
+                    level="INFO",
+                    auto_commit=False,
+                )
+            conversation.updated_at = datetime.utcnow()
+            db.session.commit()
     if not ChatParticipant.query.filter_by(conversation_id=conversation.id, user_id=current_user.id).first():
         abort(403)
     return redirect(url_for("chats.conversation", conversation_id=conversation.id))

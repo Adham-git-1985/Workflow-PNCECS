@@ -22,6 +22,7 @@ from models import (
     AuditLog,
     Department,
     Directorate,
+    HRAttendanceDelayAssignment,
     HRAttendanceDelayRequest,
     Notification,
     OrgNodeManager,
@@ -603,11 +604,12 @@ def notify_attendance_delay_case(
 def attendance_delay_participant_user_ids(req: WorkflowRequest | None) -> set[int]:
     """Return every user participating in an attendance-delay workflow.
 
-    Delay routes are created as frozen runtime steps.  The primary user on a
-    sequential step is therefore a participant even before that step becomes
-    active.  The HR parallel step is slightly different: its second audience
-    member may only exist in the candidate resolver (and may not have a task
-    yet), so include both the resolver candidates and any persisted tasks.
+    Delay routes are either created as frozen runtime steps or as standalone
+    assignment rounds.  The primary user on a sequential step is therefore a
+    participant even before that step becomes active.  The HR parallel step is
+    slightly different: its second audience member may only exist in the
+    candidate resolver (and may not have a task yet), so include both the
+    resolver candidates and any persisted tasks.
     """
     case = get_delay_case_for_request(getattr(req, "id", None))
     if not case:
@@ -618,9 +620,35 @@ def attendance_delay_participant_user_ids(req: WorkflowRequest | None) -> set[in
             getattr(req, "requester_id", None),
             getattr(case, "initiated_by_id", None),
             getattr(case, "employee_id", None),
+            getattr(case, "current_assignee_id", None),
+            getattr(case, "secretary_general_action_by_id", None),
+            getattr(case, "administrative_action_by_id", None),
             getattr(case, "final_decision_by_id", None),
         )
     )
+
+    # The standalone notice flow has no WorkflowInstance.  Its configured
+    # Secretary-General audience and every person selected in an assignment
+    # round are still request-scoped participants and must be eligible for the
+    # protected workflow conversation.
+    participant_ids.update(attendance_delay_secretary_user_ids())
+    try:
+        participant_ids.update(
+            _as_ids(
+                user_id
+                for (user_id,) in (
+                    db.session.query(HRAttendanceDelayAssignment.user_id)
+                    .filter_by(case_id=case.id)
+                    .all()
+                )
+            )
+        )
+    except Exception:
+        logger.exception(
+            "Unable to resolve standalone assignment participants for delay request %s",
+            getattr(req, "id", None),
+        )
+
     instance = WorkflowInstance.query.filter_by(request_id=req.id).first()
     if not instance:
         return participant_ids

@@ -5,9 +5,17 @@
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
   <div>
     <h3 class="mb-1"><i class="bi bi-bell"></i> إشعار تأخير الدوام #{{ case.id }}</h3>
-    <div class="text-muted">هذه معاملة مستقلة عن مسارات الموافقات العامة.</div>
+    <div class="text-muted">مسار محمي للمشاركين المخولين، ومحادثته مرتبطة بهذه المعاملة.</div>
   </div>
-  <a class="btn btn-outline-secondary" href="{{ url_for('portal.hr_report_delay') }}"><i class="bi bi-arrow-right"></i> تقرير التأخير</a>
+  <div class="d-flex gap-2">
+    {% if can_chat %}
+    <form method="post" action="{{ url_for('chats.open_workflow_chat', request_id=request_row.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-outline-primary" type="submit"><i class="bi bi-chat-dots"></i> محادثة المسار</button>
+    </form>
+    {% endif %}
+    <a class="btn btn-outline-secondary" href="{{ url_for('portal.hr_report_delay') }}"><i class="bi bi-arrow-right"></i> تقرير التأخير</a>
+  </div>
 </div>
 
 <div class="row g-3">
@@ -71,20 +79,38 @@
     </div>
     {% endif %}
 
-    {% if can_secretary and status in ['PENDING_SECRETARY_GENERAL', 'RETURNED_TO_SECRETARY_GENERAL'] %}
+    {% if can_secretary and status in ['PENDING_SECRETARY_GENERAL', 'ASSIGNED_ADMIN_FINANCE', 'RETURNED_TO_SECRETARY_GENERAL'] %}
     <div class="card shadow-sm border-0 mb-3 border-primary">
-      <div class="card-header bg-white"><h5 class="mb-0">إجراء الأمين العام</h5></div>
+      <div class="card-header bg-white"><h5 class="mb-0">إجراء وتوجيه الأمين العام</h5></div>
       <div class="card-body">
         <form method="post" action="{{ url_for('portal.hr_attendance_delay_secretary_action', case_id=case.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          {% if can_use_secretary_endorsements and secretary_endorsements %}
+          <div class="mb-3">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <label class="form-label mb-0">تأشيرات الأمين العام</label>
+              <span class="small text-muted">تضاف مباشرة إلى التعليق</span>
+            </div>
+            <div class="row g-2">
+              {% for endorsement in secretary_endorsements %}
+              <div class="col-md-6">
+                <label class="btn btn-outline-primary w-100 text-start d-flex align-items-center gap-2">
+                  <input class="form-check-input" type="checkbox" name="endorsement_ids" value="{{ endorsement.id }}">
+                  <span>{{ endorsement.text }}</span>
+                </label>
+              </div>
+              {% endfor %}
+            </div>
+          </div>
+          {% endif %}
           <div class="mb-3"><label class="form-label">ملاحظة / توجيه</label><textarea class="form-control" name="note" rows="3">{{ case.secretary_general_note or '' }}</textarea></div>
           <div class="row g-2 align-items-end">
             <div class="col-md-7">
-              <label class="form-label">إعادة الإرسال إلى موظف من الشؤون الإدارية والمالية</label>
-              <select class="form-select" name="assignee_id">
-                <option value="">— اختر موظفاً —</option>
+              <label class="form-label">توجيه الحديث إلى شخص أو عدة أشخاص</label>
+              <select class="form-select" name="assignee_ids" multiple size="{{ [admin_finance_users|length, 4]|max }}">
                 {% for u in admin_finance_users %}<option value="{{ u.id }}">{{ u.full_name }}</option>{% endfor %}
               </select>
+              <div class="form-text">اضغط Ctrl أو استخدم الاختيار المتعدد لتكليف أكثر من شخص؛ لكل شخص رد مستقل.</div>
             </div>
             <div class="col-md-5 d-flex gap-2">
               <button class="btn btn-outline-primary flex-fill" name="action" value="ASSIGN" type="submit">إعادة الإرسال للموظف</button>
@@ -92,6 +118,68 @@
             </div>
           </div>
         </form>
+        {% if can_manage_quick_endorsements %}
+        <div class="border-top mt-3 pt-3">
+          <div class="small text-muted mb-2">إدارة تأشيرات الأمين العام: إضافة أو تعديل أو حذف.</div>
+          <form method="post" action="{{ url_for('workflow.manage_secretary_endorsements') }}" class="row g-2 align-items-end">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="request_id" value="{{ request_row.id }}">
+            <input type="hidden" name="delay_case_id" value="{{ case.id }}">
+            <input type="hidden" name="action" value="ADD">
+            <input type="hidden" name="endorsement_audience" value="SECRETARY">
+            <div class="col-md"><label class="form-label small mb-1">إضافة تأشيرة</label><input class="form-control" name="endorsement_text" maxlength="160" required></div>
+            <div class="col-md-auto"><button class="btn btn-primary" type="submit"><i class="bi bi-plus-lg"></i> إضافة</button></div>
+          </form>
+          <div class="row g-2 mt-2">
+            {% for endorsement in secretary_endorsements %}
+            <div class="col-md-6">
+              <form method="post" action="{{ url_for('workflow.manage_secretary_endorsements') }}" class="input-group input-group-sm">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="request_id" value="{{ request_row.id }}">
+                <input type="hidden" name="delay_case_id" value="{{ case.id }}">
+                <input type="hidden" name="action" value="EDIT">
+                <input type="hidden" name="endorsement_audience" value="SECRETARY">
+                <input type="hidden" name="endorsement_id" value="{{ endorsement.id }}">
+                <input class="form-control" name="endorsement_text" value="{{ endorsement.text }}" maxlength="160" required>
+                <button class="btn btn-outline-primary" type="submit" title="تعديل"><i class="bi bi-pencil"></i></button>
+              </form>
+              <form method="post" action="{{ url_for('workflow.manage_secretary_endorsements') }}" class="mt-1">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="request_id" value="{{ request_row.id }}">
+                <input type="hidden" name="delay_case_id" value="{{ case.id }}">
+                <input type="hidden" name="action" value="REMOVE">
+                <input type="hidden" name="endorsement_audience" value="SECRETARY">
+                <input type="hidden" name="endorsement_id" value="{{ endorsement.id }}">
+                <button class="btn btn-sm btn-outline-danger" type="submit"><i class="bi bi-x-lg"></i> حذف</button>
+              </form>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if assignments %}
+    <div class="card shadow-sm border-0 mb-3">
+      <div class="card-header bg-white"><h5 class="mb-0">المكلّفون والردود</h5></div>
+      <div class="list-group list-group-flush">
+        {% for assignment in assignments %}
+        <div class="list-group-item">
+          <div class="d-flex justify-content-between align-items-start gap-2">
+            <div>
+              <div class="fw-semibold">الجولة {{ assignment.round_no }} · {{ assignment.user.full_name if assignment.user else assignment.user_id }}</div>
+              <div class="small text-muted">كُلّف في {{ assignment.assigned_at.strftime('%Y-%m-%d %H:%M') if assignment.assigned_at else '—' }}</div>
+            </div>
+            <span class="badge {% if assignment.status == 'RESPONDED' %}text-bg-success{% elif assignment.status == 'CANCELLED' %}text-bg-secondary{% else %}text-bg-warning{% endif %}">
+              {% if assignment.status == 'RESPONDED' %}أجاب{% elif assignment.status == 'CANCELLED' %}ملغى{% else %}بانتظار الرد{% endif %}
+            </span>
+          </div>
+          {% if assignment.assignment_note %}<div class="small mt-2"><strong>التوجيه:</strong><br>{{ assignment.assignment_note }}</div>{% endif %}
+          {% if assignment.response_note %}<div class="small mt-2" style="white-space:pre-wrap"><strong>الرد:</strong><br>{{ assignment.response_note }}</div>{% endif %}
+        </div>
+        {% endfor %}
       </div>
     </div>
     {% endif %}
@@ -102,6 +190,14 @@
       <div class="card-body">
         <form method="post" action="{{ url_for('portal.hr_attendance_delay_administrative_action', case_id=case.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          {% if current_user.has_role('SUPER_ADMIN') and pending_assignments|length > 1 %}
+          <div class="mb-3">
+            <label class="form-label">الرد نيابة عن المكلّف</label>
+            <select class="form-select" name="assignment_id">
+              {% for assignment in pending_assignments %}<option value="{{ assignment.id }}">الجولة {{ assignment.round_no }} — {{ assignment.user.full_name if assignment.user else assignment.user_id }}</option>{% endfor %}
+            </select>
+          </div>
+          {% endif %}
           <label class="form-label">بيان الإجراء المتخذ <span class="text-danger">*</span></label>
           <textarea class="form-control mb-3" name="note" rows="5" required></textarea>
           <button class="btn btn-primary" type="submit"><i class="bi bi-arrow-return-left"></i> حفظ الإجراء وإعادتها إلى الأمين العام</button>
@@ -127,6 +223,13 @@
         <div class="text-muted small mb-1">المرحلة الحالية</div>
         <h5>{{ stage_label }}</h5>
         {% if case.current_assignee %}<div class="small">المكلّف: {{ case.current_assignee.full_name }}</div>{% endif %}
+        {% if current_round_assignments %}
+          <div class="small mt-2"><strong>المكلّفون في الجولة الحالية:</strong>
+            {% for assignment in current_round_assignments %}
+              <div class="mt-1">{{ assignment.user.full_name if assignment.user else assignment.user_id }} — {% if assignment.status == 'RESPONDED' %}تم الرد{% elif assignment.status == 'CANCELLED' %}ملغى{% else %}بانتظار الرد{% endif %}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
         {% if case.secretary_general_note %}<div class="small mt-2"><strong>توجيه الأمين العام:</strong><br>{{ case.secretary_general_note }}</div>{% endif %}
         {% if case.administrative_action_note %}<div class="small mt-2"><strong>الإجراء الإداري:</strong><br>{{ case.administrative_action_note }}</div>{% endif %}
       </div>
