@@ -396,6 +396,7 @@ from services.workflow_confidentiality import (
 )
 from services.correspondence_workflow import (
     correspondence_target_user_ids,
+    correspondence_workflow_actor_assignments,
     filter_correspondence_notification_user_ids,
     sync_correspondence_from_workflow,
 )
@@ -47460,6 +47461,39 @@ def _corr_target_for_item(item) -> dict:
 
 
 def _corr_assigned_user_ids(item) -> set[int]:
+    try:
+        item_id = int(getattr(item, "id", 0) or 0)
+        actor_id = int(getattr(current_user, "id", 0) or 0)
+    except (TypeError, ValueError):
+        item_id = 0
+        actor_id = 0
+
+    if item_id and actor_id:
+        kind = "IN" if isinstance(item, InboundMail) else "OUT"
+        cache_key = (kind, item_id, actor_id)
+        cached = getattr(item, "_corr_workflow_actor_assignment", None)
+        if not cached or cached[0] != cache_key:
+            try:
+                active_ids, actor_ids = correspondence_workflow_actor_assignments(
+                    kind,
+                    [item_id],
+                    [current_user],
+                )
+                cached = (
+                    cache_key,
+                    item_id in active_ids,
+                    item_id in actor_ids,
+                )
+            except Exception:
+                # An authorization lookup failure must not restore the broad
+                # organizational fallback for an active workflow.
+                cached = (cache_key, True, False)
+            setattr(item, "_corr_workflow_actor_assignment", cached)
+
+        _cache_key, workflow_active, actor_is_assigned = cached
+        if workflow_active:
+            return {actor_id} if actor_is_assigned else set()
+
     user_ids = set(_corr_competence_user_ids(_corr_target_for_item(item)))
     if getattr(item, "current_assignee_id", None):
         user_ids.add(int(item.current_assignee_id))
@@ -47615,13 +47649,27 @@ def _corr_dashboard_rows() -> list[dict]:
         ("OUT", OutboundMail, "sent_date", "recipient", forwarded_outbound),
     ):
         visible_query = _corr_visible_query(model.query, model, kind=kind)
-        for item in visible_query.order_by(model.created_at.desc(), model.id.desc()).limit(1500).all():
+        visible_items = (
+            visible_query
+            .order_by(model.created_at.desc(), model.id.desc())
+            .limit(1500)
+            .all()
+        )
+        workflow_active_ids, workflow_actor_ids = correspondence_workflow_actor_assignments(
+            kind,
+            [int(item.id) for item in visible_items],
+            [current_user],
+        )
+        for item in visible_items:
             target = _corr_target_for_item(item)
             target_key = (target.get("kind"), target.get("id"))
             if target_key not in target_user_cache:
                 target_user_cache[target_key] = set(_corr_competence_user_ids(target))
             assigned_to_user_id = getattr(item, "current_assignee_id", None)
-            if int(current_user.id) in target_user_cache[target_key]:
+            if int(item.id) in workflow_active_ids:
+                if int(item.id) in workflow_actor_ids:
+                    assigned_to_user_id = int(current_user.id)
+            elif int(current_user.id) in target_user_cache[target_key]:
                 assigned_to_user_id = int(current_user.id)
             rows.append({
                 "kind": kind,

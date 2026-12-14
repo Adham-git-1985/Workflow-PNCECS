@@ -5,7 +5,16 @@ from flask import Blueprint, Flask
 from sqlalchemy import event
 
 from extensions import db
-from models import CorrMovement, InboundMail, OutboundMail, User
+from models import (
+    CorrMovement,
+    InboundMail,
+    OutboundMail,
+    User,
+    WorkflowInstance,
+    WorkflowInstanceStep,
+    WorkflowRequest,
+    WorkflowStepTask,
+)
 from workflow.routes import _correspondence_inbox_tasks
 
 
@@ -144,6 +153,84 @@ class WorkflowCorrespondenceInboxPerformanceTests(unittest.TestCase):
         self.assertTrue(all(task["assigned_by"].id == assigner.id for task in tasks))
         self.assertTrue(all(task["note"] for task in tasks))
         self.assertLessEqual(query_count, 25)
+
+    def test_active_workflow_uses_runtime_task_instead_of_broad_target_membership(self):
+        actor = User(
+            email="corr-inbox-workflow-actor@example.test",
+            name="Workflow Actor",
+            password_hash="not-used-in-test",
+            role="EMPLOYEE",
+            directorate_id=42,
+        )
+        assigned = User(
+            email="corr-inbox-workflow-assigned@example.test",
+            name="Workflow Assignee",
+            password_hash="not-used-in-test",
+            role="EMPLOYEE",
+            directorate_id=42,
+        )
+        db.session.add_all((actor, assigned))
+        db.session.flush()
+
+        inbound = InboundMail(
+            ref_no="IN-WORKFLOW-TARGET",
+            category="GENERAL",
+            sender="Sender",
+            competence_kind="DIRECTORATE",
+            competence_id=42,
+            competence_label="Directorate",
+            current_target_kind="DIRECTORATE",
+            current_target_id=42,
+            current_target_label="Directorate",
+            status="FORWARDED",
+            subject="Runtime task target",
+            received_date="2032-01-01",
+            created_at=datetime(2032, 1, 1, 8, 0),
+        )
+        db.session.add(inbound)
+        db.session.flush()
+
+        workflow_request = WorkflowRequest(
+            requester_id=assigned.id,
+            status="IN_PROGRESS",
+            title="Correspondence workflow",
+            source_corr_kind="IN",
+            source_corr_id=inbound.id,
+        )
+        db.session.add(workflow_request)
+        db.session.flush()
+
+        instance = WorkflowInstance(
+            request_id=workflow_request.id,
+            current_step_order=1,
+            is_completed=False,
+        )
+        db.session.add(instance)
+        db.session.flush()
+        db.session.add(WorkflowInstanceStep(
+            instance_id=instance.id,
+            step_order=1,
+            mode="PARALLEL_SYNC",
+            approver_kind="DIRECTORATE",
+            approver_directorate_id=42,
+            status="PENDING",
+        ))
+        db.session.add(WorkflowStepTask(
+            instance_id=instance.id,
+            request_id=workflow_request.id,
+            step_order=1,
+            assignee_user_id=assigned.id,
+            status="PENDING",
+        ))
+        db.session.commit()
+        db.session.expire_all()
+
+        with self.app.test_request_context("/workflow/inbox"):
+            actor_tasks = _correspondence_inbox_tasks([db.session.get(User, actor.id)])
+            assigned_tasks = _correspondence_inbox_tasks([db.session.get(User, assigned.id)])
+
+        self.assertNotIn(inbound.id, {task["item"].id for task in actor_tasks})
+        self.assertIn(inbound.id, {task["item"].id for task in assigned_tasks})
 
 
 if __name__ == "__main__":

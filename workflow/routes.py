@@ -87,6 +87,7 @@ from services.workflow_request_views import (
 from services.correspondence_workflow import (
     bulk_correspondence_target_user_ids,
     correspondence_actor_target_keys,
+    correspondence_workflow_actor_assignments,
     correspondence_context,
     sync_correspondence_from_workflow,
 )
@@ -5324,6 +5325,14 @@ def _correspondence_inbox_tasks(actor_users, search: str = "") -> list[dict]:
             reverse=True,
         )
 
+        workflow_active_ids, workflow_actor_ids = (
+            correspondence_workflow_actor_assignments(
+                kind,
+                [int(item.id) for item in candidates],
+                actor_users,
+            )
+        )
+
         targets = [
             {
                 "kind": (
@@ -5363,7 +5372,15 @@ def _correspondence_inbox_tasks(actor_users, search: str = "") -> list[dict]:
                     resolved_target_user_ids.get(target_key, ())
                 )
             )
-            if not (direct_assignment or target_assignment):
+            item_id = int(item.id)
+            if item_id in workflow_active_ids:
+                # A live workflow owns the action audience.  Do not fall back
+                # to the correspondence target, which may represent an
+                # entire directorate/department rather than the concrete
+                # runtime task assignees.
+                if item_id not in workflow_actor_ids:
+                    continue
+            elif not (direct_assignment or target_assignment):
                 continue
 
             haystack = " ".join(str(value or "") for value in (

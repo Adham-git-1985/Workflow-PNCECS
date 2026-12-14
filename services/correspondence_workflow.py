@@ -635,6 +635,96 @@ def correspondence_actor_target_keys(
     return target_keys
 
 
+def correspondence_workflow_actor_assignments(
+    source_kind: str,
+    source_ids: Iterable[int] | None,
+    actor_users: Iterable | None,
+) -> tuple[set[int], set[int]]:
+    """Return active correspondence workflows and their current actors.
+
+    Correspondence target fields describe an organizational audience.  Once a
+    correspondence has an active Workflow instance, the action audience must
+    come from the current runtime step instead: pending ``WorkflowStepTask``
+    rows for parallel steps, or the exact runtime step authorization for other
+    steps.  The return value is ``(active_source_ids, assigned_source_ids)``.
+    """
+    normalized_kind = (source_kind or "").strip().upper()
+    kind_aliases = {
+        "IN": ("IN", "INBOUND"),
+        "OUT": ("OUT", "OUTBOUND"),
+    }.get(normalized_kind)
+    if not kind_aliases:
+        return set(), set()
+
+    normalized_source_ids = set()
+    for source_id in source_ids or ():
+        try:
+            value = int(source_id)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            normalized_source_ids.add(value)
+
+    actors = [
+        user for user in (actor_users or ())
+        if getattr(user, "id", None)
+    ]
+    if not normalized_source_ids or not actors:
+        return set(), set()
+
+    request_rows: list[WorkflowRequest] = []
+    source_id_chunks = tuple(_chunked_correspondence_target_keys(normalized_source_ids))
+    for source_id_chunk in source_id_chunks:
+        request_rows.extend(
+            db.session.query(WorkflowRequest)
+            .join(WorkflowInstance, WorkflowInstance.request_id == WorkflowRequest.id)
+            .filter(
+                func.upper(WorkflowRequest.source_corr_kind).in_(kind_aliases),
+                WorkflowRequest.source_corr_id.in_(source_id_chunk),
+                WorkflowInstance.is_completed.is_(False),
+            )
+            .all()
+        )
+
+    if not request_rows:
+        return set(), set()
+
+    # Use the same batched workflow authorization snapshot as the workflow
+    # inbox.  This keeps manager, committee, role, and PARALLEL_SYNC rules in
+    # one place instead of reintroducing the broad correspondence membership
+    # resolver here.
+    from workflow.read_models import load_workflow_access_snapshot
+
+    snapshot = load_workflow_access_snapshot(
+        request_rows,
+        actors,
+        mention_access_action="WORKFLOW_MENTION_ACCESS",
+        mention_access_revoked_action="WORKFLOW_MENTION_ACCESS_REVOKED",
+        retained_follower_actions=(),
+        mention_task_notes=("MENTION_TASK",),
+        mention_task_prefix="MENTION_TASK",
+    )
+
+    active_source_ids: set[int] = set()
+    assigned_source_ids: set[int] = set()
+    for workflow_request in request_rows:
+        source_id = getattr(workflow_request, "source_corr_id", None)
+        try:
+            source_id = int(source_id)
+        except (TypeError, ValueError):
+            continue
+        active_source_ids.add(source_id)
+
+        instance = snapshot.instance_for(getattr(workflow_request, "id", None))
+        step = snapshot.current_step_for(instance)
+        if not step or (getattr(step, "status", "") or "").strip().upper() != "PENDING":
+            continue
+        if any(snapshot.can_act(user, step) for user in actors):
+            assigned_source_ids.add(source_id)
+
+    return active_source_ids, assigned_source_ids
+
+
 def source_correspondence(req: WorkflowRequest):
     """Return ``(kind, item)`` for a correspondence-backed workflow."""
     source_id = getattr(req, "source_corr_id", None)
