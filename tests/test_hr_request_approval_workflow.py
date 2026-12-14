@@ -1089,6 +1089,99 @@ class HRRequestApprovalWorkflowTests(unittest.TestCase):
                     2,
                 )
 
+    def test_decision_hides_previous_manager_task_reminder_before_final_approval(self):
+        official_type = HRPermissionType(
+            code="OFFICIAL_DEPARTURE",
+            name_ar="مغادرة رسمية",
+            requires_approval=True,
+            counts_as_work=True,
+            is_active=True,
+        )
+        db.session.add(official_type)
+        db.session.flush()
+        row = self._permission()
+        row.permission_type_id = official_type.id
+        row.permission_type = official_type
+        start_request_flow(KIND_PERMISSION, row)
+        db.session.commit()
+        link_url = f"/portal/hr/approvals/permissions/{row.id}"
+
+        stale_reminder = Notification(
+            user_id=self.manager.id,
+            message="تذكير: الطلب ما زال بانتظار قرارك.",
+            type="HR_APPROVAL_REMINDER",
+            source="portal",
+            link_url=link_url,
+            is_read=False,
+            is_visible=True,
+            is_mirror=False,
+        )
+        db.session.add(stale_reminder)
+        db.session.commit()
+
+        self.assertEqual(decide_request(KIND_PERMISSION, row, self.manager, "APPROVE"), "NEXT")
+        db.session.commit()
+        self.assertFalse(stale_reminder.is_visible)
+        self.assertTrue(stale_reminder.is_read)
+
+        self.assertEqual(decide_request(KIND_PERMISSION, row, self.secretary, "APPROVE"), "APPROVED")
+        db.session.commit()
+        self.assertFalse(any(
+            notification.is_visible
+            for notification in Notification.query.filter(
+                Notification.link_url == link_url,
+                Notification.type.in_((
+                    "HR_APPROVAL",
+                    "HR_APPROVAL_REMINDER",
+                    "HR_APPROVAL_ESCALATED",
+                )),
+            ).all()
+        ))
+
+    def test_notification_inbox_hides_legacy_terminal_reminders_and_localizes_hr_types(self):
+        terminal_row = self._leave(self.normal_type)
+        terminal_row.status = "APPROVED"
+        active_row = self._leave(self.normal_type)
+        db.session.add_all([
+            Notification(
+                user_id=self.manager.id,
+                message="تذكير قديم لطلب مغلق.",
+                type="HR_APPROVAL_REMINDER",
+                source="portal",
+                link_url=f"/portal/hr/approvals/leaves/{terminal_row.id}",
+                is_read=False,
+                is_visible=True,
+                is_mirror=False,
+            ),
+            Notification(
+                user_id=self.manager.id,
+                message="طلب يحتاج إلى اعتمادك.",
+                type="HR_APPROVAL",
+                source="portal",
+                link_url=f"/portal/hr/approvals/leaves/{active_row.id}",
+                is_read=False,
+                is_visible=True,
+                is_mirror=False,
+            ),
+        ])
+        db.session.commit()
+
+        client = self.app.test_client()
+        self._login(client, self.manager.id)
+        response = client.get("/portal/notifications")
+        self.assertEqual(response.status_code, 200)
+        rendered = response.get_data(as_text=True)
+        self.assertIn("اعتماد طلب", rendered)
+        self.assertNotIn("HR_APPROVAL", rendered)
+        self.assertNotIn("تذكير قديم لطلب مغلق.", rendered)
+
+        db.session.expire_all()
+        terminal_notification = Notification.query.filter_by(
+            message="تذكير قديم لطلب مغلق.",
+        ).one()
+        self.assertFalse(terminal_notification.is_visible)
+        self.assertTrue(terminal_notification.is_read)
+
     def test_intermediate_approval_emails_decision_parties_and_assigns_only_next_stage(self):
         official_type = HRPermissionType(
             code="OFFICIAL_DEPARTURE",

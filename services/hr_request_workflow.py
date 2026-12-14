@@ -89,6 +89,11 @@ ESCALATION_TARGET_USER_PREFIX = "USER:"
 ESCALATION_REASON_NO_TARGET = "NO_ESCALATION_TARGET"
 HR_REQUEST_EVENT_KEY_PREFIX = "hr-request:"
 HR_REQUEST_NOTIFICATION_EVENT_INDEX = "uq_notification_hr_request_event"
+HR_APPROVAL_TASK_NOTIFICATION_TYPES = (
+    "HR_APPROVAL",
+    "HR_APPROVAL_REMINDER",
+    "HR_APPROVAL_ESCALATED",
+)
 ESCALATION_FIXED_TARGETS = frozenset({
     ESCALATION_TARGET_NONE,
     ESCALATION_TARGET_AUTO_NEXT,
@@ -308,6 +313,122 @@ def add_working_days(start: datetime, working_days: int) -> datetime:
 def _request_link(kind: str, request_id: int) -> str:
     endpoint = "leaves" if kind == KIND_LEAVE else "permissions"
     return f"/portal/hr/approvals/{endpoint}/{int(request_id)}"
+
+
+def _dismiss_request_task_notifications(kind: str, request_id: int) -> int:
+    """Hide task notifications that became stale after a workflow decision.
+
+    Approval-task notifications are actionable only while their workflow stage
+    is open.  The decision and approval-history notifications are intentionally
+    kept visible, so this only removes the misleading ``waiting for your
+    decision`` copies from the portal inbox.
+    """
+    return (
+        Notification.query
+        .filter(
+            Notification.link_url == _request_link(kind, request_id),
+            Notification.source == "portal",
+            Notification.is_mirror.is_(False),
+            Notification.is_visible.is_(True),
+            Notification.type.in_(HR_APPROVAL_TASK_NOTIFICATION_TYPES),
+        )
+        .update(
+            {"is_visible": False, "is_read": True},
+            synchronize_session=False,
+        )
+    )
+
+
+def dismiss_terminal_hr_request_task_notifications(*, user_id: int | None = None) -> int:
+    """Hide legacy approval-task notifications for closed HR requests.
+
+    Older installations may already contain a reminder created before the
+    request was finally approved or rejected.  This small, user-scoped cleanup
+    keeps those rows from resurfacing without changing notification history or
+    touching unrelated portal notifications.
+    """
+    query = (
+        Notification.query
+        .with_entities(Notification.id, Notification.link_url)
+        .filter(
+            Notification.source == "portal",
+            Notification.is_mirror.is_(False),
+            Notification.is_visible.is_(True),
+            Notification.type.in_(HR_APPROVAL_TASK_NOTIFICATION_TYPES),
+            Notification.link_url.isnot(None),
+        )
+    )
+    if user_id:
+        query = query.filter(Notification.user_id == int(user_id))
+
+    candidates = query.all()
+    if not candidates:
+        return 0
+
+    request_ids_by_kind: dict[str, set[int]] = {
+        KIND_LEAVE: set(),
+        KIND_PERMISSION: set(),
+    }
+    candidate_request_keys: dict[int, tuple[str, int]] = {}
+    for notification_id, raw_link in candidates:
+        link = (raw_link or "").split("?", 1)[0].rstrip("/")
+        parts = link.split("/")
+        if len(parts) != 6 or parts[:4] != ["", "portal", "hr", "approvals"]:
+            continue
+        kind = {
+            "leaves": KIND_LEAVE,
+            "permissions": KIND_PERMISSION,
+        }.get(parts[4])
+        try:
+            request_id = int(parts[5])
+        except (TypeError, ValueError):
+            request_id = 0
+        if not kind or request_id <= 0:
+            continue
+        candidate_request_keys[int(notification_id)] = (kind, request_id)
+        request_ids_by_kind[kind].add(request_id)
+
+    if not candidate_request_keys:
+        return 0
+
+    submitted_ids: dict[str, set[int]] = {
+        KIND_LEAVE: set(),
+        KIND_PERMISSION: set(),
+    }
+    for kind, model in (
+        (KIND_LEAVE, HRLeaveRequest),
+        (KIND_PERMISSION, HRPermissionRequest),
+    ):
+        request_ids = request_ids_by_kind[kind]
+        if not request_ids:
+            continue
+        submitted_ids[kind] = {
+            int(request_id)
+            for (request_id,) in (
+                model.query
+                .with_entities(model.id)
+                .filter(model.id.in_(request_ids))
+                .filter(func.upper(model.status) == "SUBMITTED")
+                .all()
+            )
+        }
+
+    stale_ids = [
+        notification_id
+        for notification_id, (kind, request_id) in candidate_request_keys.items()
+        if request_id not in submitted_ids[kind]
+    ]
+    if not stale_ids:
+        return 0
+
+    return (
+        Notification.query
+        .filter(Notification.id.in_(stale_ids))
+        .update(
+            {"is_visible": False, "is_read": True},
+            synchronize_session=False,
+        )
+    )
 
 
 def _hr_request_event_key(kind: str, request_id: int, *parts: object) -> str:
@@ -1953,6 +2074,10 @@ def decide_request(kind: str, row, actor: User, action: str, note: str | None = 
         "decision",
         action,
     )
+    # Close task/reminder copies before notifying the next stage.  Otherwise a
+    # previous manager reminder can remain visible after a later stage (such as
+    # the Secretary-General) has already completed the request.
+    _dismiss_request_task_notifications(kind, row.id)
 
     if action == "REJECT":
         for waiting in approval_steps(kind, row.id):

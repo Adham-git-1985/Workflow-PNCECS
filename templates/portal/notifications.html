@@ -43,10 +43,25 @@
               {% endif %}
               {% if n.type %}
                 {% set t = (n.type or '')|upper %}
-                {% if t == 'URGENT' %}
-                  <span class="badge text-bg-danger">مستعجل</span>
-                {% elif t == 'INFO' %}
-                  <span class="badge text-bg-secondary">معلومة</span>
+                {% set notification_type_labels = {
+                  'URGENT': 'مستعجل',
+                  'INFO': 'معلومة',
+                  'HR_APPROVAL': 'اعتماد طلب',
+                  'HR_APPROVAL_REMINDER': 'تذكير بالاعتماد',
+                  'HR_APPROVAL_ESCALATED': 'تصعيد اعتماد طلب',
+                  'HR_REQUEST_SUBMITTED': 'طلب جديد',
+                  'HR_REQUEST_APPROVED': 'تم اعتماد الطلب',
+                  'HR_REQUEST_REJECTED': 'تم رفض الطلب',
+                  'HR_REQUEST_ROUTING_ERROR': 'مشكلة في توجيه الطلب'
+                } %}
+                {% if t in ('URGENT', 'HR_REQUEST_REJECTED') %}
+                  <span class="badge text-bg-danger">{{ notification_type_labels.get(t, n.type) }}</span>
+                {% elif t in ('INFO', 'HR_REQUEST_SUBMITTED', 'HR_REQUEST_ROUTING_ERROR') %}
+                  <span class="badge text-bg-secondary">{{ notification_type_labels.get(t, n.type) }}</span>
+                {% elif t == 'HR_REQUEST_APPROVED' %}
+                  <span class="badge text-bg-success">{{ notification_type_labels.get(t, n.type) }}</span>
+                {% elif t in ('HR_APPROVAL', 'HR_APPROVAL_REMINDER', 'HR_APPROVAL_ESCALATED') %}
+                  <span class="badge text-bg-light border">{{ notification_type_labels.get(t, n.type) }}</span>
                 {% else %}
                   <span class="badge text-bg-light border">{{ n.type }}</span>
                 {% endif %}
