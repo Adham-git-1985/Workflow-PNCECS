@@ -365,7 +365,22 @@ class MeetingVisibilityTests(unittest.TestCase):
         ).filter(Notification.message.like("%Status follow-up%")).count()
         self.assertEqual(after, before)
 
-    def test_invitee_can_add_agenda_proposal_and_organizer_is_notified(self):
+    def test_invitee_can_add_agenda_proposal_and_other_participants_are_notified(self):
+        second_invitee = User(
+            email="second-invitee@example.test",
+            name="Second Invitee",
+            password_hash="x",
+        )
+        db.session.add(second_invitee)
+        db.session.flush()
+        db.session.add(PortalMeetingParticipant(
+            meeting_id=self.meeting.id,
+            user_id=second_invitee.id,
+            role="ATTENDEE",
+            attendance_status="INVITED",
+        ))
+        db.session.commit()
+
         client = self.app.test_client()
         self._login(client, self.invitee.id)
 
@@ -393,6 +408,60 @@ class MeetingVisibilityTests(unittest.TestCase):
             link_url=f"/portal/meetings/{self.meeting.id}",
         ).filter(Notification.message.like("%Invitee proposal%")).one()
         self.assertIn("Invitee proposal", notification.message)
+        second_notification = Notification.query.filter_by(
+            user_id=second_invitee.id,
+            link_url=f"/portal/meetings/{self.meeting.id}",
+        ).filter(Notification.message.like("%Invitee proposal%")).one()
+        self.assertEqual(second_notification.email_delivery_mode, "MEETING")
+        delivery = NotificationEmailDelivery.query.filter_by(
+            notification_id=second_notification.id,
+        ).one()
+        self.assertEqual(delivery.user_id, second_invitee.id)
+        self.assertEqual(delivery.status, "PENDING")
+
+    def test_manager_agenda_item_notifies_all_other_meeting_participants(self):
+        second_invitee = User(
+            email="second-invitee@example.test",
+            name="Second Invitee",
+            password_hash="x",
+        )
+        db.session.add(second_invitee)
+        db.session.flush()
+        db.session.add(PortalMeetingParticipant(
+            meeting_id=self.meeting.id,
+            user_id=second_invitee.id,
+            role="ATTENDEE",
+            attendance_status="INVITED",
+        ))
+        db.session.commit()
+
+        client = self.app.test_client()
+        self._login(client, self.organizer.id)
+        response = client.post(
+            f"/portal/meetings/{self.meeting.id}/agenda",
+            data={"agenda_title": "Organizer agenda item"},
+        )
+        self.assertEqual(response.status_code, 302)
+
+        for user in (self.invitee, second_invitee):
+            with self.subTest(user=user.email):
+                notification = Notification.query.filter_by(
+                    user_id=user.id,
+                    link_url=f"/portal/meetings/{self.meeting.id}",
+                ).filter(Notification.message.like("%Organizer agenda item%")).one()
+                self.assertEqual(notification.email_delivery_mode, "MEETING")
+                delivery = NotificationEmailDelivery.query.filter_by(
+                    notification_id=notification.id,
+                ).one()
+                self.assertEqual(delivery.user_id, user.id)
+                self.assertEqual(delivery.status, "PENDING")
+
+        self.assertEqual(
+            Notification.query.filter_by(
+                user_id=self.organizer.id,
+            ).filter(Notification.message.like("%Organizer agenda item%")).count(),
+            0,
+        )
 
     def test_uninvited_user_cannot_add_agenda_proposal(self):
         client = self.app.test_client()

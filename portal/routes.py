@@ -444,6 +444,7 @@ from services.hr_request_workflow import (
     cancel_request_flow,
     current_step as current_hr_request_step,
     decide_request as decide_hr_request,
+    dismiss_terminal_hr_request_task_notifications,
     direct_approver_names_for_requests,
     escalation_setting_key,
     get_escalation_policies,
@@ -9485,32 +9486,43 @@ def meeting_add_agenda_item(meeting_id: int):
         owner_user_id=owner_user_id,
         sort_order=next_order,
     ))
+    actor_id = int(getattr(current_user, "id", 0) or 0)
+    actor_label = _meeting_user_label(current_user, f"#{actor_id}")
+    if can_manage:
+        notification_message = f"تمت إضافة بند جديد إلى اجتماع: {row.title} - {title[:255]}"
+        notification_subject = f"بند جديد لاجتماع: {row.title}"
+        body_intro = f"أضاف {actor_label} بندًا جديدًا إلى الاجتماع."
+    else:
+        notification_message = f"مقترح بند: {title[:255]} - {row.title}"
+        notification_subject = f"مقترح بند لاجتماع: {row.title}"
+        body_intro = f"أضاف {actor_label} مقترح بند إلى الاجتماع."
+
+    body_lines = [
+        body_intro,
+        "",
+        f"الاجتماع: {row.title}",
+        f"البند: {title[:255]}",
+    ]
+    if notes:
+        body_lines.extend(["", "الملاحظات:", notes])
+    body_lines.extend([
+        "",
+        "رابط فتح الاجتماع:",
+        url_for("portal.meeting_view", meeting_id=row.id, _external=True),
+    ])
+    _meeting_notify_users(
+        [
+            uid for uid in _meeting_audience_user_ids(row)
+            if int(uid) != actor_id
+        ],
+        notification_message,
+        level="INFO",
+        subject=notification_subject,
+        body="\n".join(body_lines),
+        sender_id=getattr(current_user, "id", None),
+        link_url=notification_target_path("PORTAL_MEETING", row.id),
+    )
     if not can_manage:
-        proposer_label = _meeting_user_label(current_user, f"#{current_user.id}")
-        owner_id = getattr(row, "created_by_user_id", None)
-        body_lines = [
-            f"أضاف {proposer_label} مقترح بند إلى الاجتماع.",
-            "",
-            f"الاجتماع: {row.title}",
-            f"البند المقترح: {title[:255]}",
-        ]
-        if notes:
-            body_lines.extend(["", "الملاحظات:", notes])
-        body_lines.extend([
-            "",
-            "رابط فتح الاجتماع:",
-            url_for("portal.meeting_view", meeting_id=row.id, _external=True),
-        ])
-        if owner_id and int(owner_id) != int(getattr(current_user, "id", 0) or 0):
-            _meeting_notify_users(
-                [owner_id],
-                f"مقترح بند: {title[:255]} - {row.title}",
-                level="INFO",
-                subject=f"مقترح بند لاجتماع: {row.title}",
-                body="\n".join(body_lines),
-                sender_id=getattr(current_user, "id", None),
-                link_url=notification_target_path("PORTAL_MEETING", row.id),
-            )
         _portal_audit(
             "MEETING_AGENDA_PROPOSAL_ADD",
             note=f"meeting_id={row.id} proposer_id={getattr(current_user, 'id', None)} title={title[:255]}",
@@ -9521,7 +9533,7 @@ def meeting_add_agenda_item(meeting_id: int):
     if can_manage:
         flash("تمت إضافة بند الأجندة.", "success")
     else:
-        flash("تمت إضافة مقترحك إلى أجندة الاجتماع وإشعار المنظم.", "success")
+        flash("تمت إضافة مقترحك إلى أجندة الاجتماع وإشعار المشاركين.", "success")
     return redirect(url_for("portal.meeting_view", meeting_id=meeting_id))
 
 
@@ -9801,6 +9813,11 @@ _PORTAL_NOTIFICATION_TICKET_NUMBER_RE = re.compile(
 @login_required
 def portal_open_notification(notif_id):
     """Mark a portal notification read and open its administrative target."""
+    try:
+        if dismiss_terminal_hr_request_task_notifications(user_id=current_user.id):
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
     notification = (
         Notification.query
         .filter(Notification.id == notif_id)
@@ -9844,6 +9861,11 @@ def portal_notifications():
 
     We reuse the global Notification table (already used across Masar).
     """
+    try:
+        if dismiss_terminal_hr_request_task_notifications(user_id=current_user.id):
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
     if request.method == "POST":
         action = (request.form.get("action") or "").strip().upper()
         try:
