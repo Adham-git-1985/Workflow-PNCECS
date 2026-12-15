@@ -387,7 +387,7 @@ class AttendanceManualEditPermissionTests(unittest.TestCase):
         self.assertEqual(correction.start_time, "08:00")
         self.assertEqual(correction.note, "Original correction")
 
-    def test_pending_personal_departure_is_not_a_checkout(self):
+    def test_pending_personal_departure_with_start_and_end_is_effective_checkout(self):
         employee = User(email="pending-departure@example.test", name="Pending Departure", password_hash="x", role="USER")
         permission_type = HRPermissionType(
             code="PERSONAL_PENDING_CHECKOUT",
@@ -419,8 +419,8 @@ class AttendanceManualEditPermissionTests(unittest.TestCase):
 
         self.assertEqual(summary["first_in"].hour, 7)
         self.assertEqual(summary["first_in"].minute, 32)
-        self.assertIsNone(summary["last_out"])
-        self.assertEqual(summary["status"], "INCOMPLETE")
+        self.assertEqual(summary["last_out"], datetime(2026, 9, 13, 13, 35))
+        self.assertEqual(summary["status"], "OK")
 
     def test_last_clock_departure_is_not_a_checkout_for_both_kinds_and_times(self):
         scenarios = (
@@ -455,12 +455,12 @@ class AttendanceManualEditPermissionTests(unittest.TestCase):
                 self.assertIsNone(summary["last_out"])
                 self.assertEqual(summary["status"], "INCOMPLETE")
 
-    def test_last_system_departure_is_not_a_checkout_regardless_of_approval_or_noon(self):
+    def test_last_system_departure_is_checkout_regardless_of_approval_or_noon(self):
         scenarios = (
-            ("SUBMITTED", False, "10:30"),
-            ("APPROVED", True, "13:30"),
+            ("SUBMITTED", False, "10:30", datetime(2026, 9, 14, 10, 30)),
+            ("APPROVED", True, "13:30", datetime(2026, 9, 14, 13, 30)),
         )
-        for index, (status, counts_as_work, from_time) in enumerate(scenarios, start=1):
+        for index, (status, counts_as_work, from_time, expected) in enumerate(scenarios, start=1):
             employee = User(
                 email=f"system-departure-{index}@example.test",
                 name=f"System Departure {index}",
@@ -493,8 +493,8 @@ class AttendanceManualEditPermissionTests(unittest.TestCase):
 
             with self.subTest(status=status, counts_as_work=counts_as_work, from_time=from_time):
                 summary = _summary_compute_one(employee.id, "2026-09-14")
-                self.assertIsNone(summary["last_out"])
-                self.assertEqual(summary["status"], "INCOMPLETE")
+                self.assertEqual(summary["last_out"], expected)
+                self.assertEqual(summary["status"], "OK")
 
     def test_clock_movement_after_system_departure_prevents_checkout_inference(self):
         employee = User(email="returned-after-departure@example.test", name="Returned", password_hash="x", role="USER")
@@ -582,8 +582,8 @@ class AttendanceManualEditPermissionTests(unittest.TestCase):
 
         request_row = HRPermissionRequest.query.one()
         summary = AttendanceDailySummary.query.filter_by(user_id=employee.id, day="2026-09-14").one()
-        self.assertIsNone(summary.last_out)
-        self.assertEqual(summary.status, "INCOMPLETE")
+        self.assertEqual(summary.last_out, datetime(2026, 9, 14, 13, 30))
+        self.assertEqual(summary.status, "OK")
 
         with self.app.test_request_context(
             f"/portal/hr/me/permissions/{request_row.id}/cancel",
@@ -828,7 +828,7 @@ class AttendanceManualEditPermissionTests(unittest.TestCase):
             db.session.commit()
             self.assertEqual(_summary_compute_one(employee.id, '2026-09-13')['last_out'], datetime(2026, 9, 13, 15, 0))
 
-    def test_system_departure_does_not_create_checkout_or_early_leave(self):
+    def test_system_departure_creates_checkout_without_early_leave(self):
         employee = User(email="departure-checkout@example.test", name="Employee", password_hash="x", role="USER")
         permission_type = HRPermissionType(
             code="PERSONAL_CHECKOUT",
@@ -867,9 +867,9 @@ class AttendanceManualEditPermissionTests(unittest.TestCase):
         with patch("portal.routes._effective_schedule_for_user", return_value=schedule):
             result = _summary_compute_one(employee.id, "2026-09-23")
 
-        self.assertIsNone(result["last_out"])
-        self.assertEqual(result["status"], "INCOMPLETE")
-        self.assertEqual(result["work_minutes"], 0)
+        self.assertEqual(result["last_out"], datetime(2026, 9, 23, 9, 55))
+        self.assertEqual(result["status"], "OK")
+        self.assertEqual(result["work_minutes"], 147)
         self.assertEqual(result["early_leave_minutes"], 0)
         self.assertEqual(result["overtime_minutes"], 0)
 

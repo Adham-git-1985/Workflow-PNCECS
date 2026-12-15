@@ -41898,6 +41898,43 @@ def _departure_source_start_times(record: dict) -> tuple[datetime, ...]:
     return tuple(dict.fromkeys(value for value in values if value))
 
 
+def _latest_effective_system_departure_checkout(events, departure_records) -> datetime | None:
+    """Return the last completed system departure that can close the day.
+
+    A system departure has two times: ``from`` is the employee's exit and
+    ``to`` is the expected return.  When no later clock movement exists, the
+    exit time is the best available checkout for the daily summary.  A later
+    clock movement (including a return from a clock departure) means the
+    employee was still moving after the request and the request must not close
+    the day by itself.
+
+    Clock C/E movements are intentionally excluded here.  They are handled as
+    temporary movements by the reconciliation report and should not become a
+    final checkout unless the timeclock supplies a normal B/O punch.
+    """
+    event_times = [
+        event.event_dt
+        for event in events or []
+        if getattr(event, 'event_dt', None)
+    ]
+    latest_event = max(event_times, default=None)
+    candidates = []
+    for record in departure_records or []:
+        if record.get('source') != 'SYSTEM' or not record.get('complete'):
+            continue
+        approval_status = (record.get('approval_status') or '').upper()
+        if approval_status and approval_status not in {'APPROVED', 'SUBMITTED', 'PENDING'}:
+            continue
+        candidates.extend(_departure_source_start_times(record))
+
+    eligible = [
+        candidate
+        for candidate in candidates
+        if latest_event is None or candidate >= latest_event
+    ]
+    return max(eligible, default=None)
+
+
 def _departure_display_lines(records: list[dict] | tuple[dict, ...]) -> list[dict[str, str]]:
     """Build source-labelled clock and Masar times for one report cell."""
     lines: list[dict[str, str]] = []
@@ -46170,6 +46207,15 @@ def _summary_compute_one(user_id: int, day_str: str, departure_records=None):
         departure_records = _reconciled_departure_records(
             [user_id], day_str, day_str, include_pending=True,
         )
+
+    # A complete Masar departure contains both the exit and return times.  If
+    # no later timeclock movement exists, its starting time is the effective
+    # checkout for this daily summary.  Keep the normal B/O punch authoritative
+    # whenever one exists, and do not treat a clock C/E movement as a final
+    # checkout here.
+    departure_checkout = _latest_effective_system_departure_checkout(evs, departure_records)
+    if departure_checkout and not last_out:
+        last_out = departure_checkout
 
     manual_override = _manual_attendance_override(user_id, day_str)
     if manual_override:
