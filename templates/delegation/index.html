@@ -4,7 +4,7 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
   <div>
     <h3 class="mb-1">🧑‍🤝‍🧑 {% if can_manage %}إدارة التفويضات{% else %}تفويضي{% endif %}</h3>
-    <small class="text-muted">تحديد تفويض بتاريخ محدد أو لمدة (عدد أيام) أو بوقت بداية ونهاية.</small>
+    <small class="text-muted">يمكّن التفويضُ المفوَّضَ له من العمل نيابةً عن المفوِّض خلال المدة المحددة.</small>
   </div>
 </div>
 
@@ -13,10 +13,21 @@
     <strong>إنشاء تفويض جديد</strong>
   </div>
   <div class="card-body">
+    <div class="alert alert-info d-flex gap-2 align-items-start mb-4" role="note">
+      <i class="bi bi-info-circle mt-1" aria-hidden="true"></i>
+      <div>
+        <strong>ما الذي يوضحه التفويض؟</strong>
+        <div class="small mt-1">
+          حدّد الشخص الذي يفوِّض، والشخص المفوَّض له، ثم اكتب بوضوح المهمة أو المعاملة
+          التي سيجري تنفيذها بالنيابة عنه، مثل: <em>اعتماد طلبات الإجازة العادية</em>.
+        </div>
+      </div>
+    </div>
+
     <form method="post" action="{{ url_for('delegation.create') }}" class="row g-3">
       {% if can_manage %}
       <div class="col-md-4">
-        <label class="form-label">المستخدم الأصيل</label>
+        <label class="form-label">المفوِّض <span class="text-muted">(صاحب الصلاحية)</span></label>
         <select name="from_user_id" class="form-select" required>
           <option value="">— اختر —</option>
           {% for u in users %}
@@ -28,14 +39,14 @@
       </div>
       {% else %}
       <div class="col-md-4">
-        <label class="form-label">المستخدم الأصيل</label>
+        <label class="form-label">المفوِّض <span class="text-muted">(صاحب الصلاحية)</span></label>
         <input type="text" class="form-control" value="{{ current_user.email }}{% if current_user.name %} — {{ current_user.name }}{% endif %}" disabled>
         <input type="hidden" name="from_user_id" value="{{ current_user.id }}">
       </div>
       {% endif %}
 
       <div class="col-md-4">
-        <label class="form-label">المفوّض إليه</label>
+        <label class="form-label">المفوَّض له <span class="text-muted">(من سينفّذ)</span></label>
         <select name="to_user_id" class="form-select" required>
           <option value="">— اختر —</option>
           {% for u in delegatee_users %}
@@ -48,6 +59,13 @@
             <div class="form-text text-warning">لا توجد جهة مؤهلة للتفويض. تأكد من ربط ملفك وملفات الموظفين بالهيكل التنظيمي.</div>
           {% endif %}
         {% endif %}
+      </div>
+
+      <div class="col-md-4">
+        <label class="form-label">موضوع التفويض <span class="text-muted">(ماذا سيفعل؟)</span></label>
+        <textarea name="delegation_subject" rows="2" class="form-control" maxlength="1000" required
+                  placeholder="مثال: اعتماد طلبات الإجازة العادية ومتابعتها"></textarea>
+        <div class="form-text">اكتب الخدمة أو المعاملة أو الصلاحية بشكل محدد، وليس سبب الغياب فقط.</div>
       </div>
 
       <div class="col-md-4">
@@ -85,11 +103,6 @@
         <input type="datetime-local" name="end_dt" class="form-control">
       </div>
 
-      <div class="col-md-12">
-        <label class="form-label">ملاحظة (اختياري)</label>
-        <textarea name="note" rows="2" class="form-control" placeholder="سبب التفويض أو تعليمات..."></textarea>
-      </div>
-
       <div class="col-12">
         <button class="btn btn-primary">
           <i class="bi bi-check2-circle"></i>
@@ -110,8 +123,9 @@
         <thead class="table-light">
           <tr>
             <th>#</th>
-            <th>الأصيل</th>
-            <th>المفوّض إليه</th>
+            <th>المفوِّض<br><small class="text-muted fw-normal">صاحب الصلاحية</small></th>
+            <th>المفوَّض له<br><small class="text-muted fw-normal">من سينفّذ</small></th>
+            <th>موضوع التفويض<br><small class="text-muted fw-normal">الصلاحية أو المعاملة</small></th>
             <th>البداية</th>
             <th>الانتهاء</th>
             <th>الحالة</th>
@@ -146,6 +160,13 @@
             <td>
               {% if d.to_user %}<strong>{{ d.to_user.email }}</strong>{% else %}#{{ d.to_user_id }}{% endif %}
             </td>
+            <td>
+              {% if d.note %}
+                <span class="badge bg-light text-dark border fw-normal text-wrap text-start">{{ d.note }}</span>
+              {% else %}
+                <span class="text-danger small"><i class="bi bi-exclamation-triangle"></i> غير محدد</span>
+              {% endif %}
+            </td>
             <td>{{ d.starts_at.strftime("%Y-%m-%d %H:%M") if d.starts_at else "-" }}</td>
             <td>{{ d.expires_at.strftime("%Y-%m-%d %H:%M") if d.expires_at else "-" }}</td>
             <td><span class="badge bg-{{ badge }}">{{ status }}</span></td>
@@ -162,17 +183,9 @@
               {% endif %}
             </td>
           </tr>
-          {% if d.note %}
-            <tr class="table-light">
-              <td></td>
-              <td colspan="6">
-                <small class="text-muted">📝 {{ d.note }}</small>
-              </td>
-            </tr>
-          {% endif %}
         {% else %}
           <tr>
-            <td colspan="7" class="text-center py-4 text-muted">لا توجد تفويضات.</td>
+            <td colspan="8" class="text-center py-4 text-muted">لا توجد تفويضات.</td>
           </tr>
         {% endfor %}
         </tbody>

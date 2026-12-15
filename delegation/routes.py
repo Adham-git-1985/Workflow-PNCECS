@@ -176,7 +176,15 @@ def create():
         # Self-delegation: delegator must be the current user
         from_user_id = current_user.id
     mode = (request.form.get("mode") or "days").strip().lower()
-    note = (request.form.get("note") or "").strip()
+    # Keep accepting the legacy ``note`` key while giving the UI a precise
+    # name for the information users actually need to provide: what is being
+    # delegated.  The database column remains ``note`` for backward
+    # compatibility with existing delegation records.
+    delegation_subject = (
+        request.form.get("delegation_subject")
+        or request.form.get("note")
+        or ""
+    ).strip()
 
     if can_manage and not from_user_id:
         flash("يرجى اختيار المستخدم الأصيل.", "danger")
@@ -262,7 +270,7 @@ def create():
         expires_at=expires_at,
         is_active=True,
         created_by_id=current_user.id,
-        note=note or None,
+        note=delegation_subject or None,
     )
 
     try:
@@ -275,7 +283,10 @@ def create():
             action="DELEGATION_CREATE",
             old_status=None,
             new_status=None,
-            note=f"تفويض من User#{from_user_id} إلى User#{to_user_id} حتى {expires_at}",
+            note=(
+                f"تفويض من User#{from_user_id} إلى User#{to_user_id} حتى {expires_at}; "
+                f"موضوع التفويض: {delegation_subject or 'غير محدد'}"
+            ),
             target_type="DELEGATION",
             target_id=d.id
         ))
