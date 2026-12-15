@@ -108,6 +108,56 @@ def _normalize(value: str | None) -> str:
     return "".join(ch for ch in (value or "").strip().upper() if ch.isalnum())
 
 
+def _is_super_admin_actor(user: User | None) -> bool:
+    """Return whether *user* is a super-admin in the current work context.
+
+    ``User.has_role`` resolves a selected delegated principal first.  Keep
+    delegated sessions scoped to that principal, while using the stored role
+    as a defensive fallback in personal mode so a legacy role label cannot
+    reject a super-admin at the final approval POST.
+    """
+    if not user:
+        return False
+
+    try:
+        if user.has_role("SUPER_ADMIN"):
+            return True
+    except Exception:
+        pass
+
+    delegated_context = False
+    try:
+        from flask import current_user, has_request_context
+        from utils.permissions import is_delegated_identity_selected
+
+        delegated_context = bool(
+            has_request_context()
+            and getattr(current_user, "is_authenticated", False)
+            and int(getattr(current_user, "id", 0) or 0) == int(getattr(user, "id", 0) or 0)
+            and is_delegated_identity_selected()
+        )
+    except Exception:
+        # Keep background jobs and older installations working if the
+        # delegation helpers are unavailable outside a request context.
+        pass
+
+    # In delegated mode ``has_role`` has already evaluated the selected
+    # principal. Do not fall back to the technical account's stored role.
+    if delegated_context:
+        return False
+
+    try:
+        raw_role = str(getattr(user, "role", "") or "").strip()
+        normalized_role = canonical_role_key(raw_role)
+        if normalized_role in {"SUPERADMIN", "SUPER_ADMIN"}:
+            return True
+        if normalized_role.startswith("SUPER") and "ADMIN" in normalized_role:
+            return True
+        return "سوبر" in raw_role and ("أدمن" in raw_role or "ادمن" in raw_role)
+    except Exception:
+        return False
+
+
 def _is_secretary_general_label(value: str | None) -> bool:
     """Return whether a role/title/org label identifies the Secretary General.
 
@@ -1810,13 +1860,10 @@ def request_progress_map(kind: str, rows: Iterable) -> dict[int, dict[str, str]]
 
 
 def can_user_act(user: User, step: HRRequestApprovalStep | None, *, now: datetime | None = None) -> bool:
-    if not user or not step or (step.status or "").upper() != "PENDING":
+    if not user or not step or str(step.status or "").strip().upper() != "PENDING":
         return False
-    try:
-        if user.has_role("SUPER_ADMIN"):
-            return True
-    except Exception:
-        pass
+    if _is_super_admin_actor(user):
+        return True
     # The Secretary-General receives compensatory leave submissions as a
     # tracked copy only.  Enforce that distinction here as well as in the UI,
     # so a broad HR permission cannot turn the observer copy into an approval
@@ -2433,10 +2480,7 @@ def request_ids_user_can_act_on(user: User, kind: str) -> list[int]:
         return []
 
     can_approve_every_request = _can_approve_all_requests(user)
-    try:
-        can_approve_every_request = can_approve_every_request or user.has_role("SUPER_ADMIN")
-    except Exception:
-        pass
+    can_approve_every_request = can_approve_every_request or _is_super_admin_actor(user)
     if can_approve_every_request:
         return [
             int(request_id)
@@ -2627,7 +2671,7 @@ def can_view_request(user: User, kind: str, request_id: int) -> bool:
         if _user_participated_in_step(user.id, step):
             return True
     try:
-        return bool(user.has_perm("HR_REQUESTS_VIEW_ALL") or user.has_role("SUPER_ADMIN"))
+        return bool(user.has_perm("HR_REQUESTS_VIEW_ALL") or _is_super_admin_actor(user))
     except Exception:
         return False
 

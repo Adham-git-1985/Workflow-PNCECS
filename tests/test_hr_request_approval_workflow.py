@@ -130,7 +130,8 @@ class HRRequestApprovalWorkflowTests(unittest.TestCase):
         self.general_director = User(email="director@example.test", name="General Director", password_hash="x", role="directorate_head")
         self.hr = User(email="hr@example.test", name="HR Manager", password_hash="x", role="HR")
         self.secretary = User(email="secretary@example.test", name="Secretary General", password_hash="x", role="General_secretary")
-        db.session.add_all((self.employee, self.manager, self.general_director, self.hr, self.secretary))
+        self.super_admin = User(email="superadmin@example.test", name="Super Admin", password_hash="x", role="SUPER_ADMIN")
+        db.session.add_all((self.employee, self.manager, self.general_director, self.hr, self.secretary, self.super_admin))
         db.session.flush()
 
         organization = Organization(name_ar="Organization", code="ORG")
@@ -911,6 +912,49 @@ class HRRequestApprovalWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(permission_request.status, "APPROVED")
+
+    def test_super_admin_can_approve_official_departure_from_final_stage(self):
+        official_type = HRPermissionType(
+            code="OFFICIAL",
+            name_ar="Official departure",
+            requires_approval=True,
+            is_active=True,
+        )
+        db.session.add(official_type)
+        db.session.flush()
+        permission_request = HRPermissionRequest(
+            user_id=self.employee.id,
+            permission_type_id=official_type.id,
+            day="2026-09-01",
+            from_time="10:00",
+            to_time="11:00",
+            status="SUBMITTED",
+            submitted_at=datetime.utcnow(),
+        )
+        db.session.add(permission_request)
+        db.session.flush()
+
+        start_request_flow(KIND_PERMISSION, permission_request)
+        first_step = current_step(KIND_PERMISSION, permission_request.id)
+        self.assertEqual(first_step.approver_user_id, self.manager.id)
+        self.assertEqual(
+            decide_request(KIND_PERMISSION, permission_request, self.manager, "APPROVE"),
+            "NEXT",
+        )
+        final_step = current_step(KIND_PERMISSION, permission_request.id)
+        self.assertEqual(final_step.stage_code, STAGE_SECRETARY_GENERAL)
+        self.assertEqual(final_step.approver_user_id, self.secretary.id)
+        self.assertTrue(can_user_act(self.super_admin, final_step))
+
+        client = self.app.test_client()
+        self._login(client, self.super_admin.id)
+        response = client.post(
+            f"/portal/hr/approvals/permissions/{permission_request.id}",
+            data={"action": "APPROVE"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(permission_request.status, "APPROVED")
+        self.assertEqual(final_step.decided_by_id, self.super_admin.id)
 
     def test_submission_notifies_only_requester_and_assigned_manager(self):
         db.session.add_all([
