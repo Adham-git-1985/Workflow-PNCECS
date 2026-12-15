@@ -51032,6 +51032,13 @@ def _portal_admin_hr_report_shortcut_definitions():
             "permissions": (HR_REPORTS_VIEW,),
         },
         {
+            "title": "كشف الدوام اليومي الفعلي",
+            "desc": "لوحة الدوام اليومية الفعلية للحضور والإجازات والعمل عن بُعد والغياب.",
+            "icon": "bi-clock-history",
+            "endpoint": "portal.hr_attendance_daily",
+            "permissions": (HR_ATT_READ,),
+        },
+        {
             "title": "تقرير تحليل الدوام",
             "desc": "تحليل التأخير والخروج المبكر والمغادرات مع الإجماليات.",
             "icon": "bi-bar-chart-line",
