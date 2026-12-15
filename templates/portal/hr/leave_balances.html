@@ -143,9 +143,12 @@
               <td>{{ "%.2f"|format(r.total or 0) if r.deducts_from_balance else '—' }}</td>
               <td>
                 {% if r.deducts_from_balance %}
-                  {{ "%.2f"|format(r.used or 0) }}
-                  {% if r.is_sick %}
-                    <a class="d-block small" href="{{ url_for('portal.hr_leaves_report', year=year, status='APPROVED', user_id=selected_user.id, leave_type_id=r.lt.id) }}">عرض الإجازات المرضية المستهلكة</a>
+                  {% if (r.used or 0) > 0 %}
+                    <a class="link-primary fw-semibold" href="{{ url_for('portal.hr_leaves_report', year=year, status='APPROVED', user_id=selected_user.id, leave_type_id=r.lt.id) }}" title="عرض تفاصيل الإجازات المعتمدة المستهلكة من هذا الرصيد">
+                      {{ "%.2f"|format(r.used or 0) }}
+                    </a>
+                  {% else %}
+                    {{ "%.2f"|format(r.used or 0) }}
                   {% endif %}
                 {% else %}—{% endif %}
               </td>
