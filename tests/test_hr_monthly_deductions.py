@@ -44,6 +44,7 @@ from portal.routes import (
     _activate_due_leave_rollover_decisions,
     _annual_bucket_rows,
     _leave_balance_display_values,
+    _leave_balance_consumption_deduction_rows,
     _leave_balance_usage_by_year,
     _leave_entitlement_days,
     _leave_rollover_rows,
@@ -1159,6 +1160,58 @@ class MonthlyAttendanceDeductionTests(unittest.TestCase):
         )
         self.assertEqual(used_after_reversal, 0.0)
         self.assertEqual(entitlement - used_after_reversal, 12.0)
+
+    def test_consumption_details_include_final_attendance_deduction_days(self):
+        leave_type = HRLeaveType(
+            code="ANNUAL",
+            name_ar="Ø¥Ø¬Ø§Ø²Ø© Ø³Ù†ÙˆÙŠØ©",
+            deduct_from_balance=True,
+            day_count_basis="CALENDAR_DAYS",
+            is_active=True,
+        )
+        db.session.add(leave_type)
+        db.session.flush()
+        db.session.add(HRLeaveBalance(
+            user_id=self.user.id,
+            leave_type_id=leave_type.id,
+            year=2026,
+            total_days=10,
+        ))
+        db.session.add(HRLeaveRequest(
+            user_id=self.user.id,
+            leave_type_id=leave_type.id,
+            start_date="2026-09-30",
+            end_date="2026-09-30",
+            days=1,
+            status="APPROVED",
+        ))
+        run = HRAttendanceDeductionRun(year=2026, month=8, status="FINAL")
+        db.session.add(run)
+        db.session.flush()
+        db.session.add(HRAttendanceDeductionItem(
+            run_id=run.id,
+            user_id=self.user.id,
+            deduction_leave_type_id=leave_type.id,
+            leave_deduction_days=5.0,
+        ))
+        db.session.commit()
+
+        details = _leave_balance_consumption_deduction_rows(
+            self.user.id,
+            leave_type,
+            2026,
+        )
+        self.assertEqual(len(details), 1)
+        self.assertEqual(details[0]["days"], 5.0)
+        self.assertEqual(
+            _leave_used_days_as_of(
+                self.user.id,
+                leave_type.id,
+                2026,
+                date(2026, 12, 31),
+            ),
+            6.0,
+        )
 
     def test_reverse_action_requires_reason_and_restores_balance_effect(self):
         admin = User(

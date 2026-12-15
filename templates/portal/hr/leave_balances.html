@@ -144,7 +144,7 @@
               <td>
                 {% if r.deducts_from_balance %}
                   {% if (r.used or 0) > 0 %}
-                    <a class="link-primary fw-semibold" href="{{ url_for('portal.hr_leaves_report', year=year, status='APPROVED', user_id=selected_user.id, leave_type_id=r.lt.id) }}" title="عرض تفاصيل الإجازات المعتمدة المستهلكة من هذا الرصيد">
+                    <a class="link-primary fw-semibold" href="{{ url_for('portal.hr_leaves_report', year=year, consumed=1, user_id=selected_user.id, leave_type_id=r.lt.id) }}" title="عرض جميع تفاصيل الاستهلاك من هذا الرصيد">
                       {{ "%.2f"|format(r.used or 0) }}
                     </a>
                   {% else %}

@@ -45264,6 +45264,97 @@ def hr_alerts():
     )
 
 
+def _leave_balance_consumption_deduction_rows(
+    user_id: int,
+    balance_type: HRLeaveType | None,
+    year: int,
+) -> list[dict]:
+    """Return finalized attendance deductions that consume a leave balance.
+
+    The balance summary includes these rows alongside approved leave requests.
+    The old leave report only queried ``HRLeaveRequest``, which made a balance
+    such as six consumed days appear as one one-day leave request.
+    """
+    if not balance_type or not _leave_type_owns_balance(balance_type):
+        return []
+
+    source_years = {int(year)}
+    if _is_annual_balance_type(balance_type):
+        if _annual_bucket_allocation(user_id, balance_type.id, int(year)):
+            source_years.add(int(year) - 1)
+        source_years.update(
+            _annual_extended_source_years(
+                user_id,
+                balance_type.id,
+                int(year),
+                date.today(),
+            )
+        )
+
+    try:
+        items = (
+            HRAttendanceDeductionItem.query
+            .join(
+                HRAttendanceDeductionRun,
+                HRAttendanceDeductionRun.id == HRAttendanceDeductionItem.run_id,
+            )
+            .join(
+                HRLeaveType,
+                HRLeaveType.id == HRAttendanceDeductionItem.deduction_leave_type_id,
+            )
+            .filter(HRAttendanceDeductionItem.user_id == int(user_id))
+            .filter(HRAttendanceDeductionRun.status == "FINAL")
+            .filter(HRAttendanceDeductionRun.year.in_(sorted(source_years)))
+            .filter(or_(
+                HRLeaveType.id == int(balance_type.id),
+                HRLeaveType.balance_source_leave_type_id == int(balance_type.id),
+            ))
+            .filter(HRAttendanceDeductionItem.leave_deduction_days > 0)
+            .order_by(
+                HRAttendanceDeductionRun.year.desc(),
+                HRAttendanceDeductionRun.month.desc(),
+                HRAttendanceDeductionRun.id.desc(),
+                HRAttendanceDeductionItem.id.desc(),
+            )
+            .all()
+        )
+    except Exception:
+        current_app.logger.exception(
+            "Unable to load leave-balance deduction details for user %s",
+            user_id,
+        )
+        return []
+
+    rows = []
+    for item in items:
+        run = getattr(item, "run", None)
+        try:
+            details = json.loads(getattr(item, "details_json", None) or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            details = {}
+        selected_sources = details.get("selected_sources") or []
+        source_labels = [
+            _LEAVE_DEDUCTION_SOURCE_LABELS.get(code, code)
+            for code in selected_sources
+            if code
+        ]
+        rows.append({
+            "run_id": getattr(run, "id", None),
+            "year": getattr(run, "year", None),
+            "month": getattr(run, "month", None),
+            "month_label": (
+                f"{int(run.year):04d}-{int(run.month):02d}"
+                if run and run.year and run.month else "—"
+            ),
+            "leave_type": getattr(item, "deduction_leave_type", None),
+            "days": float(getattr(item, "leave_deduction_days", 0) or 0),
+            "sources": "، ".join(source_labels),
+            "status": getattr(run, "status", "FINAL") if run else "FINAL",
+            "created_at": getattr(run, "approved_at", None) or getattr(run, "created_at", None),
+        })
+    return rows
+
+
 @portal_bp.route('/hr/leaves/report', methods=['GET'])
 
 @login_required
@@ -45277,6 +45368,9 @@ def hr_leaves_report():
     to_day = (request.args.get('to') or '').strip()
     year_raw = (request.args.get('year') or '').strip()
     status = (request.args.get('status') or '').strip().upper()
+    consumed_only = (request.args.get('consumed') or '').strip().lower() in {
+        '1', 'true', 'yes', 'on',
+    }
     user_id_raw = (request.args.get('user_id') or '').strip()
     leave_type_id_raw = (request.args.get('leave_type_id') or '').strip()
 
@@ -45291,6 +45385,10 @@ def hr_leaves_report():
     valid_statuses = {'SUBMITTED', 'APPROVED', 'REJECTED', 'CANCELLED', 'DRAFT'}
     if status not in valid_statuses:
         status = ''
+    if status:
+        # Choosing an explicit status from the report filter leaves the
+        # balance-consumption view and returns to the ordinary request report.
+        consumed_only = False
 
     # The balance report links here with a year. Use the request start year,
     # matching the balance allocator's funding-year rule.
@@ -45313,11 +45411,46 @@ def hr_leaves_report():
             HRLeaveType.id == leave_type_id,
             HRLeaveType.balance_source_leave_type_id == leave_type_id,
         ))
-    if status:
+    if consumed_only:
+        q = q.filter(HRLeaveRequest.status.in_(['APPROVED', 'CANCELLED']))
+    elif status:
         q = q.filter(HRLeaveRequest.status == status)
 
     q = q.order_by(HRLeaveRequest.id.desc())
     rows = q.limit(500).all()
+
+    deduction_rows = []
+    consumption_total = 0.0
+    leave_request_consumption_total = 0.0
+    deduction_consumption_total = 0.0
+    if consumed_only and user_id and leave_type_id:
+        selected_type = db.session.get(HRLeaveType, leave_type_id)
+        balance_type = _leave_balance_source_type(selected_type)
+        deduction_rows = _leave_balance_consumption_deduction_rows(
+            user_id,
+            balance_type,
+            year,
+        )
+        leave_request_consumption_total = sum(
+            float(row.days or 0) for row in rows
+            if (row.status or '').upper() in {'APPROVED', 'CANCELLED'}
+        )
+        deduction_consumption_total = sum(
+            float(row.get('days') or 0) for row in deduction_rows
+        )
+        try:
+            balance_values = _leave_balance_display_values(
+                user_id,
+                balance_type,
+                year,
+            )
+            consumption_total = float(balance_values.get('used') or 0.0)
+        except Exception:
+            consumption_total = 0.0
+        if consumption_total <= 0:
+            consumption_total = (
+                leave_request_consumption_total + deduction_consumption_total
+            )
 
     # Optional export
     if (request.args.get('export') or '').lower() == 'csv':
@@ -45353,10 +45486,15 @@ def hr_leaves_report():
         to_day=to_day,
         year=year,
         status=status,
+        consumed_only=consumed_only,
         selected_user_id=user_id,
         selected_leave_type_id=leave_type_id,
         selected_user=db.session.get(User, user_id) if user_id else None,
         selected_leave_type=db.session.get(HRLeaveType, leave_type_id) if leave_type_id else None,
+        deduction_rows=deduction_rows,
+        consumption_total=consumption_total,
+        leave_request_consumption_total=leave_request_consumption_total,
+        deduction_consumption_total=deduction_consumption_total,
     )
 
 # Portal Admin: Integrations (Timeclock file on server)

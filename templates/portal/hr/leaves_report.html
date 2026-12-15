@@ -41,14 +41,30 @@
     <div class="col-md-5">
       {% if selected_user_id %}<input type="hidden" name="user_id" value="{{ selected_user_id }}">{% endif %}
       {% if selected_leave_type_id %}<input type="hidden" name="leave_type_id" value="{{ selected_leave_type_id }}">{% endif %}
+      {% if consumed_only %}<input type="hidden" name="consumed" value="1">{% endif %}
       <button class="btn btn-primary w-100" type="submit"><i class="bi bi-search"></i> عرض</button>
     </div>
   </form>
 </div>
 
+{% if consumed_only %}
+<div class="alert alert-primary d-flex align-items-start gap-2 mb-3">
+  <i class="bi bi-calculator mt-1"></i>
+  <div>
+    <div class="fw-semibold">ملخص الاستهلاك من الرصيد</div>
+    <div>إجمالي المستهلك: <strong>{{ "%.2f"|format(consumption_total or 0) }} يوم</strong></div>
+    <div class="small text-muted">طلبات الإجازات: {{ "%.2f"|format(leave_request_consumption_total or 0) }} يوم · خصومات الدوام: {{ "%.2f"|format(deduction_consumption_total or 0) }} يوم</div>
+  </div>
+</div>
+{% endif %}
+
 <div class="bg-white rounded-3 shadow-sm p-3">
   <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
-    <div class="text-muted small">عدد النتائج: {{ rows|length }}</div>
+    {% if consumed_only %}
+      <div class="text-muted small">طلبات الإجازات: {{ rows|length }} · عمليات خصم الدوام: {{ deduction_rows|length }}</div>
+    {% else %}
+      <div class="text-muted small">عدد النتائج: {{ rows|length }}</div>
+    {% endif %}
     {% if reminder_count and reminder_count>0 %}
       <div class="alert alert-warning py-1 px-2 mb-0">تم إرسال {{ reminder_count }} تنبيه/تنبيهات للطلبات المتأخرة.</div>
     {% endif %}
@@ -97,5 +113,36 @@
       </tbody>
     </table>
   </div>
+
+  {% if consumed_only and deduction_rows %}
+  <div class="mt-4">
+    <h5 class="mb-2"><i class="bi bi-clock-history"></i> خصومات الدوام من رصيد الإجازة</h5>
+    <div class="text-muted small mb-2">هذه الأيام جزء من قيمة «المستهلك» لأنها خُصمت من الرصيد ضمن عمليات خصم الدوام المعتمدة.</div>
+    <div class="table-responsive">
+      <table class="table table-sm table-bordered align-middle">
+        <thead>
+          <tr>
+            <th>الشهر</th>
+            <th>نوع الرصيد</th>
+            <th>الأيام المستهلكة</th>
+            <th>المصادر</th>
+            <th>الحالة</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for deduction in deduction_rows %}
+          <tr>
+            <td>{{ deduction.month_label }}</td>
+            <td>{{ deduction.leave_type.name_ar if deduction.leave_type else '—' }}</td>
+            <td class="fw-semibold text-danger">{{ "%.2f"|format(deduction.days or 0) }}</td>
+            <td>{{ deduction.sources or '—' }}</td>
+            <td><span class="badge text-bg-success">معتمد</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
 </div>
 {% endblock %}
