@@ -112,6 +112,7 @@ from services.attendance_schedule_change_workflow import (
     ensure_schedule_change_workflow_template,
     is_schedule_change_template,
     schedule_change_form_context,
+    schedule_change_request_title,
     schedule_change_view_context,
 )
 from services.correspondence_procedure import (
@@ -5040,7 +5041,7 @@ def new_request():
                     return redirect(request.url)
                 # The new workflow owns these values; the generic free-text
                 # fields must not be able to change its title or request type.
-                title = SCHEDULE_CHANGE_TEMPLATE_NAME
+                title = schedule_change_request_title(working_user)
                 description = schedule_change_payload["comparison_text"]
                 request_type_name = SCHEDULE_CHANGE_REQUEST_TYPE
 

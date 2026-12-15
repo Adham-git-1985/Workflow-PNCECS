@@ -38,6 +38,7 @@ from services.attendance_schedule import (
     ATTENDANCE_SCHEDULE_PUBLISHED_STATUSES,
     attendance_schedule_cycle_days,
     attendance_schedule_cycle_start,
+    notify_attendance_schedule_stakeholders,
 )
 from services.hr_request_workflow import (
     hr_approval_user_ids,
@@ -46,6 +47,7 @@ from services.hr_request_workflow import (
     resolve_responsible_managers,
     secretary_general_user_ids,
 )
+from utils.notification_links import notification_target_path
 
 
 SCHEDULE_CHANGE_TEMPLATE_NAME = "تعديل جدول الدوام"
@@ -724,6 +726,16 @@ def is_schedule_change_template(template: WorkflowTemplate | None) -> bool:
     )
 
 
+def schedule_change_request_title(employee: User | None) -> str:
+    """Build the request title with the employee name for easy identification."""
+    employee_name = _clean_text(getattr(employee, "full_name", None)) if employee else ""
+    if not employee_name and employee:
+        employee_name = _clean_text(getattr(employee, "email", None))
+    if not employee_name:
+        return SCHEDULE_CHANGE_TEMPLATE_NAME
+    return f"{SCHEDULE_CHANGE_TEMPLATE_NAME} - {employee_name}"[:200]
+
+
 def schedule_change_view_context(record: HRAttendanceScheduleChangeRequest | None) -> dict | None:
     if not record:
         return None
@@ -854,6 +866,27 @@ def activate_schedule_change_request(
         target_id=int(plan.id),
         created_at=now,
     ))
+
+    employee = db.session.get(User, int(record.employee_id))
+    if employee:
+        manager = (
+            db.session.get(User, int(record.manager_user_id))
+            if record.manager_user_id
+            else None
+        )
+        notify_attendance_schedule_stakeholders(
+            employee,
+            (
+                "تم اعتماد طلب تعديل جدول دوامك نهائياً، وأصبح الجدول المطلوب نافذاً "
+                f"للفترة من {record.period_start} إلى {record.period_end}."
+            ),
+            level="SUCCESS",
+            link_url=notification_target_path("WorkflowRequest", workflow_request_id),
+            manager=manager,
+            event_key=f"attendance-schedule-change-approved:{record.id}",
+            include_general_director=True,
+            include_hr=True,
+        )
     return plan
 
 

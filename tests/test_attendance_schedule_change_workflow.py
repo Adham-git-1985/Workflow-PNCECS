@@ -20,6 +20,7 @@ from services.attendance_schedule_change_workflow import (
     create_schedule_change_record,
     ensure_schedule_change_workflow_template,
     schedule_change_form_context,
+    schedule_change_request_title,
 )
 from workflow.engine import decide_step, start_workflow_for_request
 
@@ -164,9 +165,12 @@ class AttendanceScheduleChangeWorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             decide_step(req.id, 4, self.secretary.id, "APPROVED", auto_commit=False)
 
-        for order, actor in enumerate((self.manager, self.director, self.hr, self.secretary), start=1):
-            decide_step(req.id, order, actor.id, "APPROVED", auto_commit=False)
-            db.session.commit()
+        with patch(
+            "services.attendance_schedule_change_workflow.notify_attendance_schedule_stakeholders"
+        ) as notify:
+            for order, actor in enumerate((self.manager, self.director, self.hr, self.secretary), start=1):
+                decide_step(req.id, order, actor.id, "APPROVED", auto_commit=False)
+                db.session.commit()
 
         db.session.refresh(record)
         self.assertEqual(req.status, "APPROVED")
@@ -174,6 +178,15 @@ class AttendanceScheduleChangeWorkflowTests(unittest.TestCase):
         applied = HRAttendanceSchedulePlan.query.filter_by(request_type="WORKFLOW_CHANGE").one()
         self.assertEqual(applied.status, "FINAL_APPROVED")
         self.assertEqual(applied.days[0].schedule_id, self.requested_schedule.id)
+        notify.assert_called_once()
+        self.assertEqual(notify.call_args.args[0].id, self.employee.id)
+        self.assertIn("اعتماد", notify.call_args.args[1])
+        self.assertIn("جدول دوامك", notify.call_args.args[1])
+        self.assertEqual(
+            notify.call_args.kwargs["event_key"],
+            f"attendance-schedule-change-approved:{record.id}",
+        )
+        self.assertEqual(notify.call_args.kwargs["level"], "SUCCESS")
 
     def test_rejection_keeps_the_current_schedule(self):
         req, record = self._start_request()
@@ -193,6 +206,12 @@ class AttendanceScheduleChangeWorkflowTests(unittest.TestCase):
         self.assertEqual(
             [step.approver_role for step in template.steps],
             ["DIRECT_MANAGER", "GENERAL_DIRECTOR", "HR_SCHEDULE_CHANGE", "SECRETARY_GENERAL"],
+        )
+
+    def test_schedule_change_request_title_includes_employee_name(self):
+        self.assertEqual(
+            schedule_change_request_title(self.employee),
+            "تعديل جدول الدوام - Employee",
         )
 
 
