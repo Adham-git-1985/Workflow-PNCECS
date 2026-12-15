@@ -561,6 +561,7 @@ HR_ATTENDANCE_EXPORT = HR_ATT_EXPORT
 
 # HR Reports
 HR_REPORTS_VIEW = "HR_REPORTS_VIEW"
+HR_ADMIN_REPORT_SHORTCUTS_READ = "HR_ADMIN_REPORT_SHORTCUTS_READ"
 HR_REPORTS_EXPORT = "HR_REPORTS_EXPORT"
 HR_LEAVE_BALANCES_MANAGE = "HR_LEAVE_BALANCES_MANAGE"
 HR_EMP_READ = "HR_EMPLOYEE_READ"
@@ -659,6 +660,7 @@ PORTAL_ADMIN_DASHBOARD_PERMS = (
     HR_PERF_MANAGE,
     HR_EVALUATIONS_MANAGE,
     HR_ACHIEVEMENTS_REVIEW,
+    HR_ADMIN_REPORT_SHORTCUTS_READ,
     PORTAL_REPORTS_READ,
     PORTAL_AUDIT_READ,
     AUDIT_DASHBOARD_READ,
@@ -1188,6 +1190,7 @@ def _portal_flags():
 
     can_meetings_manage = has(PORTAL_MEETINGS_MANAGE)
     can_portal_admin = any(has(k) for k in PORTAL_ADMIN_DASHBOARD_PERMS)
+    can_hr_report_shortcuts = has(HR_ADMIN_REPORT_SHORTCUTS_READ)
     # Opening the approvals inbox is available to every Portal employee and
     # authorization is resolved per request.  Do not scan all pending HR
     # workflow rows merely to build an otherwise unused layout flag on every
@@ -1213,6 +1216,7 @@ def _portal_flags():
         'can_transport_manage': can_transport_manage,
         'can_transport_track': can_transport_track,
         'can_portal_admin': can_portal_admin,
+        'can_hr_report_shortcuts': can_hr_report_shortcuts,
         'can_meetings_manage': can_meetings_manage,
         'can_approve': can_approve,
         'can_open_approvals': can_open_approvals,
@@ -50808,6 +50812,13 @@ def portal_admin_dashboard():
     add_card(HR_MASTERDATA_MANAGE, "سياسات الدوام", "تعريف سياسات الأيام/المكان (On-site/Hybrid/Remote).", "bi-shield-check", "portal.portal_admin_hr_work_policies")
     add_card(HR_MASTERDATA_MANAGE, "تعيين الدوام", "تعيين قالب + سياسة لمستخدم/دور/قسم مع تاريخ من/إلى.", "bi-person-check", "portal.portal_admin_hr_work_assignments")
     add_card(HR_PERF_MANAGE, "الأداء والتقييم", "نماذج ودورات وتكليفات 360.", "bi-clipboard2-check", "portal.portal_admin_hr_perf_dashboard")
+    add_card(
+        HR_ADMIN_REPORT_SHORTCUTS_READ,
+        "اختصارات تقارير الشؤون الإدارية",
+        "وصول سريع إلى أرصدة الإجازات وتقارير الدوام والشؤون الإدارية وتقارير مسار.",
+        "bi-lightning-charge",
+        "portal.portal_admin_hr_report_shortcuts",
+    )
     add_card(PORTAL_REPORTS_READ, "التقارير والمؤشرات", "لوحة مؤشرات وتقارير HR (تصدير).", "bi-bar-chart-line", "portal.portal_admin_hr_reports_dashboard")
     add_card(PORTAL_AUDIT_READ, "التدقيق والامتثال", "سجلات تدقيق البوابة + تقارير امتثال.", "bi-shield-lock", "portal.portal_admin_compliance")
     add_card(PORTAL_AUDIT_READ, "السجل الزمني", "Timeline موحّد لحركات البوابة.", "bi-clock-history", "portal.portal_admin_timeline")
@@ -50844,6 +50855,122 @@ def portal_admin_dashboard():
     # second time while the template is rendered.
     g._portal_admin_access_pending = int(pending_access or 0)
     return render_template("portal/admin/index.html", cards=cards, pending_access=pending_access)
+
+
+def _portal_admin_hr_report_shortcut_definitions():
+    """Return the report shortcuts shown on the administrative shortcuts page.
+
+    The shortcut permission controls the icon and landing page. Each target
+    keeps its own existing permission gate, so adding the icon never grants a
+    report or an edit operation by itself.
+    """
+    return (
+        {
+            "title": "تعبئة وتعديل أرصدة الإجازات",
+            "desc": "عرض أرصدة الموظفين وتعبئتها أو تعديلها حسب صلاحيات الإجازات.",
+            "icon": "bi-wallet2",
+            "endpoint": "portal.hr_leave_balances",
+            "permissions": (
+                HR_REPORTS_VIEW,
+                HR_LEAVE_BALANCES_MANAGE,
+                HR_MASTERDATA_MANAGE,
+                HR_REQUESTS_VIEW_ALL,
+            ),
+        },
+        {
+            "title": "كشف الدوام اليومي",
+            "desc": "كشف الدوام اليومي حسب الموقع والهيكل التنظيمي والشهر.",
+            "icon": "bi-calendar-day",
+            "endpoint": "portal.hr_report_attendance_daily",
+            "permissions": (HR_REPORTS_VIEW,),
+        },
+        {
+            "title": "تقرير تحليل الدوام",
+            "desc": "تحليل التأخير والخروج المبكر والمغادرات مع الإجماليات.",
+            "icon": "bi-bar-chart-line",
+            "endpoint": "portal.hr_report_attendance_analysis",
+            "permissions": (
+                HR_REPORTS_VIEW,
+                HR_ATT_CREATE,
+                HR_MASTERDATA_MANAGE,
+                HR_REQUESTS_VIEW_ALL,
+                HR_REQUESTS_APPROVE,
+            ),
+        },
+        {
+            "title": "تقرير الشؤون الإدارية الموحّد",
+            "desc": "كشف موحّد للحضور والإجازات والعمل عن بُعد وحالات الدوام بلا بصمة.",
+            "icon": "bi-clipboard2-data",
+            "endpoint": "portal.hr_report_administrative_affairs_daily",
+            "permissions": (
+                HR_REPORTS_VIEW,
+                HR_ATT_CREATE,
+                HR_MASTERDATA_MANAGE,
+                HR_REQUESTS_VIEW_ALL,
+                HR_REQUESTS_APPROVE,
+            ),
+        },
+        {
+            "title": "كشف التأخير",
+            "desc": "عرض التأخير الصباحي والخروج المبكر ومقارنة مدة الدوام.",
+            "icon": "bi-exclamation-triangle",
+            "endpoint": "portal.hr_report_delay",
+            "permissions": (
+                HR_REPORTS_VIEW,
+                HR_ATT_CREATE,
+                HR_MASTERDATA_MANAGE,
+                HR_REQUESTS_VIEW_ALL,
+                HR_REQUESTS_APPROVE,
+            ),
+        },
+        {
+            "title": "تقرير خصم المغادرات من الإجازات",
+            "desc": "عرض نتائج خصم المغادرات من أرصدة الإجازات ومراجعتها.",
+            "icon": "bi-calendar2-minus",
+            "endpoint": "portal.hr_report_attendance_deductions",
+            "permissions": (HR_ATTENDANCE_DEDUCTIONS_MANAGE,),
+        },
+        {
+            "title": "تقرير تجميعي لحركات الدوام (تقرير الديوان)",
+            "desc": "تقرير شهري تجميعي لحركات الدوام حسب الموقع ونوع التعيين.",
+            "icon": "bi-building",
+            "endpoint": "portal.hr_report_diwan",
+            "permissions": (HR_REPORTS_VIEW,),
+        },
+        {
+            "title": "تقرير الدوام الفعلي الأسبوعي (تقارير مسار)",
+            "desc": "مصفوفة أسبوعية مبنية على سجل الدوام اليومي الفعلي ضمن تقارير مسار.",
+            "icon": "bi-calendar2-week",
+            "endpoint": "workflow.workflow_actual_attendance_report",
+            "permissions": ("WORKFLOW_REPORTS_READ",),
+        },
+    )
+
+
+@portal_bp.route("/admin/hr/report-shortcuts")
+@login_required
+@_perm(HR_ADMIN_REPORT_SHORTCUTS_READ)
+def portal_admin_hr_report_shortcuts():
+    """Open the permission-controlled shortcuts for administrative reports."""
+    shortcuts = []
+    for definition in _portal_admin_hr_report_shortcut_definitions():
+        try:
+            if not any(current_user.has_perm(key) for key in definition["permissions"]):
+                continue
+            shortcuts.append({
+                "title": definition["title"],
+                "desc": definition["desc"],
+                "icon": definition["icon"],
+                "url": url_for(definition["endpoint"]),
+            })
+        except Exception:
+            # A missing optional blueprint should not break the shortcuts page.
+            continue
+
+    return render_template(
+        "portal/admin/hr_report_shortcuts.html",
+        shortcuts=shortcuts,
+    )
 
 
 @portal_bp.route("/admin/masterdata", methods=["GET"])
@@ -52329,6 +52456,7 @@ def _portal_perm_presets_defaults():
             "keys": _with_base([
                 HR_ATT_CREATE, HR_ATT_EXPORT, HR_ATT_EDIT, HR_ATT_EDIT_APPROVE,
                 HR_REPORTS_VIEW, HR_REPORTS_EXPORT,
+                HR_ADMIN_REPORT_SHORTCUTS_READ,
                 HR_EMP_READ, HR_EMP_MANAGE, HR_EMP_ATTACH,
                 HR_ORG_READ, HR_ORG_MANAGE,
                 HR_LEAVE_BALANCES_MANAGE,

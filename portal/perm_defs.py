@@ -190,6 +190,12 @@ PERMS: Dict[str, List[PermDef]] = {
             module="HR_ATTENDANCE_EMAIL",
         ),
         PermDef("HR_REPORTS_VIEW", "عرض تقارير الموارد البشرية", "عرض تقارير الموارد البشرية (الإجازات/الدوام).", module="HR_REPORTS"),
+        PermDef(
+            "HR_ADMIN_REPORT_SHORTCUTS_READ",
+            "اختصارات تقارير الشؤون الإدارية",
+            "إظهار أيقونة في لوحة إدارة البوابة لفتح اختصارات تقارير الشؤون الإدارية.",
+            module="HR_REPORTS",
+        ),
         PermDef("HR_REPORTS_EXPORT", "تصدير تقارير الموارد البشرية", "تصدير تقارير الموارد البشرية PDF/Excel.", module="HR_REPORTS"),
         PermDef("HR_LEAVE_BALANCES_MANAGE", "إدارة أرصدة الإجازات", "تعبئة وتعديل الرصيد الافتتاحي السنوي للموظفين وإضافة تصحيحات موثقة بعد الاعتماد.", module="HR_LEAVE_BALANCES"),
         PermDef("HR_MASTERDATA_MANAGE", "إعدادات HR", "إدارة أنواع المغادرات/الإجازات/الجداول... من لوحة الإدارة.", module="HR_MASTERDATA"),

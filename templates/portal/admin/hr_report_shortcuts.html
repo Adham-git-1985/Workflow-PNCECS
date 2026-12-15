@@ -1,0 +1,42 @@
+{% extends "portal/layout.html" %}
+{% block title %}اختصارات تقارير الشؤون الإدارية{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+  <div>
+    <h4 class="mb-1"><i class="bi bi-lightning-charge"></i> اختصارات تقارير الشؤون الإدارية</h4>
+    <div class="text-muted small">افتح الشاشات الأكثر استخدامًا من مكان واحد.</div>
+  </div>
+  <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('portal.portal_admin_dashboard') }}">
+    <i class="bi bi-arrow-right"></i> العودة إلى لوحة الإدارة
+  </a>
+</div>
+
+<div class="alert alert-info small">
+  تظهر هنا فقط الشاشات التي تملك صلاحيتها. صلاحية هذه الأيقونة لا تستبدل صلاحيات التقارير أو التعديل الخاصة بكل شاشة.
+</div>
+
+<div class="row g-3">
+  {% for shortcut in shortcuts %}
+  <div class="col-12 col-md-6 col-xl-4">
+    <a class="text-decoration-none" href="{{ shortcut.url }}">
+      <div class="card shadow-sm h-100 border-0">
+        <div class="card-body d-flex align-items-start gap-3">
+          <span class="rounded-3 bg-primary-subtle text-primary p-2" aria-hidden="true">
+            <i class="bi {{ shortcut.icon }} fs-4"></i>
+          </span>
+          <div>
+            <div class="fw-bold text-dark">{{ shortcut.title }}</div>
+            <div class="text-muted small mt-1">{{ shortcut.desc }}</div>
+          </div>
+        </div>
+      </div>
+    </a>
+  </div>
+  {% else %}
+  <div class="col-12">
+    <div class="alert alert-warning mb-0">لا توجد شاشات متاحة ضمن صلاحياتك الحالية.</div>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}
