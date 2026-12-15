@@ -125,6 +125,50 @@
   </div>
 </div>
 
+{% if leave_balance %}
+  <div class="bg-white rounded-3 shadow-sm p-3 mb-3">
+    <div class="fw-semibold mb-2"><i class="bi bi-wallet2"></i> رصيد الإجازة عند الطلب</div>
+    {% if leave_balance.deducts %}
+      <div class="row g-3">
+        <div class="col-6 col-lg-3">
+          <div class="text-muted small">نوع الرصيد / السنة</div>
+          <div class="fw-semibold">{{ leave_balance.balance_type_name }} / {{ leave_balance.year }}</div>
+        </div>
+        <div class="col-6 col-lg-3">
+          <div class="text-muted small">إجمالي الرصيد</div>
+          <div class="fw-semibold">{{ "%g"|format(leave_balance.total) }} يوم</div>
+        </div>
+        <div class="col-6 col-lg-3">
+          <div class="text-muted small">المستخدم قبل الطلب</div>
+          <div class="fw-semibold">{{ "%g"|format(leave_balance.used_before) }} يوم</div>
+        </div>
+        <div class="col-6 col-lg-3">
+          <div class="text-muted small">المتاح قبل الاعتماد</div>
+          <div class="fw-semibold">{{ "%g"|format(leave_balance.remaining_before) }} يوم</div>
+        </div>
+        <div class="col-6 col-lg-3">
+          <div class="text-muted small">مدة هذا الطلب</div>
+          <div class="fw-semibold">{{ "%g"|format(leave_balance.requested_days) }} يوم</div>
+        </div>
+        <div class="col-6 col-lg-3">
+          <div class="text-muted small">{{ leave_balance.after_label }}</div>
+          <div class="fw-semibold">{{ "%g"|format(leave_balance.remaining_after) }} يوم</div>
+        </div>
+      </div>
+      {% if leave_balance.after_is_actual %}
+        <div class="small text-muted mt-2">تم احتساب القيمة بعد تسجيل القرار الحالي.</div>
+      {% else %}
+        <div class="small text-muted mt-2">هذه قيمة متوقعة؛ لا يُخصم الطلب فعليًا من الرصيد إلا بعد الاعتماد النهائي.</div>
+      {% endif %}
+      {% if leave_balance.has_shortfall %}
+        <div class="alert alert-warning py-2 mt-2 mb-0">الطلب يتجاوز الرصيد المتاح حاليًا بمقدار {{ "%g"|format(-leave_balance.remaining_after) }} يوم.</div>
+      {% endif %}
+    {% else %}
+      <div class="alert alert-secondary py-2 mb-0">هذا النوع من الإجازات لا يُخصم من رصيد الإجازات.</div>
+    {% endif %}
+  </div>
+{% endif %}
+
 <div class="bg-white rounded-3 shadow-sm p-3 mb-3">
   <div class="d-flex justify-content-between align-items-center mb-2">
     <div class="fw-semibold"><i class="bi bi-paperclip"></i> المرفقات</div>

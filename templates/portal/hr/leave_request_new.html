@@ -47,6 +47,14 @@
         </select>
       </div>
 
+      <div class="col-12">
+        <div id="leave-balance-preview" class="alert alert-info border mb-0" role="status">
+          <div class="fw-semibold"><i class="bi bi-wallet2"></i> رصيد الإجازة</div>
+          <div id="leave-balance-preview-content" class="small mt-1">اختر نوع الإجازة لعرض الرصيد الحالي.</div>
+          <div class="small text-muted mt-1">يظهر الرصيد قبل الاعتماد هنا، ويظهر التفصيل بين الرصيد قبل الطلب والمتبقي بعد الاعتماد في صفحة متابعة الطلب.</div>
+        </div>
+      </div>
+
       <div id="external-fields" class="col-12" style="display:none;">
         <div class="border rounded-3 p-3">
           <div class="fw-semibold mb-2"><i class="bi bi-globe2"></i> بيانات الإجازة الخارجية (اختياري)</div>
@@ -158,6 +166,36 @@
     if (!sel || !box) return;
     const placeSel = document.querySelector('select[name="leave_place"]');
     const hasExistingAttachments = {{ 'true' if has_attachments else 'false' }};
+    const balancePreview = document.getElementById('leave-balance-preview');
+    const balancePreviewContent = document.getElementById('leave-balance-preview-content');
+
+    function formatDays(value) {
+      const number = Number(value || 0);
+      if (!Number.isFinite(number)) return '0';
+      return Number.isInteger(number) ? String(number) : number.toFixed(2).replace(/\.0+$/, '');
+    }
+
+    function refreshBalance() {
+      if (!balancePreview || !balancePreviewContent) return;
+      const current = meta[sel.value || ''] || {};
+      balancePreview.classList.remove('alert-info', 'alert-warning', 'alert-danger', 'alert-secondary');
+      if (!sel.value) {
+        balancePreview.classList.add('alert-info');
+        balancePreviewContent.textContent = 'اختر نوع الإجازة لعرض الرصيد الحالي.';
+        return;
+      }
+      if (!current.balance_deducts) {
+        balancePreview.classList.add('alert-secondary');
+        balancePreviewContent.textContent = 'هذا النوع لا يُخصم من رصيد الإجازات.';
+        return;
+      }
+      const remaining = Number(current.balance_remaining || 0);
+      balancePreview.classList.add(remaining < 0 ? 'alert-danger' : 'alert-info');
+      balancePreviewContent.textContent =
+        `رصيد ${current.balance_type_name || current.balance_source_name || 'الإجازة'} لسنة ${current.balance_year}: `
+        + `${formatDays(remaining)} يوم متاح حاليًا من إجمالي ${formatDays(current.balance_total)} يوم `
+        + `(المستخدم: ${formatDays(current.balance_used)} يوم).`;
+    }
 
     function refresh() {
       const id = sel.value || '';
@@ -193,6 +231,8 @@
         docsRequired.style.display = requiresDocs ? '' : 'none';
         docsHint.textContent = (requiresDocs ? (hint || 'هذا النوع يتطلب إرفاق تقرير/مستند.') : (hint || 'اختياري. يمكن رفع أكثر من ملف حسب الحاجة.'));
       }
+
+      refreshBalance();
 
       const policy = document.getElementById('leave-policy');
       if (policy) {

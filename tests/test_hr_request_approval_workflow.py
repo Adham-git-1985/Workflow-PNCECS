@@ -18,6 +18,7 @@ from models import (
     EmployeeResponsibleAssignment,
     EmployeeSecondment,
     HRLeaveRequest,
+    HRLeaveBalance,
     HRLeaveType,
     HRPermissionRequest,
     HRPermissionRequestRevision,
@@ -38,7 +39,7 @@ from models import (
 )
 from portal import portal_bp
 from portal.perm_defs import PERMS as PORTAL_PERMS
-from portal.routes import _leave_used_days
+from portal.routes import _leave_request_balance_summary, _leave_used_days
 from services.hr_request_workflow import (
     ESCALATION_TARGET_AUTO_NEXT,
     ESCALATION_TARGET_HR,
@@ -351,6 +352,69 @@ class HRRequestApprovalWorkflowTests(unittest.TestCase):
             ).all()
         }
         self.assertFalse(cc_ids)
+
+    def test_leave_balance_is_visible_before_and_after_final_approval(self):
+        db.session.add(HRLeaveBalance(
+            user_id=self.employee.id,
+            leave_type_id=self.normal_type.id,
+            year=2026,
+            total_days=30,
+        ))
+        existing_permissions = {
+            (permission.user_id, permission.key)
+            for permission in UserPermission.query.filter(
+                UserPermission.user_id.in_((self.employee.id, self.manager.id)),
+            ).all()
+        }
+        db.session.add_all([
+            UserPermission(user_id=user.id, key=key, is_allowed=True)
+            for user in (self.employee, self.manager)
+            for key in ("PORTAL_READ", "HR_READ", "HR_REQUESTS_CREATE")
+            if (user.id, key) not in existing_permissions
+        ])
+        row = self._leave(self.normal_type)
+        start_request_flow(KIND_LEAVE, row)
+        db.session.commit()
+
+        pending = _leave_request_balance_summary(row)
+        self.assertEqual(pending["total"], 30.0)
+        self.assertEqual(pending["used_before"], 0.0)
+        self.assertEqual(pending["remaining_before"], 30.0)
+        self.assertEqual(pending["remaining_after"], 28.0)
+        self.assertFalse(pending["after_is_actual"])
+
+        client = self.app.test_client()
+        self._login(client, self.employee.id)
+        new_form = client.get("/portal/hr/me/leaves/new")
+        self.assertEqual(new_form.status_code, 200)
+        self.assertIn("رصيد الإجازة".encode("utf-8"), new_form.data)
+        self.assertIn(b"balance_remaining", new_form.data)
+        edit_form = client.get(f"/portal/hr/me/leaves/{row.id}/edit")
+        self.assertEqual(edit_form.status_code, 200)
+        self.assertIn(b"balance_remaining", edit_form.data)
+
+        for user in (self.employee, self.manager):
+            with self.subTest(user=user.email):
+                self._login(client, user.id)
+                response = client.get(f"/portal/hr/approvals/leaves/{row.id}")
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("رصيد الإجازة عند الطلب".encode("utf-8"), response.data)
+                self.assertIn("المتاح قبل الاعتماد".encode("utf-8"), response.data)
+                self.assertIn("المتبقي المتوقع بعد الاعتماد".encode("utf-8"), response.data)
+
+        self.assertEqual(decide_request(KIND_LEAVE, row, self.manager, "APPROVE"), "APPROVED")
+        db.session.commit()
+        approved = _leave_request_balance_summary(row)
+        self.assertEqual(approved["used_before"], 0.0)
+        self.assertEqual(approved["remaining_before"], 30.0)
+        self.assertEqual(approved["remaining_after"], 28.0)
+        self.assertTrue(approved["after_is_actual"])
+
+        self._login(client, self.employee.id)
+        response = client.get(f"/portal/hr/approvals/leaves/{row.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("المتبقي الفعلي بعد الاعتماد".encode("utf-8"), response.data)
+        self.assertIn("28 يوم".encode("utf-8"), response.data)
 
     def test_official_departure_requires_secretary_general_final_approval(self):
         official_type = HRPermissionType(

@@ -29912,19 +29912,40 @@ def hr_leave_request_new():
     _ensure_statutory_leave_types()
     _ensure_compensatory_leave_type()
     types = HRLeaveType.query.filter_by(is_active=True).order_by(HRLeaveType.name_ar.asc()).all()
-    types_meta = {
-        str(t.id): {
+    balance_year = _year_from_datestr(request.form.get("start_date")) or date.today().year
+    balance_preview_cache = {}
+    types_meta = {}
+    for t in types:
+        balance_preview = None
+        if _leave_type_deducts_from_balance(t):
+            balance_type = _leave_balance_source_type(t)
+            balance_key = int(
+                getattr(balance_type, "id", 0)
+                or getattr(t, "id", 0)
+            )
+            if balance_key not in balance_preview_cache:
+                balance_preview_cache[balance_key] = _leave_balance_preview(
+                    current_user.id,
+                    t,
+                    balance_year,
+                )
+            balance_preview = balance_preview_cache[balance_key]
+        types_meta[str(t.id)] = {
             "is_external": bool(getattr(t, "is_external", False)),
             "requires_documents": bool(getattr(t, "requires_documents", False)) or _leave_type_requires_medical_report(t),
             "documents_hint": (getattr(t, "documents_hint", None) or ""),
             "deduct_from_balance": _leave_type_deducts_from_balance(t),
+            "balance_deducts": bool(balance_preview and balance_preview.get("deducts")),
             "balance_source_name": _leave_type_balance_source_name(t),
+            "balance_year": balance_preview.get("year") if balance_preview else balance_year,
+            "balance_type_name": balance_preview.get("balance_type_name") if balance_preview else None,
+            "balance_total": balance_preview.get("total") if balance_preview else None,
+            "balance_used": balance_preview.get("used") if balance_preview else None,
+            "balance_remaining": balance_preview.get("remaining") if balance_preview else None,
             "day_count_basis": _leave_type_day_count_basis(t),
             "exclude_official_holidays": _leave_type_excludes_official_holidays(t),
             "statutory_code": _statutory_leave_code(t),
         }
-        for t in types
-    }
 
     if request.method == "POST":
         leave_type_id = (request.form.get("leave_type_id") or "").strip()
@@ -30127,19 +30148,40 @@ def hr_leave_request_edit(req_id: int):
         .order_by(HRLeaveType.name_ar.asc())
         .all()
     )
-    types_meta = {
-        str(t.id): {
+    balance_year = _year_from_datestr(req.start_date) or date.today().year
+    balance_preview_cache = {}
+    types_meta = {}
+    for t in types:
+        balance_preview = None
+        if _leave_type_deducts_from_balance(t):
+            balance_type = _leave_balance_source_type(t)
+            balance_key = int(
+                getattr(balance_type, "id", 0)
+                or getattr(t, "id", 0)
+            )
+            if balance_key not in balance_preview_cache:
+                balance_preview_cache[balance_key] = _leave_balance_preview(
+                    current_user.id,
+                    t,
+                    balance_year,
+                )
+            balance_preview = balance_preview_cache[balance_key]
+        types_meta[str(t.id)] = {
             "is_external": bool(getattr(t, "is_external", False)),
             "requires_documents": bool(getattr(t, "requires_documents", False)) or _leave_type_requires_medical_report(t),
             "documents_hint": (getattr(t, "documents_hint", None) or ""),
             "deduct_from_balance": _leave_type_deducts_from_balance(t),
+            "balance_deducts": bool(balance_preview and balance_preview.get("deducts")),
             "balance_source_name": _leave_type_balance_source_name(t),
+            "balance_year": balance_preview.get("year") if balance_preview else balance_year,
+            "balance_type_name": balance_preview.get("balance_type_name") if balance_preview else None,
+            "balance_total": balance_preview.get("total") if balance_preview else None,
+            "balance_used": balance_preview.get("used") if balance_preview else None,
+            "balance_remaining": balance_preview.get("remaining") if balance_preview else None,
             "day_count_basis": _leave_type_day_count_basis(t),
             "exclude_official_holidays": _leave_type_excludes_official_holidays(t),
             "statutory_code": _statutory_leave_code(t),
         }
-        for t in types
-    }
 
     def render_form():
         has_attachments = HRLeaveAttachment.query.filter_by(request_id=req.id).first() is not None
@@ -32429,6 +32471,7 @@ def hr_approval_leave(req_id: int):
         current_step=step,
         can_act=can_act,
         is_requester=is_requester,
+        leave_balance=_leave_request_balance_summary(r),
         request_progress=request_progress(KIND_LEAVE, r, active_step=step),
         exceptional=exceptional,
         requires_hr=exceptional,
@@ -43352,6 +43395,110 @@ def _leave_balance_display_values(
         "used": used,
         "remaining": total - used,
         "prepared": prepared,
+    }
+
+
+def _leave_balance_preview(
+    user_id: int,
+    leave_type: HRLeaveType | None,
+    year: int,
+) -> dict:
+    """Return the current balance snapshot used by leave request screens."""
+    balance_type = _leave_balance_source_type(leave_type)
+    if not balance_type or not _leave_type_deducts_from_balance(leave_type):
+        return {
+            "deducts": False,
+            "year": int(year),
+            "balance_type_name": getattr(leave_type, "name_ar", None) or "-",
+            "total": 0.0,
+            "used": 0.0,
+            "remaining": 0.0,
+        }
+
+    values = _leave_balance_display_values(user_id, balance_type, int(year))
+    return {
+        "deducts": True,
+        "year": int(year),
+        "balance_type_name": getattr(balance_type, "name_ar", None)
+        or getattr(balance_type, "code", None)
+        or "-",
+        "total": float(values.get("total") or 0.0),
+        "used": float(values.get("used") or 0.0),
+        "remaining": float(values.get("remaining") or 0.0),
+    }
+
+
+def _leave_request_balance_summary(row: HRLeaveRequest | None) -> dict | None:
+    """Build before/after balance values for the request detail screen.
+
+    Pending requests do not consume a balance yet, so their after value is a
+    projection. Once the request is finally approved, the same calculation
+    reads the committed usage and exposes the actual remaining balance.
+    """
+    if not row or not getattr(row, "leave_type", None):
+        return None
+
+    start_day = _parse_yyyy_mm_dd(getattr(row, "start_date", None))
+    year = start_day.year if start_day else date.today().year
+    preview = _leave_balance_preview(
+        int(row.user_id),
+        row.leave_type,
+        year,
+    )
+    requested_days = float(getattr(row, "days", 0) or 0.0)
+    if requested_days <= 0 and start_day:
+        end_day = _parse_yyyy_mm_dd(getattr(row, "end_date", None))
+        if end_day:
+            requested_days = float(
+                _calculate_leave_days(
+                    row.leave_type,
+                    start_day.isoformat(),
+                    end_day.isoformat(),
+                    user_id=int(row.user_id),
+                )
+                or 0.0
+            )
+
+    if not preview["deducts"]:
+        return {
+            **preview,
+            "requested_days": requested_days,
+            "status": (getattr(row, "status", None) or "").upper(),
+        }
+
+    total = float(preview["total"])
+    used = float(preview["used"])
+    status = (getattr(row, "status", None) or "").upper()
+    is_approved = status == "APPROVED"
+    is_pending = status in {"DRAFT", "PENDING", "SUBMITTED"}
+
+    # Approved requests are included in the committed usage. Reconstruct the
+    # balance immediately before this request so both values remain visible.
+    used_before = max(0.0, used - requested_days) if is_approved else used
+    if is_pending:
+        used_after = used + requested_days
+        after_label = "المتبقي المتوقع بعد الاعتماد"
+        after_is_actual = False
+    elif is_approved:
+        used_after = used
+        after_label = "المتبقي الفعلي بعد الاعتماد"
+        after_is_actual = True
+    else:
+        used_after = used
+        after_label = "المتبقي الحالي بعد إغلاق الطلب"
+        after_is_actual = True
+
+    return {
+        **preview,
+        "status": status,
+        "requested_days": requested_days,
+        "used_before": used_before,
+        "remaining_before": total - used_before,
+        "used_after": used_after,
+        "remaining_after": total - used_after,
+        "after_label": after_label,
+        "after_is_actual": after_is_actual,
+        "has_shortfall": (total - used_after) < -0.0001,
     }
 
 
