@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import uuid
 
 from sqlalchemy import and_, or_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
 from extensions import db
 from utils.notification_links import notification_target_path
@@ -59,6 +59,56 @@ def _archive_attendance_delay_snapshot(req, *, owner_id: int | None):
     """Keep the official delay-justification attachment aligned with the active stage."""
     if is_attendance_delay_workflow(req):
         archive_delay_workflow_snapshot(req, owner_id=owner_id)
+
+
+def _finalize_attendance_schedule_change(req, *, status: str, actor_user_id: int, decided_at=None):
+    """Apply the standalone schedule request only at its final workflow edge."""
+    try:
+        from services.attendance_schedule_change_workflow import (
+            activate_schedule_change_request,
+            reject_schedule_change_request,
+        )
+        if (status or "").upper() == "APPROVED":
+            return activate_schedule_change_request(
+                req.id,
+                actor_user_id,
+                decided_at=decided_at,
+            )
+        if (status or "").upper() == "REJECTED":
+            reject_schedule_change_request(
+                req.id,
+                actor_user_id,
+                decided_at=decided_at,
+            )
+    except ImportError:
+        # Older installations may load the generic engine before the optional
+        # migration/module is deployed.  Ordinary workflows remain usable.
+        return None
+    except (OperationalError, ProgrammingError) as exc:
+        # Keep ordinary workflows usable on a legacy database that has not yet
+        # created the new snapshot table.  Other database failures must still
+        # abort the decision so a schedule request cannot be marked approved
+        # without activation.
+        message = str(exc).lower()
+        if "no such table" in message or "does not exist" in message:
+            return None
+        raise
+    return None
+
+
+def _is_attendance_schedule_change_request(req) -> bool:
+    """Return whether this request must remain on its strict four-stage path."""
+    try:
+        from models import HRAttendanceScheduleChangeRequest
+
+        return bool(HRAttendanceScheduleChangeRequest.query.filter_by(
+            workflow_request_id=int(req.id),
+        ).first())
+    except (OperationalError, ProgrammingError) as exc:
+        message = str(exc).lower()
+        if "no such table" in message or "does not exist" in message:
+            return False
+        raise
 
 
 # A mention task is intentionally allowed to add someone outside the original
@@ -2091,6 +2141,8 @@ def decide_step(
 
     hierarchy_bypassed_steps: list[WorkflowInstanceStep] = []
     if int(step_order) != int(inst.current_step_order or 0):
+        if _is_attendance_schedule_change_request(req):
+            raise ValueError("يجب استكمال مراحل تعديل جدول الدوام بالترتيب المحدد.")
         if decision != "APPROVED":
             raise ValueError("يمكن للمستوى الأعلى المتابعة والتجاوز فقط، ولا يمكنه توقيف مسار لم يصل إليه بعد.")
         bypass_target = resolve_hierarchy_bypass_step(inst, [effective_user_id])
@@ -2511,6 +2563,12 @@ def decide_step(
     if decision == "REJECTED":
         req.status = "REJECTED"
         inst.is_completed = True
+        _finalize_attendance_schedule_change(
+            req,
+            status="REJECTED",
+            actor_user_id=effective_user_id,
+            decided_at=step.decided_at,
+        )
         if is_attendance_delay_workflow(req):
             mark_delay_case_final(
                 req,
@@ -2630,6 +2688,12 @@ def decide_step(
     if not next_step:
         req.status = "APPROVED"
         inst.is_completed = True
+        _finalize_attendance_schedule_change(
+            req,
+            status="APPROVED",
+            actor_user_id=effective_user_id,
+            decided_at=step.decided_at,
+        )
         if is_attendance_delay_workflow(req):
             mark_delay_case_final(
                 req,

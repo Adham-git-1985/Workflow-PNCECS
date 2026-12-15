@@ -347,6 +347,7 @@
           {% for t in templates %}
             {% set project_meta = project_workflow_metadata.get(t.name) if project_workflow_metadata else none %}
             <option value="{{ t.id }}"
+                    data-schedule-change="{{ '1' if schedule_change_template_id and t.id == schedule_change_template_id else '0' }}"
                     {% if project_meta %}title="{{ project_meta.description }}"{% endif %}>
               {{ t.name }}{% if project_meta %} — {{ project_meta.description }}{% endif %} (#{{ t.id }})
             </option>
@@ -724,6 +725,101 @@
                   placeholder="اكتب تفاصيل الطلب وما المطلوب تنفيذه..."></textarea>
       </div>
 
+      <div class="col-12 d-none" id="scheduleChangeBox">
+        <div class="border border-danger rounded-3 p-3 bg-danger bg-opacity-10">
+          <div class="alert alert-danger mb-3 py-2" role="alert">
+            <strong>التعديل غير نافذ قبل موافقة الأمين العام.</strong>
+            <div class="small mt-1">بعد الاعتماد النهائي يصبح الجدول المطلوب نافذاً تلقائياً، وعند الرفض يبقى الجدول الحالي كما هو.</div>
+          </div>
+
+          {% if schedule_change_form %}
+            <input type="hidden" name="schedule_change_period_start"
+                   value="{{ schedule_change_form.period_start }}" disabled>
+
+            <div class="row g-3 mb-3">
+              <div class="col-md-5">
+                <label class="form-label fw-bold d-block">نوع التعديل</label>
+                <div class="d-flex flex-wrap gap-3">
+                  <div class="form-check">
+                    <input class="form-check-input schedule-change-field" type="radio"
+                           name="schedule_change_scope" id="scheduleChangeWeekly"
+                           value="WEEKLY" checked disabled required>
+                    <label class="form-check-label" for="scheduleChangeWeekly">لمرة واحدة (أسبوع واحد)</label>
+                  </div>
+                  <div class="form-check">
+                    <input class="form-check-input schedule-change-field" type="radio"
+                           name="schedule_change_scope" id="scheduleChangePermanent"
+                           value="PERMANENT" disabled required>
+                    <label class="form-check-label" for="scheduleChangePermanent">دائم</label>
+                  </div>
+                </div>
+              </div>
+              <div class="col-md-7">
+                <label class="form-label fw-bold" for="scheduleChangeReason">سبب التعديل</label>
+                <textarea class="form-control schedule-change-field" name="schedule_change_reason"
+                          id="scheduleChangeReason" rows="2" maxlength="2000" required disabled></textarea>
+              </div>
+            </div>
+
+            <div class="border rounded-3 bg-white p-3 mb-3">
+              <h6 class="fw-bold mb-3">الجدول الحالي</h6>
+              <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                  <thead><tr><th>اليوم</th><th>التاريخ</th><th>الدوام الحالي</th></tr></thead>
+                  <tbody>
+                    {% for row in schedule_change_form.current_rows %}
+                      <tr>
+                        <td class="fw-semibold">{{ row.day_label }}</td>
+                        <td dir="ltr">{{ row.work_date }}</td>
+                        <td>{{ {'WORK':'دوام حضوري','REMOTE':'عن بُعد','INTERNAL_MISSION':'مهمة داخلية','OFF':'لا يوجد دوام'}.get(row.day_type, row.day_type) }}{% if row.schedule_name %} — {{ row.schedule_name }}{% endif %}{% if row.start_time or row.end_time %} ({{ row.start_time or '—' }} - {{ row.end_time or '—' }}){% endif %}</td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="border rounded-3 bg-white p-3">
+              <h6 class="fw-bold mb-3">الجدول المطلوب التغيير إليه</h6>
+              <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                  <thead><tr><th>اليوم</th><th>نوع الدوام</th><th>جدول الدوام</th><th>من</th><th>إلى</th></tr></thead>
+                  <tbody>
+                    {% for row in schedule_change_form.requested_rows %}
+                      {% set row_index = loop.index0 %}
+                      <tr class="schedule-change-row" data-row-index="{{ row_index }}">
+                        <td class="fw-semibold text-nowrap">{{ row.day_label }}<div class="small text-muted" dir="ltr">{{ row.work_date }}</div></td>
+                        <td>
+                          <select class="form-select form-select-sm schedule-change-field schedule-change-day-type" name="schedule_change_requested_type_{{ row_index }}" required disabled>
+                            {% for day_type in schedule_change_form.day_types %}
+                              <option value="{{ day_type.value }}" {% if row.day_type == day_type.value %}selected{% endif %}>{{ day_type.label }}</option>
+                            {% endfor %}
+                          </select>
+                        </td>
+                        <td>
+                          <select class="form-select form-select-sm schedule-change-field schedule-change-schedule" name="schedule_change_requested_schedule_{{ row_index }}" required disabled>
+                            <option value="">— اختر —</option>
+                            {% for schedule in schedule_change_form.schedule_options %}
+                              <option value="{{ schedule.id }}" {% if row.schedule_id == schedule.id %}selected{% endif %} {% if not schedule.is_active %}disabled{% endif %}>
+                                {{ schedule.name }}{% if not schedule.is_active %} (غير فعال){% endif %}
+                              </option>
+                            {% endfor %}
+                          </select>
+                        </td>
+                        <td><input class="form-control form-control-sm schedule-change-field schedule-change-start" type="time" name="schedule_change_requested_start_{{ row_index }}" value="{{ row.start_time or '' }}" required disabled></td>
+                        <td><input class="form-control form-control-sm schedule-change-field schedule-change-end" type="time" name="schedule_change_requested_end_{{ row_index }}" value="{{ row.end_time or '' }}" required disabled></td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          {% else %}
+            <div class="alert alert-warning mb-0">تعذر تحميل الجدول الحالي. راجع الشؤون البشرية قبل إرسال الطلب.</div>
+          {% endif %}
+        </div>
+      </div>
+
       <div class="col-12">
         <div class="row g-3">
           <div class="col-md-6">
@@ -789,6 +885,76 @@
   </div>
 </form>
 </div>
+
+<script>
+(() => {
+  const templateSelect = document.getElementById('templateSelect');
+  const scheduleBox = document.getElementById('scheduleChangeBox');
+  const form = document.getElementById('workflowNewRequestForm');
+  if (!templateSelect || !scheduleBox || !form) return;
+
+  const titleInput = document.getElementById('workflowRequestTitle');
+  const typeInput = document.getElementById('requestTypeName');
+  const descriptionInput = document.getElementById('workflowRequestDescription');
+  const predefinedRadio = document.getElementById('routeModePredefined');
+  const genericFields = [titleInput, typeInput, descriptionInput].filter(Boolean);
+  const scheduleFields = Array.from(scheduleBox.querySelectorAll('.schedule-change-field'));
+  const scheduleTemplateName = {{ schedule_change_template_name|default('تعديل جدول الدوام')|tojson }};
+
+  function isScheduleChangeSelected() {
+    if (predefinedRadio && !predefinedRadio.checked) return false;
+    const option = templateSelect.options[templateSelect.selectedIndex];
+    return Boolean(option && option.dataset.scheduleChange === '1');
+  }
+
+  function syncScheduleRows(active) {
+    scheduleBox.querySelectorAll('.schedule-change-row').forEach((row) => {
+      const type = row.querySelector('.schedule-change-day-type');
+      const schedule = row.querySelector('.schedule-change-schedule');
+      const start = row.querySelector('.schedule-change-start');
+      const end = row.querySelector('.schedule-change-end');
+      const isOff = type && type.value === 'OFF';
+      if (schedule) {
+        schedule.disabled = !active || isOff;
+        schedule.required = active && !isOff;
+      }
+      [start, end].forEach((field) => {
+        if (!field) return;
+        field.disabled = !active || isOff;
+        field.required = active && !isOff;
+      });
+    });
+  }
+
+  function syncScheduleForm() {
+    const active = isScheduleChangeSelected();
+    scheduleBox.classList.toggle('d-none', !active);
+    scheduleFields.forEach((field) => {
+      field.disabled = !active;
+    });
+    genericFields.forEach((field) => {
+      field.disabled = active;
+      if (field === titleInput) field.required = !active;
+      if (field === typeInput) field.required = !active;
+    });
+    if (active) {
+      if (titleInput) titleInput.value = scheduleTemplateName;
+      if (typeInput) typeInput.value = scheduleTemplateName;
+      if (descriptionInput) descriptionInput.value = '';
+    }
+    syncScheduleRows(active);
+  }
+
+  templateSelect.addEventListener('change', syncScheduleForm);
+  if (predefinedRadio) predefinedRadio.addEventListener('change', syncScheduleForm);
+  const dynamicRadio = document.getElementById('routeModeDynamic');
+  if (dynamicRadio) dynamicRadio.addEventListener('change', syncScheduleForm);
+  scheduleBox.querySelectorAll('.schedule-change-day-type').forEach((field) => {
+    field.addEventListener('change', syncScheduleForm);
+  });
+  syncScheduleForm();
+})();
+</script>
 
 <section class="workflow-new-print-summary" id="workflowNewRequestPrintSummary" aria-label="ملخص الطلب للطباعة">
   <div class="workflow-new-print-summary__header">
