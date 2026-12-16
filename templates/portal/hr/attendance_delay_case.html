@@ -172,8 +172,8 @@
               <div class="fw-semibold">الجولة {{ assignment.round_no }} · {{ assignment.user.full_name if assignment.user else assignment.user_id }}</div>
               <div class="small text-muted">كُلّف في {{ assignment.assigned_at.strftime('%Y-%m-%d %H:%M') if assignment.assigned_at else '—' }}</div>
             </div>
-            <span class="badge {% if assignment.status == 'RESPONDED' %}text-bg-success{% elif assignment.status == 'CANCELLED' %}text-bg-secondary{% else %}text-bg-warning{% endif %}">
-              {% if assignment.status == 'RESPONDED' %}أجاب{% elif assignment.status == 'CANCELLED' %}ملغى{% else %}بانتظار الرد{% endif %}
+            <span class="badge {% if assignment.status == 'RESPONDED' or assignment.status == 'OVERRIDDEN' %}text-bg-success{% elif assignment.status == 'CANCELLED' %}text-bg-secondary{% else %}text-bg-warning{% endif %}">
+              {% if assignment.status == 'RESPONDED' %}أجاب{% elif assignment.status == 'OVERRIDDEN' %}تمت المعالجة بصلاحية بديلة{% elif assignment.status == 'CANCELLED' %}ملغى{% else %}بانتظار الرد{% endif %}
             </span>
           </div>
           {% if assignment.assignment_note %}<div class="small mt-2"><strong>التوجيه:</strong><br>{{ assignment.assignment_note }}</div>{% endif %}
@@ -226,7 +226,7 @@
         {% if current_round_assignments %}
           <div class="small mt-2"><strong>المكلّفون في الجولة الحالية:</strong>
             {% for assignment in current_round_assignments %}
-              <div class="mt-1">{{ assignment.user.full_name if assignment.user else assignment.user_id }} — {% if assignment.status == 'RESPONDED' %}تم الرد{% elif assignment.status == 'CANCELLED' %}ملغى{% else %}بانتظار الرد{% endif %}</div>
+              <div class="mt-1">{{ assignment.user.full_name if assignment.user else assignment.user_id }} — {% if assignment.status == 'RESPONDED' %}تم الرد{% elif assignment.status == 'OVERRIDDEN' %}تمت المعالجة بصلاحية بديلة{% elif assignment.status == 'CANCELLED' %}ملغى{% else %}بانتظار الرد{% endif %}</div>
             {% endfor %}
           </div>
         {% endif %}

@@ -171,6 +171,13 @@ PERMS: Dict[str, List[PermDef]] = {
             module="HR_ACHIEVEMENTS",
         ),
         PermDef("HR_ATTENDANCE_READ", "عرض الدوام", "عرض دفعات/أحداث الدوام وتقاريرها.", module="HR_ATTENDANCE"),
+        PermDef(
+            "HR_ATTENDANCE_DELAY_ADMIN_ACTION",
+            "اتخاذ إجراء إشعارات تأخير الدوام",
+            "صلاحية فردية لمشاهدة إشعارات تأخير الدوام المحالة واتخاذ الإجراء الإداري عليها، بما في ذلك التوجيهات الصادرة سابقًا.",
+            module="HR_ATTENDANCE",
+            user_only=True,
+        ),
         PermDef("HR_ATTENDANCE_CREATE", "استيراد الدوام", "استيراد بيانات ساعة الدوام (يدوي/تلقائي لاحقًا).", module="HR_ATTENDANCE"),
         PermDef("HR_ATTENDANCE_EDIT", "تعديل الدوام", "تقديم تعديل يدوي للحضور أو الانصراف. لا يصبح نافذاً قبل اعتماده.", module="HR_ATTENDANCE"),
         PermDef(

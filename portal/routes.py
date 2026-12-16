@@ -550,6 +550,10 @@ HR_ATT_EMAIL_MANAGE = "HR_ATTENDANCE_REPORTS_MANAGE"
 # Sensitive monthly leave-deduction operations are deliberately isolated from
 # ordinary attendance read/import permissions.
 HR_ATTENDANCE_DEDUCTIONS_MANAGE = "HR_ATTENDANCE_DEDUCTIONS_MANAGE"
+# This is deliberately a user-level permission.  It lets a named reviewer
+# take over an already directed delay notice without changing the Secretary
+# General's historical assignment record.
+HR_ATTENDANCE_DELAY_ADMIN_ACTION = "HR_ATTENDANCE_DELAY_ADMIN_ACTION"
 
 
 # Backward-compat variable names (some decorators use the full names)
@@ -725,6 +729,20 @@ def _attendance_delay_access_allowed():
         return int(current_user.id) in {
             int(user_id) for user_id in administrative_affairs_manager_user_ids()
         }
+    except Exception:
+        return False
+
+
+def _attendance_delay_admin_action_allowed(user=None) -> bool:
+    """Return whether ``user`` may review any pending delay notice.
+
+    Unlike the generic HR/report gate, this permission is intentionally
+    user-scoped.  It is also checked independently of the assignment rows so
+    granting it takes effect for notices that were directed before the grant.
+    """
+    selected_user = user or current_user
+    try:
+        return bool(selected_user.has_perm(HR_ATTENDANCE_DELAY_ADMIN_ACTION))
     except Exception:
         return False
 
@@ -1171,6 +1189,7 @@ def _portal_flags():
         has(HR_REQUESTS_VIEW_ALL),
         has(HR_ABSENCE_BOARD_VIEW),
         has(HR_ACHIEVEMENTS_REVIEW),
+        has(HR_ATTENDANCE_DELAY_ADMIN_ACTION),
     ])
     can_store_manage = has('STORE_MANAGE')
     can_store = has('STORE_READ') or can_store_manage
@@ -1201,6 +1220,7 @@ def _portal_flags():
         or has(HR_REQUESTS_VIEW_ALL)
         or has(HR_SS_APPROVE)
         or has(HR_SS_WORKFLOWS_MANAGE)
+        or has(HR_ATTENDANCE_DELAY_ADMIN_ACTION)
     )
     # Every Portal employee may open the personal approvals inbox.  Action
     # permissions are still resolved per request and per workflow stage.
@@ -13432,6 +13452,8 @@ def _attendance_delay_note_with_endorsements(note: str, endorsement_ids) -> str 
 
 
 def _attendance_delay_case_can_view(case) -> bool:
+    if _attendance_delay_admin_action_allowed():
+        return True
     try:
         actor_id = int(current_user.id)
     except (TypeError, ValueError, AttributeError):
@@ -13632,6 +13654,7 @@ def hr_attendance_delay_case(case_id):
         can_assignee=(
             pending_my_assignment is not None
             or int(getattr(case, "current_assignee_id", 0) or 0) == int(current_user.id)
+            or _attendance_delay_admin_action_allowed()
             or _is_super_admin()
         ),
         can_hr=_attendance_delay_access_allowed(),
@@ -14223,6 +14246,7 @@ def hr_attendance_delay_administrative_action(case_id):
     if status != ATTENDANCE_DELAY_CASE_ASSIGNED_ADMIN_FINANCE:
         flash("لا توجد معاملة بانتظار إجراءك.", "warning")
         return redirect(url_for('portal.hr_attendance_delay_case', case_id=case.id))
+    has_delay_action_permission = _attendance_delay_admin_action_allowed()
 
     current_round = _attendance_delay_current_round(case)
     all_assignments = _attendance_delay_assignment_rows(case)
@@ -14240,6 +14264,7 @@ def hr_attendance_delay_administrative_action(case_id):
         if (getattr(row, "status", "") or "").upper() == "PENDING"
     ]
     assignment = None
+    authorized_override = False
     if round_assignments:
         submitted_assignment_id = request.form.get("assignment_id", type=int)
         if submitted_assignment_id:
@@ -14250,7 +14275,12 @@ def hr_attendance_delay_administrative_action(case_id):
                 ),
                 None,
             )
-            if not assignment and _is_super_admin():
+            if not assignment:
+                abort(403)
+            if (
+                int(getattr(assignment, "user_id", 0) or 0) != int(current_user.id)
+                and not (_is_super_admin() or has_delay_action_permission)
+            ):
                 abort(403)
         if assignment is None and _is_super_admin() and pending_assignments:
             assignment = pending_assignments[0]
@@ -14262,13 +14292,20 @@ def hr_attendance_delay_administrative_action(case_id):
                 ),
                 None,
             )
-        if assignment is None:
+        if assignment is None and has_delay_action_permission:
+            # A user-level permission is an explicit takeover authority. It
+            # also applies to assignment rounds created before the permission
+            # was granted, so no new Secretary-General routing action is needed.
+            authorized_override = True
+        elif assignment is None:
             abort(403)
     elif (
         not _is_super_admin()
         and int(getattr(case, "current_assignee_id", 0) or 0) != int(current_user.id)
     ):
-        abort(403)
+        if not has_delay_action_permission:
+            abort(403)
+        authorized_override = True
 
     note = (request.form.get("note") or "").strip()
     if not note:
@@ -14297,6 +14334,23 @@ def hr_attendance_delay_administrative_action(case_id):
                 if (getattr(row, "status", "") or "").upper() == "PENDING"
             ]
             all_assignments_responded = not pending_assignments
+        elif authorized_override:
+            actor_name = (
+                getattr(current_user, "full_name", None)
+                or getattr(current_user, "name", None)
+                or getattr(current_user, "email", None)
+                or str(current_user.id)
+            )
+            override_note = (
+                f"تم اتخاذ الإجراء بواسطة {actor_name} بصلاحية اتخاذ إجراء إشعارات تأخير الدوام: {note}"
+            )
+            for pending_assignment in pending_assignments:
+                pending_assignment.status = "OVERRIDDEN"
+                pending_assignment.response_note = override_note
+                pending_assignment.responded_at = now
+            pending_assignments = []
+            all_assignments_responded = True
+            case.administrative_action_note = note
         else:
             # Compatibility for a legacy standalone row created before the
             # assignment-round table existed.
@@ -31691,7 +31745,10 @@ def _attendance_delay_standalone_can_act(
             secretary_user_ids = attendance_delay_secretary_user_ids()
         return user_id in set(secretary_user_ids)
     if case_status == ATTENDANCE_DELAY_CASE_ASSIGNED_ADMIN_FINANCE:
-        return int(getattr(case, "current_assignee_id", 0) or 0) == user_id
+        return (
+            int(getattr(case, "current_assignee_id", 0) or 0) == user_id
+            or _attendance_delay_admin_action_allowed(user)
+        )
     return False
 
 
@@ -31747,6 +31804,8 @@ def _attendance_delay_user_can_act(
 
 def _attendance_delay_case_visible_to_user(case, user, *, can_view_all=False) -> bool:
     if can_view_all:
+        return True
+    if _attendance_delay_admin_action_allowed(user):
         return True
     try:
         user_id = int(user.id)

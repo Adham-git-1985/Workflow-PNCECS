@@ -20,6 +20,7 @@ from models import (
     HRAttendanceDelayRequest,
     Notification,
     User,
+    UserPermission,
     WorkflowQuickEndorsement,
     WorkflowInstance,
 )
@@ -237,6 +238,64 @@ class AttendanceDelayNoticeFlowTests(unittest.TestCase):
         self.assertEqual(closed.status_code, 302)
         db.session.refresh(case)
         self.assertEqual(case.case_status, "CLOSED")
+
+    def test_explicit_delay_action_permission_can_take_over_existing_direction(self):
+        reviewer = User(
+            email="notice-delay-reviewer@example.test",
+            name="Notice Delay Reviewer",
+            password_hash="x",
+            role="EMPLOYEE",
+        )
+        db.session.add(reviewer)
+        db.session.flush()
+        db.session.add(
+            UserPermission(
+                user_id=reviewer.id,
+                key="HR_ATTENDANCE_DELAY_ADMIN_ACTION",
+                is_allowed=True,
+            )
+        )
+        db.session.commit()
+
+        self._login(self.admin)
+        self.client.post(
+            f"/portal/hr/reports/attendance/delay/{self.summary.id}/start",
+        )
+        case = HRAttendanceDelayRequest.query.one()
+        self._login(self.employee)
+        self.client.post(
+            f"/portal/hr/reports/attendance/delay/{case.id}/respond",
+            data={"reason": "تبرير قائم قبل منح الصلاحية", "has_document": "NO"},
+        )
+        self._login(self.secretary)
+        self.client.post(
+            f"/portal/hr/attendance/delay/{case.id}/secretary-action",
+            data={
+                "action": "ASSIGN",
+                "assignee_id": str(self.assignee.id),
+                "note": "توجيه صادر قبل منح صلاحية المراجع",
+            },
+        )
+
+        self._login(reviewer)
+        opened = self.client.get(f"/portal/hr/attendance/delay/{case.id}")
+        self.assertEqual(opened.status_code, 200)
+        self.assertIn("الإجراء المطلوب من الشؤون الإدارية والمالية".encode("utf-8"), opened.data)
+
+        action = self.client.post(
+            f"/portal/hr/attendance/delay/{case.id}/administrative-action",
+            data={"note": "تمت المعالجة بواسطة صاحب الصلاحية."},
+        )
+        self.assertEqual(action.status_code, 302)
+        db.session.refresh(case)
+        self.assertEqual(case.case_status, "RETURNED_TO_SECRETARY_GENERAL")
+        self.assertEqual(case.administrative_action_by_id, reviewer.id)
+        assignment = HRAttendanceDelayAssignment.query.filter_by(
+            case_id=case.id,
+            user_id=self.assignee.id,
+        ).one()
+        self.assertEqual(assignment.status, "OVERRIDDEN")
+        self.assertIn(reviewer.full_name, assignment.response_note)
 
     def test_secretary_can_use_endorsement_and_route_multiple_people_in_rounds(self):
         second_assignee = User(

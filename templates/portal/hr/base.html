@@ -142,6 +142,7 @@
       or current_user.has_perm('HR_REPORTS_VIEW')
       or current_user.has_perm('HR_ATTENDANCE_EDIT')
       or current_user.has_perm('HR_ATTENDANCE_EDIT_APPROVE')
+      or current_user.has_perm('HR_ATTENDANCE_DELAY_ADMIN_ACTION')
   ) %}
 
   {% if show_hr_admin_nav %}

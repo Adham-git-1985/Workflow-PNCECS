@@ -31,6 +31,7 @@ from models import (
     RequestEscalation,
     SystemSetting,
     User,
+    UserPermission,
     WorkflowInstance,
     WorkflowInstanceStep,
     WorkflowStepTask,
@@ -64,6 +65,7 @@ ATTENDANCE_DELAY_CASE_EMPLOYEE_SUBMITTED = "ATTENDANCE_DELAY_EMPLOYEE_SUBMITTED"
 ATTENDANCE_DELAY_CASE_ASSIGNED = "ATTENDANCE_DELAY_ASSIGNED"
 ATTENDANCE_DELAY_CASE_ADMIN_ACTION = "ATTENDANCE_DELAY_ADMIN_ACTION"
 ATTENDANCE_DELAY_CASE_CLOSED_EVENT = "ATTENDANCE_DELAY_CLOSED"
+ATTENDANCE_DELAY_ADMIN_ACTION_PERMISSION = "HR_ATTENDANCE_DELAY_ADMIN_ACTION"
 logger = logging.getLogger(__name__)
 
 
@@ -382,6 +384,17 @@ def attendance_delay_admin_finance_user_ids() -> list[int]:
         "HR_ATTENDANCE_DELAY_ADMIN_FINANCE_USER_IDS",
         "HR_ATTENDANCE_DELAY_ADMINISTRATIVE_AFFAIRS_USER_IDS",
     ))
+    try:
+        ids.update(
+            int(row.user_id)
+            for row in UserPermission.query
+            .filter(UserPermission.key == ATTENDANCE_DELAY_ADMIN_ACTION_PERMISSION)
+            .filter(UserPermission.is_allowed.is_(True))
+            .all()
+            if row.user_id
+        )
+    except Exception:
+        logger.exception("Unable to resolve explicit attendance-delay action permissions")
     try:
         departments = {
             int(row.id): row
