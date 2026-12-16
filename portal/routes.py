@@ -4406,6 +4406,10 @@ def _meeting_user_loader_options():
         # normal permission lookup if another part of the request needs it.
         lazyload(User.permissions),
         lazyload(User.employee_file),
+        # FilePermission.user has a select-in backref.  Meeting pages only
+        # render the user's identity, so do not fetch every shared file for
+        # each creator, participant, owner, or uploader.
+        lazyload(User.shared_files),
     )
 
 
@@ -8657,7 +8661,18 @@ def meetings_dashboard():
 @login_required
 @_perm(PORTAL_MEETINGS_MANAGE)
 def meeting_new():
-    users = _meeting_user_options()
+    # A successful POST redirects after saving and never renders the picker.
+    # Avoid loading the complete user directory on that hot path, while still
+    # loading it for GETs and validation-error responses.
+    users = _meeting_user_options() if request.method == "GET" else None
+
+    def render_form():
+        return render_template(
+            "portal/meetings/form.html",
+            form=form,
+            users=users if users is not None else _meeting_user_options(),
+        )
+
     default_start = (datetime.now() + timedelta(days=1)).replace(second=0, microsecond=0)
     form = {
         "title": "",
@@ -8701,13 +8716,13 @@ def meeting_new():
 
         if not form["title"]:
             flash("عنوان الاجتماع مطلوب.", "danger")
-            return render_template("portal/meetings/form.html", form=form, users=users)
+            return render_form()
         if not start_at:
             flash("موعد بداية الاجتماع مطلوب.", "danger")
-            return render_template("portal/meetings/form.html", form=form, users=users)
+            return render_form()
         if end_at and end_at <= start_at:
             flash("وقت نهاية الاجتماع يجب أن يكون بعد وقت البداية.", "warning")
-            return render_template("portal/meetings/form.html", form=form, users=users)
+            return render_form()
 
         try:
             row = PortalMeeting(
@@ -8769,7 +8784,7 @@ def meeting_new():
             db.session.rollback()
             flash("حدث خطأ أثناء إنشاء الاجتماع.", "danger")
 
-    return render_template("portal/meetings/form.html", form=form, users=users)
+    return render_form()
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/edit", methods=["GET", "POST"])

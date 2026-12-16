@@ -7,6 +7,7 @@ from unittest.mock import patch
 from flask import Flask, g
 from flask_login import LoginManager
 from jinja2 import ChoiceLoader, DictLoader
+from sqlalchemy import event
 
 from extensions import db
 from models import (
@@ -553,6 +554,33 @@ class MeetingVisibilityTests(unittest.TestCase):
         self.assertEqual(edit_view.status_code, 200)
         self.assertIn(b"editMeetingParticipantPickerSearch", edit_view.data)
         self.assertIn(b"data-participant-search", edit_view.data)
+
+    def test_new_meeting_post_does_not_load_the_user_directory(self):
+        client = self.app.test_client()
+        self._login(client, self.organizer.id)
+        statements = []
+
+        def capture_statement(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement)
+
+        event.listen(db.engine, "before_cursor_execute", capture_statement)
+        try:
+            response = client.post(
+                "/portal/meetings/new",
+                data={
+                    "title": "Fast creation check",
+                    "start_at": "2026-12-17T10:00",
+                    "participant_ids": [str(self.organizer.id)],
+                },
+            )
+        finally:
+            event.remove(db.engine, "before_cursor_execute", capture_statement)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(
+            any("ORDER BY coalesce(users.name, users.email)" in statement for statement in statements),
+            "meeting creation should not load the complete participant directory",
+        )
 
     def test_meeting_edit_permission_works_after_date_and_official_file_can_be_replaced(self):
         client = self.app.test_client()
