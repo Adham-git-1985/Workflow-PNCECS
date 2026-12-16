@@ -12,6 +12,18 @@
 {% macro employee_label(user) -%}
   م- {{ user.full_name or user.name or '—' }}
 {%- endmacro %}
+{% macro deduction_summary_header() -%}
+  <tr class="table-light deduction-summary-header">
+    <th>الموظف</th>
+    <th>المغادرات المجمعة</th>
+    <th>أيام الخصم من المغادرات</th>
+    <th>ساعات يوم الخصم</th>
+    <th>التأخير الصباحي</th>
+    <th>الخروج المبكر</th>
+    <th>إجمالي أيام الخصم</th>
+    <th>إجراء الموظف</th>
+  </tr>
+{%- endmacro %}
 <div class="p-4 bg-white rounded-3 shadow-sm mb-3">
   <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
     <div>
@@ -87,19 +99,11 @@
   <div class="table-responsive">
     <table class="table table-sm align-middle mb-0">
       <thead>
-        <tr>
-          <th>الموظف</th>
-          <th>المغادرات المجمعة</th>
-          <th>أيام الخصم من المغادرات</th>
-          <th>ساعات يوم الخصم</th>
-          <th>التأخير الصباحي</th>
-          <th>الخروج المبكر</th>
-          <th>إجمالي أيام الخصم</th>
-          <th>إجراء الموظف</th>
-        </tr>
+        {{ deduction_summary_header() }}
       </thead>
       <tbody>
         {% for item in items %}
+          {{ deduction_summary_header() }}
           {% set details = details_by_item.get(item.id, {}) %}
           {% set source_summary = details.get('source_summary') or {} %}
           {% set departure_source = source_summary.get('DEPARTURES') or {} %}
