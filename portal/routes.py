@@ -5664,6 +5664,68 @@ def _calendar_event_form_return(value: str | None, default: str) -> str:
     return safe_local_notification_url(value) or default
 
 
+def _calendar_personal_event_loader_options():
+    """Load only the fields rendered by the personal calendar grid.
+
+    ``UserCalendarEvent`` has joined relationships to the owner and the
+    linked workflow request.  The calendar only needs the foreign-key ids, so
+    loading either relationship here needlessly hydrates the complete user or
+    workflow graph for every personal entry.
+    """
+    return (
+        load_only(
+            UserCalendarEvent.id,
+            UserCalendarEvent.owner_user_id,
+            UserCalendarEvent.title,
+            UserCalendarEvent.description,
+            UserCalendarEvent.event_type,
+            UserCalendarEvent.start_at,
+            UserCalendarEvent.end_at,
+            UserCalendarEvent.all_day,
+            UserCalendarEvent.workflow_request_id,
+        ),
+        lazyload(UserCalendarEvent.owner),
+        lazyload(UserCalendarEvent.workflow_request),
+    )
+
+
+def _calendar_meeting_loader_options():
+    """Prevent the meeting model's detail graph from loading on the grid."""
+    return (
+        load_only(
+            PortalMeeting.id,
+            PortalMeeting.title,
+            PortalMeeting.description,
+            PortalMeeting.start_at,
+            PortalMeeting.end_at,
+        ),
+        lazyload(PortalMeeting.created_by),
+        lazyload(PortalMeeting.participants),
+        lazyload(PortalMeeting.agenda_items),
+        lazyload(PortalMeeting.attachments),
+        lazyload(PortalMeeting.permissions),
+        lazyload(PortalMeeting.minutes_file),
+        lazyload(PortalMeeting.tasks),
+    )
+
+
+def _calendar_meeting_task_loader_options():
+    """Load only the columns needed to render a follow-up task cell."""
+    return (
+        load_only(
+            PortalMeetingTask.id,
+            PortalMeetingTask.meeting_id,
+            PortalMeetingTask.title,
+            PortalMeetingTask.description,
+            PortalMeetingTask.due_date,
+        ),
+        lazyload(PortalMeetingTask.meeting),
+        lazyload(PortalMeetingTask.assignee),
+        lazyload(PortalMeetingTask.created_by),
+        lazyload(PortalMeetingTask.assignee_links),
+    )
+
+
 def _calendar_owned_event_or_404(event_id: int) -> UserCalendarEvent:
     return (
         UserCalendarEvent.query
@@ -5721,6 +5783,7 @@ def user_calendar():
     # Private entries are the only rows stored specifically for a user.
     personal_events = (
         UserCalendarEvent.query
+        .options(*_calendar_personal_event_loader_options())
         .filter(UserCalendarEvent.owner_user_id == current_user.id)
         .filter(UserCalendarEvent.start_at < month_end_utc)
         .filter(or_(
@@ -5766,6 +5829,7 @@ def user_calendar():
     # organizer or explicitly invited participants.
     visible_meetings = (
         _meeting_visible_query(PortalMeeting.query)
+        .options(*_calendar_meeting_loader_options())
         .filter(PortalMeeting.status != "CANCELLED")
         .filter(PortalMeeting.start_at < month_end_local)
         .filter(or_(PortalMeeting.end_at.is_(None), PortalMeeting.end_at >= month_start_local))
@@ -5794,6 +5858,7 @@ def user_calendar():
     # granting anyone else access to the private meeting.
     meeting_tasks = (
         PortalMeetingTask.query
+        .options(*_calendar_meeting_task_loader_options())
         .join(PortalMeeting, PortalMeeting.id == PortalMeetingTask.meeting_id)
         .filter(_meeting_task_assignment_condition(current_user.id))
         .filter(PortalMeetingTask.status.in_(("OPEN", "IN_PROGRESS")))
