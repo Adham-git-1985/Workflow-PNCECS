@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from html import escape
 from io import BytesIO
+import logging
 from pathlib import Path
 
 import arabic_reshaper
@@ -19,12 +20,16 @@ from reportlab.platypus import (
     PageBreak,
     Paragraph,
     SimpleDocTemplate,
+    KeepTogether,
     Spacer,
     Table,
     TableStyle,
 )
 
 from services.followup_assistant import build_followup_item_content
+
+
+logger = logging.getLogger(__name__)
 
 
 PDF_MIME = "application/pdf"
@@ -71,6 +76,14 @@ def _shape_text(value) -> str:
 
 def _date_label(value) -> str:
     return value.strftime("%Y-%m-%d") if value else "-"
+
+
+def _period_label(start, end) -> str:
+    """Keep the two LTR dates in chronological order inside RTL text."""
+    # The left-to-right marks around the Arabic connector prevent the bidi
+    # algorithm from swapping the two ISO dates when the whole paragraph is
+    # shaped for PDF output.
+    return f"{_date_label(start)} \u200eإلى\u200e {_date_label(end)}"
 
 
 def _employee_name(report) -> str:
@@ -310,36 +323,19 @@ def _structured_work_story(items, *, doc_width: float, styles: dict):
         if content["detail"]:
             story.append(_paragraph(content["detail"], styles["body"]))
 
-    completed_items = [
-        item
-        for item in included_items
-        if (getattr(item, "status", "") or "").upper() == "COMPLETED"
-    ]
-    item_rows = [[
-        _paragraph("المهمة", styles["header"]),
-        _paragraph("التاريخ", styles["header"]),
-    ]]
-    item_rows.extend([
-        [
-            _paragraph(
-                f"{number}. {build_followup_item_content(item)['title']}",
-                styles["body"],
-            ),
-            _paragraph(_date_label(getattr(item, "completed_on", None)), styles["body"]),
-        ]
-        for number, item in enumerate(completed_items, start=1)
-    ] or [[
-        _paragraph("لا توجد مهام منجزة خلال فترة التقرير.", styles["body"]),
-        _paragraph("-", styles["body"]),
-    ]])
-    story.append(_table(
-        item_rows,
-        widths=[doc_width * 0.72, doc_width * 0.28],
-        header_style=styles["header"],
-        body_style=styles["body"],
-        repeat_rows=1,
-    ))
     return story
+
+
+def _attachments_story(names, styles: dict):
+    names = [str(name).strip() for name in (names or []) if str(name).strip()]
+    if not names:
+        return []
+    story = [
+        _paragraph("الملفات الداعمة", styles["heading"]),
+        _paragraph("أُدرجت أسماء المرفقات هنا، وتُضمّن الملفات نفسها داخل نسخة Word.", styles["body"]),
+    ]
+    story.extend(_paragraph(f"- {name}", styles["body"]) for name in names)
+    return [KeepTogether(story)]
 
 
 def _report_story(
@@ -350,6 +346,7 @@ def _report_story(
     doc_width: float,
     styles: dict,
     operational_sections=None,
+    attachment_names=None,
 ):
     employee_name = _employee_name(report)
     story = [
@@ -368,8 +365,10 @@ def _report_story(
         [
             _paragraph("فترة التقرير", styles["label"]),
             _paragraph(
-                f"{_date_label(getattr(report, 'period_start', None))} إلى "
-                f"{_date_label(getattr(report, 'period_end', None))}",
+                _period_label(
+                    getattr(report, "period_start", None),
+                    getattr(report, "period_end", None),
+                ),
                 styles["body"],
             ),
         ],
@@ -419,6 +418,7 @@ def _report_story(
             ),
         ])
     story.extend(_operational_story(operational_sections, doc_width=doc_width, styles=styles))
+    story.extend(_attachments_story(attachment_names, styles))
     return story
 
 
@@ -430,11 +430,65 @@ def _draw_footer(canvas, document, font_name: str) -> None:
     canvas.restoreState()
 
 
+def _apply_letterhead(pdf_bytes: bytes, letterhead_path: str | Path | None) -> bytes:
+    """Paint the administrator's shared Word letterhead on every PDF page."""
+    path = Path(letterhead_path) if letterhead_path else None
+    if not path or not path.is_file():
+        return pdf_bytes
+    try:
+        import fitz
+
+        if path.suffix.lower() == ".docx":
+            from utils.office_preview import convert_office_to_pdf
+
+            background_bytes = convert_office_to_pdf(path, original_name=path.name)
+        elif path.suffix.lower() == ".pdf":
+            background_bytes = path.read_bytes()
+        else:
+            return pdf_bytes
+
+        background = fitz.open(stream=background_bytes, filetype="pdf")
+        output = fitz.open(stream=pdf_bytes, filetype="pdf")
+        try:
+            if background.page_count < 1:
+                return pdf_bytes
+            source_page = background[0]
+            header_clip = fitz.Rect(
+                source_page.rect.x0,
+                source_page.rect.y0,
+                source_page.rect.x1,
+                source_page.rect.y0 + source_page.rect.height * 0.24,
+            )
+            pixmap = source_page.get_pixmap(
+                matrix=fitz.Matrix(2.4, 2.4),
+                clip=header_clip,
+                alpha=False,
+            )
+            image_bytes = pixmap.tobytes("png")
+            for page in output:
+                header_height = min(page.rect.height * 0.24, 190)
+                page.insert_image(
+                    fitz.Rect(0, 0, page.rect.width, header_height),
+                    stream=image_bytes,
+                    keep_proportion=False,
+                    overlay=False,
+                )
+            return output.tobytes(garbage=4, deflate=True)
+        finally:
+            output.close()
+            background.close()
+    except Exception:
+        logger.exception("Failed to apply followup PDF letterhead")
+        return pdf_bytes
+
+
 def build_followups_bundle_pdf(
     reports,
     *,
     organization_contexts: dict | None = None,
     title: str = "تقرير الإنجاز الموحّد",
+    letterhead_path: str | Path | None = None,
+    attachment_names_by_report: dict | None = None,
     operational_sections_by_report: dict | None = None,
 ) -> bytes:
     """Build a paginated Arabic PDF containing one separated section per employee."""
@@ -450,7 +504,7 @@ def build_followups_bundle_pdf(
         pagesize=A4,
         rightMargin=16 * mm,
         leftMargin=16 * mm,
-        topMargin=16 * mm,
+        topMargin=(40 if letterhead_path else 16) * mm,
         bottomMargin=18 * mm,
         title=title,
         author="Workflow-PNCECS",
@@ -473,6 +527,7 @@ def build_followups_bundle_pdf(
                 number=index,
                 doc_width=document.width,
                 styles=styles,
+                attachment_names=(attachment_names_by_report or {}).get(getattr(report, "id", None)),
                 operational_sections=(operational_sections_by_report or {}).get(getattr(report, "id", None)),
             )
         )
@@ -481,4 +536,4 @@ def build_followups_bundle_pdf(
         onFirstPage=lambda canvas, doc: _draw_footer(canvas, doc, font_regular),
         onLaterPages=lambda canvas, doc: _draw_footer(canvas, doc, font_regular),
     )
-    return stream.getvalue()
+    return _apply_letterhead(stream.getvalue(), letterhead_path)

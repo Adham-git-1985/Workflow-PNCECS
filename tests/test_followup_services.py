@@ -1,6 +1,8 @@
 from datetime import date
 from io import BytesIO
 import json
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
@@ -12,7 +14,8 @@ from flask import Flask
 from unittest.mock import patch
 
 from services.followup_assistant import build_followup_analysis
-from services.followup_docx import build_followup_docx
+from services.followup_docx import build_followup_docx, extract_docx_report_items
+from services.meeting_service import validate_embedded_attachments
 
 
 class FollowupServicesTests(unittest.TestCase):
@@ -165,7 +168,6 @@ class FollowupServicesTests(unittest.TestCase):
         text = " ".join(paragraph.text for paragraph in document.paragraphs)
         table_text = " ".join(cell.text for table in document.tables for row in table.rows for cell in row.cells)
         period_cell = document.tables[0].rows[3].cells[1]
-        accomplishments_table = document.tables[-1]
         title = document.paragraphs[0]
 
         self.assertEqual(title.text, "ملخص الإنجازات")
@@ -185,7 +187,9 @@ class FollowupServicesTests(unittest.TestCase):
         self.assertEqual(paragraph_texts.count("ملخص الإنجازات"), 2)
         self.assertIn("ملخص الإنجاز", paragraph_texts)
         self.assertIn("موظف تجريبي", table_text)
-        self.assertIn("إنجاز التقرير", table_text)
+        self.assertIn("إنجاز التقرير", text)
+        self.assertIn("تضمن العمل ما يلي: تفاصيل البند", text)
+        self.assertIn("انتهت المهمة.", text)
         self.assertIn("تمت المراجعة", text)
         self.assertEqual(
             [run.text for run in period_cell.paragraphs[0].runs],
@@ -194,15 +198,14 @@ class FollowupServicesTests(unittest.TestCase):
         self.assertIsNotNone(
             period_cell.paragraphs[0].runs[1]._element.rPr.find(qn("w:rtl"))
         )
+        # The task/date grid was intentionally removed.  Only the compact
+        # report metadata table remains; work is shown as numbered headings
+        # followed by professional details.
+        self.assertEqual(len(document.tables), 1)
         self.assertEqual(
-            [cell.text for cell in accomplishments_table.rows[0].cells],
-            ["المهمة", "التاريخ"],
+            [cell.text for cell in document.tables[0].rows[0].cells],
+            ["البيان", "التفاصيل"],
         )
-        self.assertEqual(
-            [cell.text for cell in accomplishments_table.rows[1].cells],
-            ["إنجاز التقرير", "2026-09-01"],
-        )
-        self.assertIsNotNone(accomplishments_table._tbl.tblPr.find(qn("w:bidiVisual")))
         for table in document.tables:
             widths = [
                 int(cell._tc.tcPr.tcW.get(qn("w:w")))
@@ -237,7 +240,7 @@ class FollowupServicesTests(unittest.TestCase):
                     self.assertIsNotNone(paragraph._p.pPr.find(qn("w:bidi")))
                     self.assertEqual(
                         paragraph._p.pPr.find(qn("w:jc")).get(qn("w:val")),
-                        "start",
+                        "right" if "2026-09-01" in paragraph.text else "start",
                     )
                     self.assertEqual(paragraph.runs[0].font.size.pt, 16)
                     self.assertEqual(
@@ -245,7 +248,7 @@ class FollowupServicesTests(unittest.TestCase):
                         "32",
                     )
 
-    def test_docx_export_keeps_an_empty_accomplishments_table(self):
+    def test_docx_export_omits_the_empty_task_date_table(self):
         report = SimpleNamespace(
             employee=SimpleNamespace(full_name="موظف تجريبي"),
             manager=SimpleNamespace(full_name="مدير تجريبي"),
@@ -262,13 +265,58 @@ class FollowupServicesTests(unittest.TestCase):
         )
 
         document = Document(BytesIO(build_followup_docx(report)))
-        accomplishments_table = document.tables[-1]
+        self.assertEqual(len(document.tables), 1)
+        self.assertIn("لا توجد أعمال مدرجة", " ".join(paragraph.text for paragraph in document.paragraphs))
 
-        self.assertEqual(
-            [cell.text for cell in accomplishments_table.rows[0].cells],
-            ["المهمة", "التاريخ"],
+    def test_revised_docx_table_is_parsed_into_title_detail_items(self):
+        document = Document()
+        table = document.add_table(rows=1, cols=3)
+        table.rows[0].cells[0].text = "البيان"
+        table.rows[0].cells[1].text = "التفصيل"
+        table.rows[0].cells[2].text = "الحالة"
+        row = table.add_row().cells
+        row[0].text = "مراجعة ملف الموظف"
+        row[1].text = "تدقيق المستندات واستكمال الملاحظات"
+        row[2].text = "غير مكتمل"
+        content = BytesIO()
+        document.save(content)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            uploaded = Path(temp_dir) / "revised-report.docx"
+            uploaded.write_bytes(content.getvalue())
+            items = extract_docx_report_items(uploaded)
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "مراجعة ملف الموظف")
+        self.assertEqual(items[0]["detail"], "تدقيق المستندات واستكمال الملاحظات")
+        self.assertEqual(items[0]["status"], "INCOMPLETE")
+
+    def test_docx_export_embeds_supporting_files_as_openable_word_objects(self):
+        report = SimpleNamespace(
+            employee=SimpleNamespace(full_name="موظف تجريبي"),
+            manager=SimpleNamespace(full_name="مدير تجريبي"),
+            period_start=date(2026, 9, 1),
+            period_end=date(2026, 9, 5),
+            status="REVIEWED",
+            items=[self._item(1, "إنجاز التقرير")],
+            employee_summary=None,
+            ai_summary=None,
+            challenges=None,
+            manager_request=None,
+            manager_comment=None,
+            manager_rating=None,
         )
-        self.assertIn("لا توجد مهام منجزة", accomplishments_table.rows[1].cells[0].text)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            attachment = Path(temp_dir) / "evidence.txt"
+            attachment.write_text("supporting evidence", encoding="utf-8")
+            document_bytes = build_followup_docx(
+                report,
+                embedded_attachments=[("evidence.txt", attachment)],
+            )
+
+        validate_embedded_attachments(document_bytes, 1)
+        document = Document(BytesIO(document_bytes))
+        self.assertIn("evidence.txt", " ".join(paragraph.text for paragraph in document.paragraphs))
 
 
 if __name__ == "__main__":

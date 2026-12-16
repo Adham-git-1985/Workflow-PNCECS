@@ -39,6 +39,7 @@ from models import (
     EmployeeFollowupItem,
     EmployeeFollowupReport,
     HRAttendanceDelayRequest,
+    HRAttendanceScheduleChangeRequest,
     Notification,
     Organization,
     Directorate,
@@ -70,6 +71,7 @@ from services.followup_docx import (
     DOCX_MIME,
     build_followup_docx,
     build_followups_bundle_docx,
+    extract_docx_report_items,
     extract_docx_text,
     is_valid_docx,
 )
@@ -277,9 +279,19 @@ def _followup_global_letterhead_name() -> str:
     return _followup_setting_value(_FOLLOWUP_GLOBAL_LETTERHEAD_NAME_SETTING) or "ترويسة تقارير الإنجاز.docx"
 
 
+def _followup_global_letterhead_info() -> dict[str, object]:
+    path = _followup_global_letterhead_path()
+    return {
+        "configured": bool(path),
+        "name": _followup_global_letterhead_name() if path else "",
+    }
+
+
 def _can_manage_followup_letterhead() -> bool:
     """Only system administrators may replace the shared report letterhead."""
     if _is_super_admin_account():
+        return True
+    if _has_permission("PORTAL_ADMIN_PERMISSIONS_MANAGE"):
         return True
     try:
         return bool(current_user.has_role("ADMIN"))
@@ -917,10 +929,65 @@ def _is_workflow_mention_task(task: WorkflowStepTask) -> bool:
     )
 
 
+def _excluded_workflow_request_ids() -> set[int]:
+    """Return administrative HR paths that must never be accomplishments."""
+    excluded = {
+        int(request_id)
+        for request_id, in db.session.query(
+            HRAttendanceDelayRequest.workflow_request_id,
+        ).filter(HRAttendanceDelayRequest.workflow_request_id.isnot(None)).all()
+        if request_id
+    }
+    excluded.update(
+        int(request_id)
+        for request_id, in db.session.query(
+            HRAttendanceScheduleChangeRequest.workflow_request_id,
+        ).filter(
+            HRAttendanceScheduleChangeRequest.workflow_request_id.isnot(None),
+        ).all()
+        if request_id
+    )
+    return excluded
+
+
+def _remove_excluded_workflow_items(report: EmployeeFollowupReport) -> int:
+    """Remove old imported HR paths from reports created before the rule."""
+    excluded_request_ids = _excluded_workflow_request_ids()
+    if not excluded_request_ids:
+        return 0
+    items = EmployeeFollowupItem.query.filter_by(
+        report_id=report.id,
+        source_type="WORKFLOW_AUDIT",
+    ).all()
+    if not items:
+        return 0
+    audit_ids = {
+        int(item.source_id)
+        for item in items
+        if item.source_id is not None and int(item.source_id) not in excluded_request_ids
+    }
+    audit_request_ids = {
+        int(audit_log.id): int(audit_log.request_id)
+        for audit_log in AuditLog.query.filter(AuditLog.id.in_(audit_ids)).all()
+        if audit_log.request_id is not None
+    } if audit_ids else {}
+    removed = 0
+    for item in items:
+        try:
+            source_id = int(item.source_id) if item.source_id is not None else None
+        except (TypeError, ValueError):
+            source_id = None
+        request_id = source_id if source_id in excluded_request_ids else audit_request_ids.get(source_id)
+        if request_id in excluded_request_ids:
+            db.session.delete(item)
+            removed += 1
+    return removed
+
+
 def _active_workflow_requests_for_employee(
     report: EmployeeFollowupReport,
     end_at: datetime,
-    delay_request_ids,
+    excluded_request_ids,
 ) -> tuple[dict[int, WorkflowRequest], set[int]]:
     """Return open paths associated with the employee.
 
@@ -947,7 +1014,7 @@ def _active_workflow_requests_for_employee(
                 WorkflowRequest.created_at.is_(None),
                 WorkflowRequest.created_at < end_at,
             ),
-            ~WorkflowRequest.id.in_(delay_request_ids),
+            ~WorkflowRequest.id.in_(excluded_request_ids),
         )
         .all()
     )
@@ -1032,20 +1099,18 @@ def _active_workflow_requests_for_employee(
 def _extract_workflow_accomplishments(report: EmployeeFollowupReport) -> int:
     start_at = datetime.combine(report.period_start, time.min)
     end_at = datetime.combine(report.period_end + timedelta(days=1), time.min)
-    delay_request_ids = db.session.query(
-        HRAttendanceDelayRequest.workflow_request_id,
-    ).scalar_subquery()
-    # Attendance-delay paths are administrative attendance procedures, not
-    # employee accomplishments.  The exclusion is based on the workflow
-    # request itself, not the audit actor: a delay path may be routed to this
-    # employee or started by this employee for other users.
+    excluded_request_ids = _excluded_workflow_request_ids()
+    # Attendance-delay and schedule-change paths are administrative HR
+    # procedures, not employee accomplishments. The exclusion is based on the
+    # workflow request itself, not the audit actor: a path may be routed to
+    # this employee or started by this employee for another user.
     audit_logs = (
         AuditLog.query
         .filter(AuditLog.user_id == report.employee_user_id)
         .filter(AuditLog.request_id.isnot(None))
         .filter(AuditLog.action.in_(WORKFLOW_ACCOMPLISHMENT_ACTIONS))
         .filter(AuditLog.created_at >= start_at, AuditLog.created_at < end_at)
-        .filter(~AuditLog.request_id.in_(delay_request_ids))
+        .filter(~AuditLog.request_id.in_(excluded_request_ids))
         .order_by(AuditLog.created_at.asc(), AuditLog.id.asc())
         .all()
     )
@@ -1062,7 +1127,7 @@ def _extract_workflow_accomplishments(report: EmployeeFollowupReport) -> int:
     active_requests, active_mention_request_ids = _active_workflow_requests_for_employee(
         report,
         end_at,
-        delay_request_ids,
+        excluded_request_ids,
     )
     request_ids = set(grouped_logs).union(active_requests)
     request_by_id = {
@@ -1283,9 +1348,23 @@ def _sync_report_docx_item(
     attachment: EmployeeFollowupAttachment,
     path: Path,
 ) -> bool:
-    """Turn the uploaded revised report into one completed report item."""
-    extracted_text = extract_docx_text(path)
-    if not extracted_text:
+    """Turn the uploaded revised report into editable report items.
+
+    A report Word file may contain a ``البيان / التفاصيل`` table, a numbered
+    list, or ordinary paragraphs. Keep each detected accomplishment separate
+    so the employee can edit it before the report is submitted.
+    """
+    extracted_items = extract_docx_report_items(path)
+    if not extracted_items:
+        extracted_text = extract_docx_text(path)
+        if extracted_text:
+            extracted_items = [{
+                "title": "محتوى ملف الإنجاز",
+                "detail": extracted_text,
+                "status": "COMPLETED",
+                "completed_on": report.period_end,
+            }]
+    if not extracted_items:
         return False
 
     for old_item in EmployeeFollowupItem.query.filter_by(
@@ -1294,16 +1373,28 @@ def _sync_report_docx_item(
     ).all():
         db.session.delete(old_item)
 
-    db.session.add(EmployeeFollowupItem(
-        report_id=report.id,
-        source_type="REPORT_DOCX",
-        source_id=attachment.id,
-        title=f"تفريغ نسخة التقرير المعدلة:\n{extracted_text}",
-        description=f"تم تفريغ الملف المرفوع: {attachment.original_name}",
-        completed_on=report.period_end,
-        status="COMPLETED",
-        is_included=True,
-    ))
+    for index, extracted_item in enumerate(extracted_items, start=1):
+        title = str(extracted_item.get("title") or "إنجاز مستخرج من ملف التقرير").strip()
+        detail = str(extracted_item.get("detail") or "").strip() or None
+        status = str(extracted_item.get("status") or "COMPLETED").strip().upper()
+        if status not in ITEM_STATUS_LABELS:
+            status = "COMPLETED"
+        completed_on = extracted_item.get("completed_on") or report.period_end
+        db.session.add(EmployeeFollowupItem(
+            report_id=report.id,
+            source_type="REPORT_DOCX",
+            # Only the first row needs the attachment identity. NULL source
+            # ids are intentionally allowed for the remaining rows so one
+            # uploaded file can produce multiple accomplishments.
+            source_id=attachment.id if index == 1 else None,
+            title=title,
+            description=detail,
+            report_title=title,
+            report_detail=detail,
+            completed_on=completed_on,
+            status=status,
+            is_included=True,
+        ))
     return True
 
 
@@ -1410,6 +1501,14 @@ def _apply_employee_changes(report: EmployeeFollowupReport) -> None:
 
     excluded_meeting_task_ids = _meeting_task_exclusion_ids(report)
     excluded_meeting_ids = _meeting_source_exclusion_ids(report, "MEETING")
+    # A few integrations save only the report-level fields.  Do not interpret
+    # a missing checkbox in that kind of request as an explicit removal.  The
+    # full editor posts wording fields for each item, so an omitted checkbox
+    # there still means that the employee unchecked the item.
+    item_editor_submission = any(
+        key.startswith(("included_", "report_title_", "report_detail_"))
+        for key in request.form
+    )
     for item in report.items or []:
         item.title = (request.form.get(f"title_{item.id}") or "").strip() or item.title
         report_title_field = f"report_title_{item.id}"
@@ -1457,11 +1556,10 @@ def _apply_employee_changes(report: EmployeeFollowupReport) -> None:
             item.status = requested_status
         # Manual accomplishments are part of the report as soon as they are
         # added. Only system/path items are optional selections.
-        item.is_included = (
-            True
-            if item.source_type == "MANUAL"
-            else request.form.get(f"included_{item.id}") == "1"
-        )
+        if item.source_type == "MANUAL":
+            item.is_included = True
+        elif item_editor_submission or item.source_type != "REPORT_DOCX":
+            item.is_included = request.form.get(f"included_{item.id}") == "1"
         if item.source_type in {"MEETING_TASK", "MEETING"} and item.source_id:
             task_id = int(item.source_id)
             exclusion_ids = (
@@ -1711,6 +1809,34 @@ def _followup_attachment_links(
             "url": attachment_url,
         })
     return links
+
+
+def _followup_attachment_files(
+    report: EmployeeFollowupReport,
+    *,
+    supporting_only: bool = False,
+) -> list[tuple[str, Path]]:
+    """Return existing attachment files for native Word embedding."""
+    files: list[tuple[str, Path]] = []
+    for attachment in report.attachments or []:
+        if supporting_only and attachment.kind != "SUPPORTING":
+            continue
+        path = _report_storage_dir(report.id) / attachment.stored_name
+        if path.is_file():
+            files.append((attachment.original_name, path))
+    return files
+
+
+def _followup_report_letterhead_path(report: EmployeeFollowupReport) -> Path | None:
+    """Prefer the administrator's shared template, with legacy fallback."""
+    global_path = _followup_global_letterhead_path()
+    if global_path:
+        return global_path
+    legacy = _followup_attachment_for_kind(report, "LETTERHEAD")
+    if not legacy:
+        return None
+    path = _report_storage_dir(report.id) / legacy.stored_name
+    return path if path.is_file() and is_valid_docx(path) else None
 
 
 def _followup_item_open_url(item: EmployeeFollowupItem) -> str | None:
@@ -2667,6 +2793,8 @@ def followups_dashboard():
         metric_scope_label=metric_scope_label,
         can_create=_can_create(),
         can_review=manager_can_review,
+        can_manage_followup_letterhead=_can_manage_followup_letterhead(),
+        followup_letterhead=_followup_global_letterhead_info(),
         can_export_consolidated=can_export_consolidated,
         can_admin_review=is_super_admin,
         admin_reports=admin_reports,
@@ -2687,6 +2815,59 @@ def followups_dashboard():
             if is_secretary_general and not is_super_admin
             else None
         ),
+    )
+
+
+@portal_bp.route("/followups/settings/letterhead", methods=["GET", "POST"])
+@login_required
+def followups_letterhead_settings():
+    if not _can_manage_followup_letterhead():
+        abort(403)
+    if request.method == "POST":
+        upload = request.files.get("letterhead_docx")
+        if not upload or not getattr(upload, "filename", ""):
+            flash("يرجى اختيار ملف Word للترويسة الموحدة.", "warning")
+        else:
+            try:
+                _save_global_followup_letterhead(upload)
+                db.session.add(AuditLog(
+                    action="FOLLOWUPS_GLOBAL_LETTERHEAD_UPDATE",
+                    user_id=current_user.id,
+                    note=f"تحديث الترويسة الموحدة لتقارير الإنجاز: {Path(upload.filename).name}",
+                    target_type="SYSTEM_SETTING",
+                    created_at=datetime.utcnow(),
+                ))
+                db.session.commit()
+                flash("تم حفظ الترويسة الموحدة، وستظهر تلقائياً في تقارير جميع الموظفين.", "success")
+            except ValueError:
+                db.session.rollback()
+                flash("يرجى رفع ملف Word صالح بصيغة DOCX.", "warning")
+            except Exception:
+                db.session.rollback()
+                current_app.logger.exception("Failed to save the global followup letterhead")
+                flash("تعذر حفظ الترويسة الموحدة.", "danger")
+        return redirect(url_for("portal.followups_letterhead_settings"))
+
+    return render_template(
+        "portal/followups/letterhead_settings.html",
+        letterhead=_followup_global_letterhead_info(),
+    )
+
+
+@portal_bp.route("/followups/settings/letterhead/view")
+@login_required
+def followups_global_letterhead_view():
+    if not _can_manage_followup_letterhead():
+        _require_followups_access()
+    path = _followup_global_letterhead_path()
+    if not path:
+        abort(404)
+    return send_file(
+        path,
+        mimetype=DOCX_MIME,
+        as_attachment=False,
+        download_name=_followup_global_letterhead_name(),
+        max_age=0,
     )
 
 
@@ -2805,20 +2986,22 @@ def followups_view(report_id: int):
     # Meeting work can become reportable after the report was created. Only
     # refresh while the employee is editing; manager/secretary read views
     # should remain read-only and must not run two extraction scans.
-    if access_level == "employee" and report.status in {"DRAFT", "NEEDS_REVISION"}:
-        try:
+    try:
+        removed_admin_items = _remove_excluded_workflow_items(report)
+        synchronized_items = 0
+        if access_level == "employee" and report.status in {"DRAFT", "NEEDS_REVISION"}:
             synchronized_items = (
                 _extract_completed_meetings(report)
                 + _extract_completed_meeting_tasks(report)
             )
-            if synchronized_items:
-                db.session.commit()
-        except Exception:
-            db.session.rollback()
-            current_app.logger.exception(
-                "Failed to synchronise meeting tasks for followup %s",
-                report_id,
-            )
+        if synchronized_items or removed_admin_items:
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception(
+            "Failed to synchronise followup source items for %s",
+            report_id,
+        )
     # Keep the super-admin decision form visible even if the super admin is
     # also the employee who owns this particular report.
     can_edit = _employee_can_edit(report) and access_level != "super_admin"
@@ -2859,6 +3042,7 @@ def followups_view(report_id: int):
         operational_options=get_followup_operational_options(report),
         operational_visibility=get_followup_operational_visibility(report),
         attachment_links=_followup_attachment_links(report),
+        global_letterhead=_followup_global_letterhead_info(),
         item_open_urls=item_open_urls,
         item_report_contents=item_report_contents,
     )
@@ -3134,7 +3318,6 @@ def followups_upload_attachments(report_id: int):
     report_docx_extracted = False
     try:
         uploads = (
-            (request.files.get("letterhead_docx"), "LETTERHEAD"),
             (request.files.get("report_docx"), "REPORT_DOCX"),
         )
         added = 0
@@ -3197,7 +3380,7 @@ def followups_upload_attachments(report_id: int):
                 saved_path.unlink(missing_ok=True)
             except OSError:
                 pass
-        flash("ملف الترويسة أو التقرير يجب أن يكون Word بصيغة DOCX صالحة.", "warning")
+        flash("نسخة التقرير يجب أن تكون ملف Word بصيغة DOCX صالحة.", "warning")
     except Exception:
         db.session.rollback()
         for saved_path in saved_paths:
@@ -3262,28 +3445,14 @@ def followups_download_attachment_link(token: str):
 def followups_export_docx(report_id: int):
     _require_followups_access()
     report, _ = _get_report_or_abort(report_id)
-    approved_report = _followup_attachment_for_kind(report, "REPORT_DOCX")
-    if approved_report:
-        approved_path = _report_storage_dir(report.id) / approved_report.stored_name
-        if approved_path.is_file():
-            # An uploaded revised report is the approved document for this
-            # report. Draft saves only update database fields; they never
-            # regenerate or replace this employee-provided DOCX.
-            return send_from_directory(
-                str(_report_storage_dir(report.id)),
-                approved_report.stored_name,
-                mimetype=approved_report.mime_type or DOCX_MIME,
-                as_attachment=True,
-                download_name=approved_report.original_name,
-                max_age=0,
-            )
-    letterhead = _followup_attachment_for_kind(report, "LETTERHEAD")
-    template_path = _report_storage_dir(report.id) / letterhead.stored_name if letterhead else None
+    if _remove_excluded_workflow_items(report):
+        db.session.commit()
     try:
         document_bytes = build_followup_docx(
             report,
-            template_path=template_path,
+            template_path=_followup_report_letterhead_path(report),
             attachment_links=_followup_attachment_links(report, supporting_only=True),
+            embedded_attachments=_followup_attachment_files(report, supporting_only=True),
             operational_sections=build_followup_operational_sections(report),
         )
     except Exception:
@@ -3305,10 +3474,20 @@ def followups_export_docx(report_id: int):
 def followups_export_pdf(report_id: int):
     _require_followups_access()
     report, _ = _get_report_or_abort(report_id)
+    if _remove_excluded_workflow_items(report):
+        db.session.commit()
     try:
         pdf_bytes = build_followups_bundle_pdf(
             [report],
             title="تقرير الإنجاز",
+            letterhead_path=_followup_global_letterhead_path(),
+            attachment_names_by_report={
+                int(report.id): [
+                    attachment.original_name
+                    for attachment in (report.attachments or [])
+                    if attachment.kind == "SUPPORTING"
+                ],
+            },
             operational_sections_by_report={
                 int(report.id): build_followup_operational_sections(report),
             },
@@ -3337,6 +3516,9 @@ def followups_export_consolidated_docx():
     if not reports:
         flash("لا توجد تقارير إنجاز معتمدة ضمن نطاقك حالياً.", "info")
         return redirect(url_for("portal.followups_dashboard"))
+    removed_items = sum(_remove_excluded_workflow_items(report) for report in reports)
+    if removed_items:
+        db.session.commit()
     try:
         operational_sections_by_report = {
             int(report.id): build_followup_operational_sections(report)
@@ -3349,8 +3531,13 @@ def followups_export_consolidated_docx():
         document_bytes = build_followups_bundle_docx(
             reports,
             organization_contexts=organization_contexts,
+            template_path=_followup_global_letterhead_path(),
             operational_sections_by_report=operational_sections_by_report,
             attachment_links_by_report=attachment_links_by_report,
+            embedded_attachments_by_report={
+                int(report.id): _followup_attachment_files(report, supporting_only=True)
+                for report in reports
+            },
         )
     except Exception:
         current_app.logger.exception("Failed to create consolidated followup docx")
@@ -3375,6 +3562,9 @@ def followups_export_consolidated_pdf():
     if not reports:
         flash("لا توجد تقارير إنجاز معتمدة ضمن نطاقك حالياً.", "info")
         return redirect(url_for("portal.followups_dashboard"))
+    removed_items = sum(_remove_excluded_workflow_items(report) for report in reports)
+    if removed_items:
+        db.session.commit()
     try:
         operational_sections_by_report = {
             int(report.id): build_followup_operational_sections(report)
@@ -3383,6 +3573,15 @@ def followups_export_consolidated_pdf():
         pdf_bytes = build_followups_bundle_pdf(
             reports,
             organization_contexts=organization_contexts,
+            letterhead_path=_followup_global_letterhead_path(),
+            attachment_names_by_report={
+                int(report.id): [
+                    attachment.original_name
+                    for attachment in (report.attachments or [])
+                    if attachment.kind == "SUPPORTING"
+                ]
+                for report in reports
+            },
             operational_sections_by_report=operational_sections_by_report,
         )
     except Exception:

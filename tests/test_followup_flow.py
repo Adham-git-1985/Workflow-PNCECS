@@ -20,6 +20,7 @@ from models import (
     EmployeeFollowupItem,
     EmployeeFollowupReport,
     HRAttendanceDelayRequest,
+    HRAttendanceScheduleChangeRequest,
     InvEmployeeRequest,
     InvEmployeeRequestLine,
     InvIssueVoucher,
@@ -532,10 +533,10 @@ class FollowupFlowTests(unittest.TestCase):
         self.assertIn(b'<textarea id="title_', view.data)
         self.assertIn(b'name="title" required rows="5"', view.data)
         self.assertIn(b'include-all-items-', view.data)
-        self.assertIn("مهمات على مسار".encode(), view.data)
+        self.assertIn("مهام على مسار".encode(), view.data)
         self.assertLess(
             view.data.index("إضافة إنجاز يدوي".encode()),
-            view.data.index("مهمات على مسار".encode()),
+            view.data.index("مهام على مسار".encode()),
         )
         with self.app.app_context():
             item = EmployeeFollowupReport.query.get(report_id).items[0]
@@ -854,7 +855,13 @@ class FollowupFlowTests(unittest.TestCase):
                 description="إنجاز فعلي",
                 status="IN_PROGRESS",
             )
-            db.session.add_all([delay_request, normal_request])
+            schedule_request = WorkflowRequest(
+                requester_id=self.employee_id,
+                title="تعديل جدول الدوام",
+                description="طلب إداري لتعديل الدوام",
+                status="IN_PROGRESS",
+            )
+            db.session.add_all([delay_request, normal_request, schedule_request])
             db.session.flush()
             db.session.add(HRAttendanceDelayRequest(
                 workflow_request_id=delay_request.id,
@@ -862,6 +869,20 @@ class FollowupFlowTests(unittest.TestCase):
                 initiated_by_id=self.manager_id,
                 delay_day="2026-10-20",
                 late_minutes=25,
+            ))
+            db.session.add(HRAttendanceScheduleChangeRequest(
+                workflow_request_id=schedule_request.id,
+                employee_id=self.employee_id,
+                period_start="2026-10-01",
+                period_end="2026-10-31",
+                reason="سبب إداري",
+                current_schedule_json="{}",
+                requested_schedule_json="{}",
+                comparison_text="لا يوجد",
+                manager_user_id=self.manager_id,
+                general_director_user_id=self.manager_id,
+                hr_approver_user_id=self.manager_id,
+                secretary_general_user_id=self.manager_id,
             ))
             delay_audit = AuditLog(
                 request_id=delay_request.id,
@@ -875,6 +896,12 @@ class FollowupFlowTests(unittest.TestCase):
                 action="STEP_APPROVED",
                 created_at=datetime(2026, 10, 21, 11, 0),
             )
+            schedule_audit = AuditLog(
+                request_id=schedule_request.id,
+                user_id=self.employee_id,
+                action="STEP_APPROVED",
+                created_at=datetime(2026, 10, 22, 11, 0),
+            )
             report = EmployeeFollowupReport(
                 employee_user_id=self.employee_id,
                 manager_user_id=self.manager_id,
@@ -882,7 +909,7 @@ class FollowupFlowTests(unittest.TestCase):
                 period_end=date(2026, 10, 31),
                 status="DRAFT",
             )
-            db.session.add_all([delay_audit, normal_audit, report])
+            db.session.add_all([delay_audit, normal_audit, schedule_audit, report])
             db.session.flush()
             db.session.add(EmployeeFollowupItem(
                 report_id=report.id,
@@ -890,6 +917,15 @@ class FollowupFlowTests(unittest.TestCase):
                 source_id=delay_audit.id,
                 title="مسار تبرير قديم يجب إزالته",
                 completed_on=date(2026, 10, 20),
+                status="COMPLETED",
+                is_included=True,
+            ))
+            db.session.add(EmployeeFollowupItem(
+                report_id=report.id,
+                source_type="WORKFLOW_AUDIT",
+                source_id=schedule_audit.id,
+                title="طلب تعديل دوام قديم يجب إزالته",
+                completed_on=date(2026, 10, 22),
                 status="COMPLETED",
                 is_included=True,
             ))
@@ -1057,8 +1093,8 @@ class FollowupFlowTests(unittest.TestCase):
             self.assertEqual(len(extracted_items), 1)
             self.assertIn("second version", extracted_items[0].title)
 
-        # Saving the draft after uploading the revised file must not generate
-        # a different document or replace the employee-approved DOCX.
+        # Saving the draft after uploading the revised file must generate the
+        # official report document while preserving the parsed file content.
         response = self.employee_client.post(
             f"/portal/followups/{report_id}/update",
             data={"action": "save", "employee_summary": "Updated draft fields"},
@@ -1066,8 +1102,15 @@ class FollowupFlowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         download = self.employee_client.get(f"/portal/followups/{report_id}/export.docx")
         self.assertEqual(download.status_code, 200)
-        self.assertEqual(download.data, second_document)
-        self.assertIn("second.docx", download.headers["Content-Disposition"])
+        exported = Document(BytesIO(download.data))
+        exported_text = " ".join(
+            paragraph.text for paragraph in exported.paragraphs
+        )
+        self.assertIn("second version", exported_text)
+        self.assertIn("الأعمال الرئيسية", exported_text)
+        self.assertIn("تفاصيل الأعمال", exported_text)
+        self.assertNotEqual(download.data, second_document)
+        self.assertNotIn("second.docx", download.headers["Content-Disposition"])
 
         with self.app.app_context():
             report = db.session.get(EmployeeFollowupReport, report_id)
@@ -1077,7 +1120,12 @@ class FollowupFlowTests(unittest.TestCase):
             f"/portal/followups/{report_id}/export.docx"
         )
         self.assertEqual(manager_download.status_code, 200)
-        self.assertEqual(manager_download.data, second_document)
+        manager_exported = Document(BytesIO(manager_download.data))
+        manager_text = " ".join(
+            paragraph.text for paragraph in manager_exported.paragraphs
+        )
+        self.assertIn("second version", manager_text)
+        self.assertIn("تفاصيل الأعمال", manager_text)
 
     def test_employee_can_edit_and_apply_suggestions_to_manual_and_system_items(self):
         with self.app.app_context():
@@ -1357,7 +1405,8 @@ class FollowupFlowTests(unittest.TestCase):
 
         view = self.employee_client.get(f"/portal/followups/{report.id}")
         self.assertEqual(view.status_code, 200)
-        self.assertNotIn("وصف المسار المفتوح".encode(), view.data)
+        self.assertIn("تضمنت المتابعة المرتبطة".encode(), view.data)
+        self.assertIn("وصف المسار المفتوح".encode(), view.data)
 
     def test_word_export_filename_uses_the_requested_period_format(self):
         report = EmployeeFollowupReport(

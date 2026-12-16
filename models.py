@@ -7679,7 +7679,11 @@ class EmployeeFollowupItem(db.Model):
 
 
 class EmployeeFollowupAttachment(db.Model):
-    """A Word report, letterhead, or supporting file belonging to a follow-up."""
+    """A revised Word report or supporting file belonging to a follow-up.
+
+    ``LETTERHEAD`` remains readable for legacy rows; new letterheads are
+    managed centrally through ``SystemSetting``.
+    """
 
     __tablename__ = "employee_followup_attachments"
 

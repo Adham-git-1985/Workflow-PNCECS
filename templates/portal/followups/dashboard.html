@@ -12,7 +12,13 @@
     {% if can_create %}
       <a class="btn btn-primary" href="{{ url_for('portal.followups_new') }}"><i class="bi bi-plus-lg"></i> تقرير إنجاز جديد</a>
     {% endif %}
+    {% if can_manage_followup_letterhead %}
+      <a class="btn btn-outline-secondary" href="{{ url_for('portal.followups_letterhead_settings') }}"><i class="bi bi-card-heading"></i> ترويسة التقارير</a>
+    {% endif %}
   </div>
+  {% if followup_letterhead.configured %}
+  <div class="alert alert-success py-2 mb-4"><i class="bi bi-check-circle"></i> الترويسة الموحدة مفعّلة: {{ followup_letterhead.name }}</div>
+  {% endif %}
 
   <div class="row g-3 mb-4">
     <div class="col-6 col-lg-3"><div class="card border-0 shadow-sm h-100"><div class="card-body"><div class="text-muted small">{{ metric_scope_label }} المنجزة</div><div class="display-6 fw-bold text-success">{{ completed_count }}</div></div></div></div>

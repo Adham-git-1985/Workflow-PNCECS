@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import io
+from copy import deepcopy
+from datetime import date
+import re
 import zipfile
 from pathlib import Path
 
@@ -60,6 +63,255 @@ def extract_docx_text(path: str | Path) -> str:
     return "\n".join(blocks).strip()
 
 
+_DOCX_REPORT_SECTION_LABELS = {
+    "ملخص الإنجازات",
+    "الأعمال الرئيسية",
+    "تفاصيل الأعمال",
+    "التحديات أو الاحتياجات",
+    "المطلوب من المدير",
+    "مراجعة المدير",
+    "الملفات الداعمة",
+    "البيانات الأساسية",
+    "البيان",
+    "التفاصيل",
+}
+_DOCX_METADATA_LABELS = {
+    "الموظف",
+    "المدير المباشر",
+    "التبعية التنظيمية",
+    "فترة التقرير",
+    "الحالة",
+    "التقييم المختصر",
+}
+_DOCX_NUMBERED_ITEM_RE = re.compile(r"^\s*(?:\d+|[٠-٩]+)\s*[.)、-]\s*(.+)$")
+_DOCX_BULLET_ITEM_RE = re.compile(r"^\s*[-*•▪◦]\s*(.+)$")
+_DOCX_DATE_RE = re.compile(r"(?<!\d)(\d{4})[-/]([01]?\d)[-/]([0-3]?\d)(?!\d)")
+
+
+def _docx_clean_text(value: object) -> str:
+    text = str(value or "")
+    text = re.sub(r"[\r\n\t]+", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip(" \t-–—•،؛:")
+
+
+def _docx_label(value: object) -> str:
+    return _docx_clean_text(value).casefold().replace(" ", "")
+
+
+def _docx_date(value: object):
+    match = _DOCX_DATE_RE.search(str(value or ""))
+    if not match:
+        return None
+    try:
+        return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        return None
+
+
+def _docx_item_status(value: object) -> str:
+    normalized = _docx_clean_text(value).casefold()
+    # Check negative states first: ``غير مكتمل`` contains the word
+    # ``مكتمل`` and would otherwise be classified as completed.
+    if any(marker in normalized for marker in ("غير مكتمل", "لم يكتمل", "incomplete")):
+        return "INCOMPLETE"
+    if any(marker in normalized for marker in ("منجز", "مكتمل", "انتهت", "completed")):
+        return "COMPLETED"
+    if any(marker in normalized for marker in ("قيد التنفيذ", "جار", "in progress")):
+        return "IN_PROGRESS"
+    return "COMPLETED"
+
+
+def _docx_blocks(path: str | Path) -> list[dict[str, object]]:
+    """Read body paragraphs and tables in their original Word order."""
+    from docx import Document
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    document = Document(str(path))
+    blocks: list[dict[str, object]] = []
+    for element in document.element.body.iterchildren():
+        if element.tag.endswith("}p"):
+            paragraph = Paragraph(element, document)
+            text = _docx_clean_text(paragraph.text)
+            if text:
+                blocks.append({
+                    "kind": "paragraph",
+                    "text": text,
+                    "style": str(getattr(paragraph.style, "name", "") or ""),
+                })
+        elif element.tag.endswith("}tbl"):
+            table = Table(element, document)
+            rows = []
+            for row in table.rows:
+                values = [_docx_clean_text(cell.text) for cell in row.cells]
+                if any(values):
+                    rows.append(values)
+            if rows:
+                blocks.append({"kind": "table", "rows": rows})
+    return blocks
+
+
+def _docx_candidate(title: object, detail: object = "", *, status: str = "COMPLETED", completed_on=None):
+    cleaned_title = _docx_clean_text(title)
+    if not cleaned_title:
+        return None
+    numbered = _DOCX_NUMBERED_ITEM_RE.match(cleaned_title)
+    bullet = _DOCX_BULLET_ITEM_RE.match(cleaned_title)
+    if numbered:
+        cleaned_title = _docx_clean_text(numbered.group(1))
+    elif bullet:
+        cleaned_title = _docx_clean_text(bullet.group(1))
+    if not cleaned_title or _docx_label(cleaned_title) in {
+        _docx_label(value) for value in _DOCX_REPORT_SECTION_LABELS
+    }:
+        return None
+    return {
+        "title": cleaned_title,
+        "detail": _docx_clean_text(detail),
+        "status": status if status in {"COMPLETED", "IN_PROGRESS", "INCOMPLETE"} else "COMPLETED",
+        "completed_on": completed_on,
+    }
+
+
+def _merge_docx_candidate(candidates: list[dict[str, object]], candidate: dict[str, object]) -> None:
+    key = _docx_label(candidate.get("title"))
+    for existing in candidates:
+        if _docx_label(existing.get("title")) != key:
+            continue
+        detail = _docx_clean_text(existing.get("detail"))
+        incoming = _docx_clean_text(candidate.get("detail"))
+        if incoming and _docx_label(incoming) != _docx_label(detail):
+            existing["detail"] = f"{detail}؛ {incoming}" if detail else incoming
+        if candidate.get("completed_on") and not existing.get("completed_on"):
+            existing["completed_on"] = candidate["completed_on"]
+        if candidate.get("status") != "COMPLETED":
+            existing["status"] = candidate["status"]
+        return
+    candidates.append(candidate)
+
+
+def extract_docx_report_items(path: str | Path) -> list[dict[str, object]]:
+    """Turn a revised Word report into editable title/detail report items.
+
+    The parser prefers a two-column table whose first column is the item and
+    whose second column is its detail. If no such table exists, headings,
+    bullets, numbered paragraphs, and their following prose are grouped into
+    the same structure. It intentionally ignores metadata rows such as the
+    employee name and report period.
+    """
+    blocks = _docx_blocks(path)
+    candidates: list[dict[str, object]] = []
+
+    for block in blocks:
+        if block.get("kind") != "table":
+            continue
+        rows = list(block.get("rows") or [])
+        if not rows:
+            continue
+        header = [_docx_label(value) for value in rows[0]]
+        title_index = next(
+            (index for index, value in enumerate(header)
+             if any(marker in value for marker in ("المهمة", "الإنجاز", "العنوان", "العمل", "البيان"))),
+            None,
+        )
+        detail_index = next(
+            (index for index, value in enumerate(header)
+             if any(marker in value for marker in ("التفصيل", "التفاصيل", "الوصف", "الشرح"))),
+            None,
+        )
+        if title_index is None and len(rows[0]) >= 2:
+            title_index, detail_index = 0, 1
+        if title_index is None:
+            continue
+        start_index = 1 if title_index is not None and header else 0
+        for row in rows[start_index:]:
+            if title_index >= len(row):
+                continue
+            title = _docx_clean_text(row[title_index])
+            if _docx_label(title) in {_docx_label(value) for value in _DOCX_METADATA_LABELS}:
+                continue
+            if detail_index is not None and detail_index < len(row):
+                # Once a dedicated detail column is identified, status/date
+                # columns are metadata, not prose to repeat in the detail.
+                detail_values = [row[detail_index]] if row[detail_index] else []
+            else:
+                detail_values = [
+                    value
+                    for index, value in enumerate(row)
+                    if index != title_index and value
+                ]
+            detail = "؛ ".join(dict.fromkeys(_docx_clean_text(value) for value in detail_values if value))
+            candidate = _docx_candidate(
+                title,
+                detail,
+                status=_docx_item_status(" ".join(row)),
+                completed_on=_docx_date(" ".join(row)),
+            )
+            if candidate:
+                _merge_docx_candidate(candidates, candidate)
+
+    if candidates:
+        return candidates
+
+    current: dict[str, object] | None = None
+
+    def flush_current() -> None:
+        nonlocal current
+        if current:
+            candidate = _docx_candidate(
+                current.get("title"),
+                current.get("detail"),
+                status=str(current.get("status") or "COMPLETED"),
+                completed_on=current.get("completed_on"),
+            )
+            if candidate:
+                _merge_docx_candidate(candidates, candidate)
+        current = None
+
+    for block in blocks:
+        if block.get("kind") != "paragraph":
+            continue
+        text = _docx_clean_text(block.get("text"))
+        label = _docx_label(text)
+        if not text or label in {_docx_label(value) for value in _DOCX_REPORT_SECTION_LABELS}:
+            continue
+        numbered = _DOCX_NUMBERED_ITEM_RE.match(text)
+        bullet = _DOCX_BULLET_ITEM_RE.match(text)
+        style_name = str(block.get("style") or "").casefold()
+        starts_item = bool(numbered or bullet or "heading" in style_name or "عنوان" in style_name)
+        if starts_item:
+            flush_current()
+            current = {
+                "title": numbered.group(1) if numbered else bullet.group(1) if bullet else text,
+                "detail": "",
+                "status": _docx_item_status(text),
+                "completed_on": _docx_date(text),
+            }
+            continue
+        if label in {_docx_label(value) for value in _DOCX_METADATA_LABELS}:
+            continue
+        if current is None:
+            # Skip a document-level title when it clearly labels the report;
+            # otherwise treat the first meaningful paragraph as an item.
+            if any(marker in text for marker in ("تقرير الإنجاز", "ملخص الإنجازات")):
+                continue
+            current = {
+                "title": text,
+                "detail": "",
+                "status": "COMPLETED",
+                "completed_on": _docx_date(text),
+            }
+        else:
+            current["detail"] = f"{current.get('detail')}; {text}".strip("; ")
+            if "الحالة" in label:
+                current["status"] = _docx_item_status(text)
+            if "التاريخ" in label:
+                current["completed_on"] = _docx_date(text) or current.get("completed_on")
+    flush_current()
+    return candidates
+
+
 def _set_rtl(
     paragraph,
     *,
@@ -110,6 +362,58 @@ def _set_rtl(
             size_cs = OxmlElement("w:szCs")
             r_pr.append(size_cs)
         size_cs.set(qn("w:val"), str(size * 2))
+        rtl = r_pr.find(qn("w:rtl"))
+        if rtl is None:
+            rtl = OxmlElement("w:rtl")
+            r_pr.append(rtl)
+        rtl.set(qn("w:val"), "1")
+
+
+def _set_run_direction(run, *, rtl: bool) -> None:
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    r_pr = run._element.get_or_add_rPr()
+    direction = r_pr.find(qn("w:rtl"))
+    if direction is None:
+        direction = OxmlElement("w:rtl")
+        r_pr.append(direction)
+    direction.set(qn("w:val"), "1" if rtl else "0")
+
+
+def _numbered_paragraph(
+    document,
+    number: int,
+    value: str,
+    *,
+    bold: bool = False,
+    size: int = DOCUMENT_FONT_SIZE,
+):
+    """Create a stable RTL numbered line with an isolated LTR number."""
+    paragraph = document.add_paragraph()
+    number_run = paragraph.add_run(f"{number}.")
+    paragraph.add_run("\u00a0")
+    title_run = paragraph.add_run(value or "-")
+    _set_rtl(paragraph, bold=bold, size=size)
+    _set_run_direction(number_run, rtl=False)
+    _set_run_direction(title_run, rtl=True)
+    return paragraph
+
+
+def _label_value_paragraph(
+    document,
+    label: str,
+    value: str,
+    *,
+    value_is_ltr: bool = False,
+):
+    """Write a label and value as separate runs to keep dates/punctuation stable."""
+    paragraph = document.add_paragraph()
+    paragraph.add_run(f"{label}: ")
+    value_run = paragraph.add_run(value or "-")
+    _set_rtl(paragraph)
+    _set_run_direction(value_run, rtl=not value_is_ltr)
+    return paragraph
 
 
 def _paragraph(
@@ -192,18 +496,24 @@ def _set_cell(cell, value: str, *, header: bool = False) -> None:
 
 
 def _set_period_cell(cell, start, end) -> None:
-    from docx.oxml import OxmlElement
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml.ns import qn
 
     paragraph = cell.paragraphs[0]
     paragraph.clear()
-    paragraph.add_run(_date_label(start))
+    start_run = paragraph.add_run(_date_label(start))
     connector = paragraph.add_run("\u00a0إلى\u00a0")
-    paragraph.add_run(_date_label(end))
+    end_run = paragraph.add_run(_date_label(end))
     _set_rtl(paragraph, size=DOCUMENT_FONT_SIZE, space_after=0)
-    rtl = OxmlElement("w:rtl")
-    rtl.set(qn("w:val"), "1")
-    connector._element.get_or_add_rPr().append(rtl)
+    # Keep the date range itself LTR so the visible order remains start → end
+    # even though the surrounding table is RTL.
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    bidi = paragraph._p.get_or_add_pPr().find(qn("w:bidi"))
+    if bidi is not None:
+        bidi.set(qn("w:val"), "0")
+    _set_run_direction(start_run, rtl=False)
+    _set_run_direction(end_run, rtl=False)
+    _set_run_direction(connector, rtl=False)
 
 
 def _set_table_rtl(table, widths: tuple[float, ...]) -> None:
@@ -308,19 +618,46 @@ def _add_hyperlink(paragraph, text: str, url: str) -> None:
     paragraph._p.append(hyperlink)
 
 
-def _append_attachment_links(document, attachment_links) -> None:
+def _append_attachment_links(document, attachment_links, *, embedded_attachments=None) -> None:
     links = list(attachment_links or [])
-    if not links:
+    embedded = [
+        (str(name), Path(path))
+        for name, path in (embedded_attachments or [])
+        if Path(path).is_file()
+    ]
+    if not links and not embedded:
         return
     _paragraph(document, "الملفات الداعمة", bold=True)
-    for attachment in links:
-        paragraph = document.add_paragraph()
-        _add_hyperlink(
-            paragraph,
-            f"📎 {attachment.get('name') or 'ملف داعم'}",
-            str(attachment.get("url") or ""),
+    if embedded:
+        _paragraph(
+            document,
+            "المرفقات مضمّنة داخل هذا الملف. افتح الملف في Microsoft Word ثم انقر مرتين على أيقونة المرفق لفتحه.",
+            size=12,
         )
-        _set_rtl(paragraph, size=DOCUMENT_FONT_SIZE)
+        from services.meeting_service import add_embedded_attachments_to_docx
+
+        add_embedded_attachments_to_docx(
+            document,
+            embedded,
+            icon_path=Path(__file__).resolve().parents[1] / "static" / "images" / "pncecs_logo.png",
+        )
+    embedded_names = {name.casefold() for name, _path in embedded}
+    remaining_links = [
+        attachment
+        for attachment in links
+        if str(attachment.get("name") or "").casefold() not in embedded_names
+    ]
+    if remaining_links:
+        if embedded:
+            _paragraph(document, "روابط المرفقات غير المتاحة للإدراج المباشر:", size=12)
+        for attachment in remaining_links:
+            paragraph = document.add_paragraph()
+            _add_hyperlink(
+                paragraph,
+                f"📎 {attachment.get('name') or 'ملف داعم'}",
+                str(attachment.get("url") or ""),
+            )
+            _set_rtl(paragraph, size=DOCUMENT_FONT_SIZE)
 
 
 def _append_pending_followup_items(document, items) -> None:
@@ -366,9 +703,10 @@ def _append_structured_work_sections(document, items) -> None:
     if included_items:
         for number, item in enumerate(included_items, start=1):
             content = build_followup_item_content(item)
-            paragraph = _paragraph(
+            paragraph = _numbered_paragraph(
                 document,
-                f"{number}. {content['title']}",
+                number,
+                content["title"],
                 bold=True,
                 size=DOCUMENT_FONT_SIZE,
             )
@@ -379,38 +717,24 @@ def _append_structured_work_sections(document, items) -> None:
     _paragraph(document, "تفاصيل الأعمال", bold=True, size=DOCUMENT_FONT_SIZE)
     for number, item in enumerate(included_items, start=1):
         content = build_followup_item_content(item)
-        _paragraph(document, f"{number}. {content['title']}", bold=True, size=DOCUMENT_FONT_SIZE)
+        _numbered_paragraph(
+            document,
+            number,
+            content["title"],
+            bold=True,
+            size=DOCUMENT_FONT_SIZE,
+        )
         status_label = _status_label(getattr(item, "status", None))
         _paragraph(document, f"الحالة: {status_label} - {content['status']}")
         if getattr(item, "completed_on", None):
-            _paragraph(
+            _label_value_paragraph(
                 document,
-                f"التاريخ: {_date_label(getattr(item, 'completed_on', None))}",
+                "التاريخ",
+                _date_label(getattr(item, "completed_on", None)),
+                value_is_ltr=True,
             )
         if content["detail"]:
             _paragraph(document, content["detail"])
-
-    # Keep the compact date table after the structured sections for users who
-    # need a quick chronological reference without interrupting the requested
-    # headline-then-details reading order.
-    completed_items = [
-        item
-        for item in included_items
-        if (getattr(item, "status", "") or "").upper() == "COMPLETED"
-    ]
-    accomplishment_rows = [
-        (
-            _followup_item_title(item, "مهمة منجزة"),
-            _date_label(getattr(item, "completed_on", None)),
-        )
-        for item in completed_items
-    ] or [("لا توجد مهام منجزة خلال فترة التقرير.", "-")]
-    _add_rtl_table(
-        document,
-        ("المهمة", "التاريخ"),
-        accomplishment_rows,
-        _fit_table_widths(document, (4.0, 1.7)),
-    )
 
 
 def _operational_rows(section: dict) -> tuple[tuple[str, ...], list[tuple[str, ...]], tuple[float, ...]]:
@@ -477,11 +801,39 @@ def _append_operational_sections(document, operational_sections) -> None:
             _paragraph(document, "تم عرض أول 250 سجلاً فقط للمحافظة على سرعة التقرير.")
 
 
+def _template_body_fragments(document) -> list[object]:
+    """Capture visible template body content while keeping section settings."""
+    body = document.element.body
+    return [
+        deepcopy(child)
+        for child in body.iterchildren()
+        if not child.tag.endswith("}sectPr")
+    ]
+
+
+def _clear_document_body(document) -> None:
+    body = document.element.body
+    for child in list(body):
+        if not child.tag.endswith("}sectPr"):
+            body.remove(child)
+
+
+def _append_template_body(document, fragments: list[object]) -> None:
+    if not fragments:
+        return
+    body = document.element.body
+    insert_at = max(len(body) - 1, 0)
+    for fragment in fragments:
+        body.insert(insert_at, deepcopy(fragment))
+        insert_at += 1
+
+
 def build_followup_docx(
     report,
     template_path: str | Path | None = None,
     *,
     attachment_links=None,
+    embedded_attachments=None,
     operational_sections=None,
 ) -> bytes:
     """Build a reviewable report document and preserve an uploaded letterhead."""
@@ -490,6 +842,9 @@ def build_followup_docx(
 
     path = Path(template_path) if template_path else None
     document = Document(str(path)) if path and path.is_file() else Document()
+    template_fragments = _template_body_fragments(document) if path and path.is_file() else []
+    if template_fragments:
+        _clear_document_body(document)
     if not path or not path.is_file():
         for section in document.sections:
             section.left_margin = Inches(DEFAULT_PAGE_MARGIN_INCHES)
@@ -500,6 +855,8 @@ def build_followup_docx(
         normal.font.size = Pt(DOCUMENT_FONT_SIZE)
     except KeyError:
         pass
+
+    _append_template_body(document, template_fragments)
 
     title = document.add_paragraph("ملخص الإنجازات")
     try:
@@ -519,7 +876,7 @@ def build_followup_docx(
         ("الموظف", getattr(getattr(report, "employee", None), "full_name", "-")),
         ("المدير المباشر", getattr(getattr(report, "manager", None), "full_name", "-")),
         ("فترة التقرير", f"{_date_label(report.period_start)} إلى {_date_label(report.period_end)}"),
-        ("الحالة", _status_label(report.status)),
+        ("الحالة", _report_status_label(report.status)),
     ):
         details_rows.append((label, value))
     details_table = _add_rtl_table(
@@ -549,7 +906,11 @@ def build_followup_docx(
         _paragraph(document, f"التقييم المختصر: {report.manager_rating or '-'}")
 
     _append_operational_sections(document, operational_sections)
-    _append_attachment_links(document, attachment_links)
+    _append_attachment_links(
+        document,
+        attachment_links,
+        embedded_attachments=embedded_attachments,
+    )
 
     stream = io.BytesIO()
     document.save(stream)
@@ -597,14 +958,15 @@ def _report_status_label(value: str | None) -> str:
     }.get((value or "").upper(), value or "-")
 
 
-def _prepare_bundle_document(document) -> None:
+def _prepare_bundle_document(document, *, set_margins: bool = True) -> None:
     from docx.shared import Inches, Pt
 
-    for section in document.sections:
-        section.left_margin = Inches(DEFAULT_PAGE_MARGIN_INCHES)
-        section.right_margin = Inches(DEFAULT_PAGE_MARGIN_INCHES)
-        section.top_margin = Inches(DEFAULT_PAGE_MARGIN_INCHES)
-        section.bottom_margin = Inches(DEFAULT_PAGE_MARGIN_INCHES)
+    if set_margins:
+        for section in document.sections:
+            section.left_margin = Inches(DEFAULT_PAGE_MARGIN_INCHES)
+            section.right_margin = Inches(DEFAULT_PAGE_MARGIN_INCHES)
+            section.top_margin = Inches(DEFAULT_PAGE_MARGIN_INCHES)
+            section.bottom_margin = Inches(DEFAULT_PAGE_MARGIN_INCHES)
     try:
         normal = document.styles["Normal"]
         normal.font.name = ARABIC_FONT
@@ -620,6 +982,7 @@ def _append_bundle_report(
     organization_label: str,
     number: int,
     attachment_links=None,
+    embedded_attachments=None,
     operational_sections=None,
 ) -> None:
     """Append one self-contained employee section to a consolidated document."""
@@ -688,7 +1051,11 @@ def _append_bundle_report(
         _paragraph(document, f"التقييم المختصر: {manager_rating or '-'}")
 
     _append_operational_sections(document, operational_sections)
-    _append_attachment_links(document, attachment_links)
+    _append_attachment_links(
+        document,
+        attachment_links,
+        embedded_attachments=embedded_attachments,
+    )
 
 
 def build_followups_bundle_docx(
@@ -696,7 +1063,9 @@ def build_followups_bundle_docx(
     *,
     organization_contexts: dict | None = None,
     title: str = "تقرير الإنجاز الموحّد",
+    template_path: str | Path | None = None,
     attachment_links_by_report: dict | None = None,
+    embedded_attachments_by_report: dict | None = None,
     operational_sections_by_report: dict | None = None,
 ) -> bytes:
     """Build one Word file containing approved employee reports.
@@ -712,8 +1081,13 @@ def build_followups_bundle_docx(
     if not reports:
         raise ValueError("at least one report is required")
 
-    document = Document()
-    _prepare_bundle_document(document)
+    path = Path(template_path) if template_path else None
+    document = Document(str(path)) if path and path.is_file() else Document()
+    template_fragments = _template_body_fragments(document) if path and path.is_file() else []
+    if template_fragments:
+        _clear_document_body(document)
+    _prepare_bundle_document(document, set_margins=not bool(path and path.is_file()))
+    _append_template_body(document, template_fragments)
 
     title_paragraph = _paragraph(document, title, bold=True, size=22, center=True)
     title_paragraph.paragraph_format.space_after = Pt(8)
@@ -726,12 +1100,14 @@ def build_followups_bundle_docx(
 
     for index, report in enumerate(reports, start=1):
         document.add_page_break()
+        _append_template_body(document, template_fragments)
         _append_bundle_report(
             document,
             report,
             organization_label=_bundle_org_label(report, organization_contexts),
             number=index,
             attachment_links=(attachment_links_by_report or {}).get(getattr(report, "id", None)),
+            embedded_attachments=(embedded_attachments_by_report or {}).get(getattr(report, "id", None)),
             operational_sections=(operational_sections_by_report or {}).get(getattr(report, "id", None)),
         )
 

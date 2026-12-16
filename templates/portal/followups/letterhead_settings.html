@@ -1,0 +1,40 @@
+{% extends "portal/layout.html" %}
+
+{% block title %}ترويسة تقارير الإنجاز{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-4" dir="rtl">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+      <h1 class="h4 mb-1"><i class="bi bi-card-heading"></i> الترويسة الموحدة لتقارير الإنجاز</h1>
+      <p class="text-muted mb-0">تُضاف تلقائياً إلى Word وPDF لجميع الموظفين. الموظف لا يرفع ترويسة خاصة بتقريره.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('portal.followups_dashboard') }}">العودة إلى التقارير</a>
+  </div>
+
+  <div class="card border-0 shadow-sm">
+    <div class="card-body">
+      {% if letterhead.configured %}
+      <div class="alert alert-success d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <span><i class="bi bi-check-circle"></i> الترويسة الحالية: <strong>{{ letterhead.name }}</strong></span>
+        <a class="btn btn-sm btn-outline-success" target="_blank" rel="noopener" href="{{ url_for('portal.followups_global_letterhead_view') }}">معاينة الترويسة</a>
+      </div>
+      {% else %}
+      <div class="alert alert-warning">لم يتم رفع ترويسة موحدة بعد. سيُنشئ النظام التقرير دون ترويسة مخصصة.</div>
+      {% endif %}
+
+      <form method="post" enctype="multipart/form-data" class="row g-3 align-items-end">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="col-lg-8">
+          <label class="form-label">رفع أو استبدال الترويسة</label>
+          <input class="form-control" type="file" name="letterhead_docx" accept=".docx" required>
+          <div class="form-text">ارفع ملف Word بصيغة DOCX يحتوي على الترويسة الرسمية.</div>
+        </div>
+        <div class="col-lg-4">
+          <button class="btn btn-primary w-100" type="submit"><i class="bi bi-upload"></i> حفظ الترويسة</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -523,8 +523,14 @@ def _workflow_report_title(item) -> str:
 
 
 def _professional_title(item) -> str:
+    source_type = (getattr(item, "source_type", "") or "").upper()
+    if source_type == "REPORT_DOCX":
+        raw_title = _strip_employee_voice(
+            _clean_text(getattr(item, "title", "") or "")
+        )
+        return _shorten(raw_title or "إنجاز مستخرج من ملف التقرير", _MAX_REPORT_TITLE_CHARS).rstrip(".")
     if (
-        (getattr(item, "source_type", "") or "").upper() == "WORKFLOW_AUDIT"
+        source_type == "WORKFLOW_AUDIT"
         and _workflow_path_id(item)
     ):
         return _workflow_report_title(item)
@@ -547,12 +553,39 @@ def _professional_detail(item) -> str:
         raw_title = str(getattr(item, "title", "") or "")
         title_detail = "\n".join(raw_title.splitlines()[1:])
         description = getattr(item, "description", "") or ""
-        return _clean_professional_detail(
+        factual_detail = _clean_professional_detail(
             "\n".join(value for value in (description, title_detail) if value)
         )
+        subject = _workflow_subject(item)
+        path_label = _workflow_display_label(_workflow_path_id(item), _workflow_path_name(item))
+        status = (getattr(item, "status", "") or "").upper()
+        if factual_detail:
+            return _shorten(
+                f"تضمنت المتابعة المرتبطة بـ {subject} عبر {path_label}: {factual_detail}",
+                _MAX_REPORT_DETAIL_CHARS,
+            )
+        if status == "COMPLETED":
+            return f"اكتملت الإجراءات المرتبطة بالطلب {subject} عبر {path_label}."
+        if status == "IN_PROGRESS":
+            return f"لا تزال الإجراءات المرتبطة بالطلب {subject} عبر {path_label} قيد المتابعة."
+        if status == "INCOMPLETE":
+            return f"لم تُستكمل الإجراءات المرتبطة بالطلب {subject} عبر {path_label}، ويحتاج البند إلى متابعة لاحقة."
+        return f"تم تسجيل متابعة الطلب {subject} عبر {path_label} ضمن أعمال الفترة."
+
+    if source_type == "REPORT_DOCX":
+        detail = _clean_professional_detail(getattr(item, "description", "") or "")
+        if detail:
+            return _shorten(f"تضمن ملف الإنجاز المرفوع ما يلي: {detail}", _MAX_REPORT_DETAIL_CHARS)
+        return "أُدرج هذا البند استناداً إلى محتوى ملف الإنجاز المرفوع."
 
     parts = _content_parts(item)
-    return _clean_professional_detail("\n".join(parts[1:]))
+    detail = _clean_professional_detail("\n".join(parts[1:]))
+    if detail:
+        return _shorten(f"تضمن العمل ما يلي: {detail}", _MAX_REPORT_DETAIL_CHARS)
+    title = _clean_text(getattr(item, "title", "") or "")
+    if title:
+        return f"سُجّل هذا البند ضمن أعمال الفترة، ويتعلق بـ {title}."
+    return ""
 
 
 def _clean_ai_title(value: Any) -> str:
@@ -600,11 +633,6 @@ def build_followup_item_content(item, *, include_suggestions: bool = False) -> d
     fallback = _build_structured_item(item)
     title = (getattr(item, "report_title", None) or "").strip()
     detail_value = getattr(item, "report_detail", None)
-    has_saved_wording = any(
-        getattr(item, field, None) is not None
-        for field in ("report_title", "report_detail", "ai_title", "ai_detail", "ai_suggestion")
-    )
-
     if include_suggestions and getattr(item, "ai_title", None) is not None:
         title = (getattr(item, "ai_title", None) or fallback["title"]).strip()
         detail_value = getattr(item, "ai_detail", None)
@@ -614,7 +642,9 @@ def build_followup_item_content(item, *, include_suggestions: bool = False) -> d
     if not title:
         title = fallback["title"]
     if detail_value is None:
-        detail = "" if include_suggestions and not has_saved_wording else fallback["detail"]
+        # The employee should see the professional local wording immediately;
+        # it remains a normal textarea and can be edited before saving.
+        detail = fallback["detail"]
     else:
         detail = _clean_professional_detail(detail_value)
     return {
