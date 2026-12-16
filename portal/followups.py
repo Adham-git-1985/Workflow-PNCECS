@@ -62,7 +62,10 @@ from models import (
     WorkflowRequest,
     WorkflowStepTask,
 )
-from services.followup_assistant import build_followup_analysis
+from services.followup_assistant import (
+    build_followup_analysis,
+    build_followup_item_content,
+)
 from services.followup_docx import (
     DOCX_MIME,
     build_followup_docx,
@@ -1389,6 +1392,7 @@ def _apply_employee_changes(report: EmployeeFollowupReport) -> None:
     report.employee_summary = (request.form.get("employee_summary") or "").strip() or None
     report.challenges = (request.form.get("challenges") or "").strip() or None
     report.manager_request = (request.form.get("manager_request") or "").strip() or None
+    action = (request.form.get("action") or "save").strip().lower()
 
     # The visibility form is deliberately marked so older integrations and
     # existing tests that post only the report fields keep legacy defaults.
@@ -1408,12 +1412,39 @@ def _apply_employee_changes(report: EmployeeFollowupReport) -> None:
     excluded_meeting_ids = _meeting_source_exclusion_ids(report, "MEETING")
     for item in report.items or []:
         item.title = (request.form.get(f"title_{item.id}") or "").strip() or item.title
+        report_title_field = f"report_title_{item.id}"
+        had_report_wording = any(
+            getattr(item, field, None) is not None
+            for field in ("report_title", "report_detail", "ai_title", "ai_detail", "ai_suggestion")
+        )
+        if report_title_field in request.form:
+            item.report_title = (request.form.get(report_title_field) or "").strip() or None
+            # Once the user saves a wording field, it becomes the editable
+            # report wording rather than a pending suggestion.  The AI action
+            # recreates a fresh suggestion after this function returns.
+            if action != "ai":
+                item.ai_title = None
+                item.ai_detail = None
+        report_detail_field = f"report_detail_{item.id}"
+        if report_detail_field in request.form:
+            submitted_detail = (request.form.get(report_detail_field) or "").strip()
+            # Keep an explicit empty value when wording already exists so the
+            # user can intentionally omit a detail.  For a never-reviewed
+            # item, preserve the deterministic fallback until the employee
+            # actually generates or writes a professional detail.
+            item.report_detail = submitted_detail or ("" if had_report_wording else None)
         suggestion_field = f"ai_suggestion_{item.id}"
         if suggestion_field in request.form:
             # User edits are intentional; generated workflow suggestions are
             # normalised before they reach the form, but a later edit should
             # be stored exactly as entered.
             item.ai_suggestion = (request.form.get(suggestion_field) or "").strip() or None
+            if report_title_field not in request.form:
+                item.ai_title = None
+                item.ai_detail = None
+                item._followup_legacy_ai_override = True
+            elif action != "ai":
+                item.ai_suggestion = None
         description_field = f"description_{item.id}"
         if description_field in request.form:
             item.description = (request.form.get(description_field) or "").strip() or None
@@ -1456,19 +1487,38 @@ def _run_followup_assistant(report: EmployeeFollowupReport) -> None:
     report.ai_summary = str(analysis["summary"])
     report.ai_notes = str(analysis["notes"])
     suggestions = analysis["suggestions"]
+    structured_suggestions = analysis.get("structured_suggestions", {})
     duplicate_ids = analysis["duplicate_ids"]
     for item in report.items or []:
         item.ai_suggestion = suggestions.get(item.id)
+        wording = structured_suggestions.get(item.id) or {}
+        item.ai_title = wording.get("title") or None
+        item.ai_detail = wording.get("detail")
         item.duplicate_hint = "قد يكون هذا البند مكرراً." if item.id in duplicate_ids else None
 
 
 def _apply_assistant_suggestions(report: EmployeeFollowupReport) -> int:
     applied = 0
     for item in report.items or []:
-        suggestion = (item.ai_suggestion or "").strip()
+        if getattr(item, "_followup_legacy_ai_override", False):
+            suggestion = (item.ai_suggestion or "").strip()
+        else:
+            suggestion = (
+                getattr(item, "ai_title", None)
+                or getattr(item, "report_title", None)
+                or item.ai_suggestion
+                or ""
+            ).strip()
         if not suggestion:
             continue
+        item.report_title = suggestion
+        if getattr(item, "ai_detail", None) is not None:
+            item.report_detail = (item.ai_detail or "").strip()
+        # Preserve the legacy behaviour for existing reports and integrations;
+        # the dedicated report fields remain the source used by exports.
         item.title = suggestion
+        item.ai_title = None
+        item.ai_detail = None
         item.ai_suggestion = None
         item.duplicate_hint = None
         applied += 1
@@ -2781,6 +2831,11 @@ def followups_view(report_id: int):
         for item in (report.items or [])
         if getattr(item, "id", None) is not None
     }
+    item_report_contents = {
+        int(item.id): build_followup_item_content(item, include_suggestions=can_edit)
+        for item in (report.items or [])
+        if getattr(item, "id", None) is not None
+    }
     return render_template(
         "portal/followups/view.html",
         report=report,
@@ -2788,7 +2843,11 @@ def followups_view(report_id: int):
         can_edit=can_edit,
         can_review=can_review,
         has_ai_suggestions=any(
-            (item.ai_suggestion or "").strip()
+            (
+                (getattr(item, "ai_suggestion", None) or "").strip()
+                or (getattr(item, "ai_title", None) or "").strip()
+                or getattr(item, "ai_detail", None) is not None
+            )
             for item in (report.items or [])
         ),
         can_delete_followup_reports=_can_delete_followup_reports(access_level),
@@ -2801,6 +2860,7 @@ def followups_view(report_id: int):
         operational_visibility=get_followup_operational_visibility(report),
         attachment_links=_followup_attachment_links(report),
         item_open_urls=item_open_urls,
+        item_report_contents=item_report_contents,
     )
 
 
@@ -2874,7 +2934,7 @@ def followups_update(report_id: int):
         if action == "ai":
             _run_followup_assistant(report)
             db.session.commit()
-            flash("تمت إعادة صياغة الإنجازات؛ صيغ المسارات في سطر واحد. راجع الصياغة المختصرة وعدّلها ثم احفظ التقرير.", "success")
+            flash("تم إعداد عناوين وتفاصيل مهنية للأعمال. راجعها وعدّلها ثم احفظ التقرير.", "success")
         elif action == "apply_ai":
             applied_count = _apply_assistant_suggestions(report)
             # The generated summary is posted back in employee_summary from
@@ -3234,6 +3294,33 @@ def followups_export_docx(report_id: int):
     return send_file(
         BytesIO(document_bytes),
         mimetype=DOCX_MIME,
+        as_attachment=True,
+        download_name=filename,
+        max_age=0,
+    )
+
+
+@portal_bp.route("/followups/<int:report_id>/export.pdf")
+@login_required
+def followups_export_pdf(report_id: int):
+    _require_followups_access()
+    report, _ = _get_report_or_abort(report_id)
+    try:
+        pdf_bytes = build_followups_bundle_pdf(
+            [report],
+            title="تقرير الإنجاز",
+            operational_sections_by_report={
+                int(report.id): build_followup_operational_sections(report),
+            },
+        )
+    except Exception:
+        current_app.logger.exception("Failed to create followup PDF for %s", report.id)
+        flash("تعذر إنشاء ملف PDF للتقرير.", "danger")
+        return redirect(url_for("portal.followups_view", report_id=report.id))
+    filename = _report_docx_filename(report).rsplit(".", 1)[0] + ".pdf"
+    return send_file(
+        BytesIO(pdf_bytes),
+        mimetype=PDF_MIME,
         as_attachment=True,
         download_name=filename,
         max_age=0,

@@ -7663,6 +7663,12 @@ class EmployeeFollowupItem(db.Model):
     is_included = db.Column(db.Boolean, nullable=False, default=True)
 
     ai_suggestion = db.Column(db.Text, nullable=True)
+    # Report wording is kept separate from the source title/description so a
+    # workflow refresh never destroys the employee's approved wording.
+    report_title = db.Column(db.Text, nullable=True)
+    report_detail = db.Column(db.Text, nullable=True)
+    ai_title = db.Column(db.Text, nullable=True)
+    ai_detail = db.Column(db.Text, nullable=True)
     duplicate_hint = db.Column(db.String(255), nullable=True)
     manager_comment = db.Column(db.Text, nullable=True)
     manager_rating = db.Column(db.String(20), nullable=True)

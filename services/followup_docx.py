@@ -6,6 +6,8 @@ import io
 import zipfile
 from pathlib import Path
 
+from services.followup_assistant import build_followup_item_content
+
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 ARABIC_FONT = "Sakkal Majalla"
@@ -16,7 +18,11 @@ TABLE_MAX_WIDTH_INCHES = 7.0
 
 def _followup_item_title(item, fallback: str) -> str:
     """Return the report-facing title without legacy workflow comment lines."""
-    title = str(getattr(item, "title", None) or fallback).strip()
+    title = str(
+        getattr(item, "report_title", None)
+        or getattr(item, "title", None)
+        or fallback
+    ).strip()
     if (getattr(item, "source_type", "") or "").upper() == "WORKFLOW_AUDIT":
         title = title.splitlines()[0].strip()
     return title or fallback
@@ -343,6 +349,70 @@ def _append_pending_followup_items(document, items) -> None:
     )
 
 
+def _included_followup_items(items):
+    return [
+        item
+        for item in (items or [])
+        if getattr(item, "is_included", True)
+    ]
+
+
+def _append_structured_work_sections(document, items) -> None:
+    """Append numbered headlines followed by matching professional details."""
+    from docx.shared import Pt
+
+    included_items = _included_followup_items(items)
+    _paragraph(document, "الأعمال الرئيسية", bold=True, size=DOCUMENT_FONT_SIZE)
+    if included_items:
+        for number, item in enumerate(included_items, start=1):
+            content = build_followup_item_content(item)
+            paragraph = _paragraph(
+                document,
+                f"{number}. {content['title']}",
+                bold=True,
+                size=DOCUMENT_FONT_SIZE,
+            )
+            paragraph.paragraph_format.space_after = Pt(3)
+    else:
+        _paragraph(document, "لا توجد أعمال مدرجة في التقرير.")
+
+    _paragraph(document, "تفاصيل الأعمال", bold=True, size=DOCUMENT_FONT_SIZE)
+    for number, item in enumerate(included_items, start=1):
+        content = build_followup_item_content(item)
+        _paragraph(document, f"{number}. {content['title']}", bold=True, size=DOCUMENT_FONT_SIZE)
+        status_label = _status_label(getattr(item, "status", None))
+        _paragraph(document, f"الحالة: {status_label} - {content['status']}")
+        if getattr(item, "completed_on", None):
+            _paragraph(
+                document,
+                f"التاريخ: {_date_label(getattr(item, 'completed_on', None))}",
+            )
+        if content["detail"]:
+            _paragraph(document, content["detail"])
+
+    # Keep the compact date table after the structured sections for users who
+    # need a quick chronological reference without interrupting the requested
+    # headline-then-details reading order.
+    completed_items = [
+        item
+        for item in included_items
+        if (getattr(item, "status", "") or "").upper() == "COMPLETED"
+    ]
+    accomplishment_rows = [
+        (
+            _followup_item_title(item, "مهمة منجزة"),
+            _date_label(getattr(item, "completed_on", None)),
+        )
+        for item in completed_items
+    ] or [("لا توجد مهام منجزة خلال فترة التقرير.", "-")]
+    _add_rtl_table(
+        document,
+        ("المهمة", "التاريخ"),
+        accomplishment_rows,
+        _fit_table_widths(document, (4.0, 1.7)),
+    )
+
+
 def _operational_rows(section: dict) -> tuple[tuple[str, ...], list[tuple[str, ...]], tuple[float, ...]]:
     key = section.get("key")
     rows = list(section.get("rows") or [])
@@ -460,27 +530,7 @@ def build_followup_docx(
     )
     _set_period_cell(details_table.rows[3].cells[1], report.period_start, report.period_end)
 
-    completed_items = [
-        item
-        for item in (report.items or [])
-        if getattr(item, "is_included", True)
-        and (getattr(item, "status", "") or "").upper() == "COMPLETED"
-    ]
-    accomplishment_rows = [
-        (
-            _followup_item_title(item, "مهمة منجزة"),
-            _date_label(getattr(item, "completed_on", None)),
-        )
-        for item in completed_items
-    ] or [("لا توجد مهام منجزة خلال فترة التقرير.", "-")]
-    _add_rtl_table(
-        document,
-        ("المهمة", "التاريخ"),
-        accomplishment_rows,
-        _fit_table_widths(document, (4.0, 1.7)),
-    )
-
-    _append_pending_followup_items(document, getattr(report, "items", None))
+    _append_structured_work_sections(document, getattr(report, "items", None))
     employee_summary = (
         getattr(report, "employee_summary", None)
         or getattr(report, "ai_summary", None)
@@ -616,25 +666,7 @@ def _append_bundle_report(
         getattr(report, "period_end", None),
     )
 
-    completed_items = [
-        item
-        for item in (getattr(report, "items", None) or [])
-        if getattr(item, "is_included", True)
-        and (getattr(item, "status", "") or "").upper() == "COMPLETED"
-    ]
-    accomplishment_rows = [
-        (
-            _followup_item_title(item, "مهمة منجزة"),
-            _date_label(getattr(item, "completed_on", None)),
-        )
-        for item in completed_items
-    ] or [("لا توجد مهام منجزة خلال فترة التقرير.", "-")]
-    _add_rtl_table(
-        document,
-        ("المهمة", "التاريخ"),
-        accomplishment_rows,
-        _fit_table_widths(document, (4.0, 1.7)),
-    )
+    _append_structured_work_sections(document, getattr(report, "items", None))
 
     employee_summary = (
         getattr(report, "employee_summary", None)
@@ -648,7 +680,6 @@ def _append_bundle_report(
     _paragraph(document, "المطلوب من المدير", bold=True)
     _paragraph(document, getattr(report, "manager_request", None) or "-")
 
-    _append_pending_followup_items(document, getattr(report, "items", None))
     manager_comment = getattr(report, "manager_comment", None)
     manager_rating = getattr(report, "manager_rating", None)
     if manager_comment or manager_rating:

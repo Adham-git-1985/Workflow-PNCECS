@@ -24,10 +24,15 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from services.followup_assistant import build_followup_item_content
+
 
 PDF_MIME = "application/pdf"
 _FONT_REGULAR = "FollowupArabic"
 _FONT_BOLD = "FollowupArabicBold"
+_ARABIC_RESHAPER = arabic_reshaper.ArabicReshaper(
+    {"ARABIC LIGATURE ALLAH": False}
+)
 
 
 def _font_path(filename: str) -> Path:
@@ -57,7 +62,7 @@ def _shape_text(value) -> str:
         candidate = line
         if _has_arabic(candidate):
             try:
-                candidate = get_display(arabic_reshaper.reshape(candidate))
+                candidate = get_display(_ARABIC_RESHAPER.reshape(candidate))
             except Exception:
                 candidate = line
         shaped_lines.append(escape(candidate) or " ")
@@ -267,6 +272,76 @@ def _operational_story(sections, *, doc_width: float, styles: dict):
     return story
 
 
+def _item_status_label(value: str | None) -> str:
+    return {
+        "COMPLETED": "منجز",
+        "INCOMPLETE": "غير مكتمل",
+        "IN_PROGRESS": "قيد التنفيذ",
+    }.get((value or "").upper(), value or "-")
+
+
+def _structured_work_story(items, *, doc_width: float, styles: dict):
+    included_items = [
+        item
+        for item in (items or [])
+        if getattr(item, "is_included", True)
+    ]
+    story = [_paragraph("الأعمال الرئيسية", styles["heading"])]
+    if included_items:
+        for number, item in enumerate(included_items, start=1):
+            content = build_followup_item_content(item)
+            story.append(_paragraph(f"{number}. {content['title']}", styles["label"]))
+    else:
+        story.append(_paragraph("لا توجد أعمال مدرجة في التقرير.", styles["body"]))
+
+    story.append(_paragraph("تفاصيل الأعمال", styles["heading"]))
+    for number, item in enumerate(included_items, start=1):
+        content = build_followup_item_content(item)
+        story.append(_paragraph(f"{number}. {content['title']}", styles["label"]))
+        story.append(_paragraph(
+            f"الحالة: {_item_status_label(getattr(item, 'status', None))} - {content['status']}",
+            styles["body"],
+        ))
+        if getattr(item, "completed_on", None):
+            story.append(_paragraph(
+                f"التاريخ: {_date_label(getattr(item, 'completed_on', None))}",
+                styles["body"],
+            ))
+        if content["detail"]:
+            story.append(_paragraph(content["detail"], styles["body"]))
+
+    completed_items = [
+        item
+        for item in included_items
+        if (getattr(item, "status", "") or "").upper() == "COMPLETED"
+    ]
+    item_rows = [[
+        _paragraph("المهمة", styles["header"]),
+        _paragraph("التاريخ", styles["header"]),
+    ]]
+    item_rows.extend([
+        [
+            _paragraph(
+                f"{number}. {build_followup_item_content(item)['title']}",
+                styles["body"],
+            ),
+            _paragraph(_date_label(getattr(item, "completed_on", None)), styles["body"]),
+        ]
+        for number, item in enumerate(completed_items, start=1)
+    ] or [[
+        _paragraph("لا توجد مهام منجزة خلال فترة التقرير.", styles["body"]),
+        _paragraph("-", styles["body"]),
+    ]])
+    story.append(_table(
+        item_rows,
+        widths=[doc_width * 0.72, doc_width * 0.28],
+        header_style=styles["header"],
+        body_style=styles["body"],
+        repeat_rows=1,
+    ))
+    return story
+
+
 def _report_story(
     report,
     *,
@@ -314,65 +389,11 @@ def _report_story(
     )
     story.append(Spacer(1, 4 * mm))
 
-    items = [
-        item
-        for item in (getattr(report, "items", None) or [])
-        if getattr(item, "is_included", True)
-        and (getattr(item, "status", "") or "").upper() == "COMPLETED"
-    ]
-    item_rows = [[_paragraph("المهمة", styles["header"]), _paragraph("التاريخ", styles["header"])]]
-    item_rows.extend([
-        [
-            _paragraph(getattr(item, "title", None) or "مهمة منجزة", styles["body"]),
-            _paragraph(_date_label(getattr(item, "completed_on", None)), styles["body"]),
-        ]
-        for item in items
-    ] or [[_paragraph("لا توجد مهام منجزة خلال فترة التقرير.", styles["body"]), _paragraph("-", styles["body"])]] )
-    story.append(
-        _table(
-            item_rows,
-            widths=[doc_width * 0.72, doc_width * 0.28],
-            header_style=styles["header"],
-            body_style=styles["body"],
-            repeat_rows=1,
-        )
-    )
-
-    pending_items = [
-        item
-        for item in (getattr(report, "items", None) or [])
-        if getattr(item, "is_included", True)
-        and (getattr(item, "status", "") or "").upper() != "COMPLETED"
-    ]
-    if pending_items:
-        pending_rows = [
-            [
-                _paragraph("المهمة", styles["header"]),
-                _paragraph("الموعد", styles["header"]),
-                _paragraph("الحالة", styles["header"]),
-            ]
-        ]
-        pending_rows.extend([
-            [
-                _paragraph(getattr(item, "title", None) or "مهمة متابعة", styles["body"]),
-                _paragraph(_date_label(getattr(item, "completed_on", None)), styles["body"]),
-                _paragraph({
-                    "INCOMPLETE": "غير مكتمل",
-                    "IN_PROGRESS": "قيد التنفيذ",
-                }.get((getattr(item, "status", "") or "").upper(), getattr(item, "status", None) or "-"), styles["body"]),
-            ]
-            for item in pending_items
-        ])
-        story.extend([
-            _paragraph("المهام المتأخرة أو قيد التنفيذ", styles["heading"]),
-            _table(
-                pending_rows,
-                widths=[doc_width * 0.58, doc_width * 0.20, doc_width * 0.22],
-                header_style=styles["header"],
-                body_style=styles["body"],
-                repeat_rows=1,
-            ),
-        ])
+    story.extend(_structured_work_story(
+        getattr(report, "items", None),
+        doc_width=doc_width,
+        styles=styles,
+    ))
 
     employee_summary = (
         getattr(report, "employee_summary", None)
