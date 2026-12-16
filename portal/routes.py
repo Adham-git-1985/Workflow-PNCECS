@@ -42205,6 +42205,23 @@ def _departure_records_match(clock_record: dict, system_record: dict) -> bool:
     )
 
 
+def _departure_start_times_match(clock_record: dict, system_record: dict) -> bool:
+    """Whether an open clock departure belongs to a Masar departure.
+
+    An unpaired C/E punch has no return endpoint, so the full interval matcher
+    above cannot be used.  The employee's actual departure punch can still be
+    linked to a Masar request when both departure times are within the same
+    half-hour tolerance.
+    """
+    if clock_record.get('kind') != system_record.get('kind'):
+        return False
+    clock_start = clock_record.get('from_dt') or clock_record.get('clock_from_dt')
+    system_start = system_record.get('from_dt') or system_record.get('system_from_dt')
+    if not (clock_start and system_start):
+        return False
+    return abs(clock_start - system_start) <= timedelta(minutes=_DEPARTURE_MATCH_TOLERANCE_MINUTES)
+
+
 def _departure_display_minutes(record: dict) -> int:
     """Return completed minutes that may be shown in the daily report.
 
@@ -42598,18 +42615,20 @@ def _departure_source_start_times(record: dict) -> tuple[datetime, ...]:
 
 
 def _latest_effective_system_departure_checkout(events, departure_records) -> datetime | None:
-    """Return the last completed system departure that can close the day.
+    """Return the effective departure checkout that can close the day.
 
     A system departure has two times: ``from`` is the employee's exit and
     ``to`` is the expected return.  When no later clock movement exists, the
-    exit time is the best available checkout for the daily summary.  A later
+    exit time is the best available checkout for the daily summary.  A matched
+    open clock departure instead contributes its actual clock time.  A later
     clock movement (including a return from a clock departure) means the
-    employee was still moving after the request and the request must not close
-    the day by itself.
+    employee was still moving after the request and it must not close the day
+    by itself.
 
-    Clock C/E movements are intentionally excluded here.  They are handled as
-    temporary movements by the reconciliation report and should not become a
-    final checkout unless the timeclock supplies a normal B/O punch.
+    Clock-only C/E movements are intentionally excluded here.  An open C/E
+    punch that is within the half-hour tolerance of an active Masar departure
+    is different: the clock punch is the employee's actual departure and may
+    close the day when no later movement exists.
     """
     event_times = [
         event.event_dt
@@ -42618,12 +42637,14 @@ def _latest_effective_system_departure_checkout(events, departure_records) -> da
     ]
     latest_event = max(event_times, default=None)
     candidates = []
+    active_system_records = []
     for record in departure_records or []:
         if record.get('source') != 'SYSTEM' or not record.get('complete'):
             continue
         approval_status = (record.get('approval_status') or '').upper()
         if approval_status and approval_status not in {'APPROVED', 'SUBMITTED', 'PENDING'}:
             continue
+        active_system_records.append(record)
         candidates.extend(_departure_source_start_times(record))
 
     eligible = [
@@ -42631,6 +42652,29 @@ def _latest_effective_system_departure_checkout(events, departure_records) -> da
         for candidate in candidates
         if latest_event is None or candidate >= latest_event
     ]
+
+    # A clock C/E punch without a D/F return is still the authoritative exit
+    # when it is close enough to an active Masar departure.  The punch itself
+    # is excluded from the "later movement" check; any subsequent event means
+    # the employee continued moving after that departure.
+    for clock_record in departure_records or []:
+        if clock_record.get('source') != 'CLOCK' or clock_record.get('complete'):
+            continue
+        clock_start = clock_record.get('from_dt') or clock_record.get('clock_from_dt')
+        if not clock_start:
+            continue
+        if not any(
+            _departure_start_times_match(clock_record, system_record)
+            for system_record in active_system_records
+        ):
+            continue
+        if any(
+            event_dt > clock_start
+            for event_dt in event_times
+        ):
+            continue
+        eligible.append(clock_start)
+
     return max(eligible, default=None)
 
 
