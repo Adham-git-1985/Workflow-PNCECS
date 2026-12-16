@@ -1,0 +1,204 @@
+{% extends "portal/hr/base.html" %}
+{% block title %}تقرير تحليل المغادرات{% endblock %}
+
+{% block hr_content %}
+<style>
+  .departure-analysis-table { min-width: 1180px; }
+  .departure-analysis-table th,
+  .departure-analysis-table td { white-space: nowrap; vertical-align: middle; }
+  .departure-analysis-table .employee-cell,
+  .departure-analysis-table .note-cell { white-space: normal; min-width: 12rem; }
+  .departure-analysis-summary { min-width: 900px; }
+  .departure-analysis-summary th,
+  .departure-analysis-summary td { vertical-align: middle; white-space: nowrap; }
+  .departure-stat { border-right: 4px solid #5a4a86; }
+  .departure-stat.private { border-right-color: #0d6e8a; }
+  .departure-stat.official { border-right-color: #198754; }
+  .departure-stat.total { border-right-color: #6f42c1; }
+</style>
+
+<div class="p-4 bg-white rounded-3 shadow-sm mb-3">
+  <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+    <div>
+      <h4 class="mb-1"><i class="bi bi-bar-chart-line"></i> تقرير تحليل المغادرات</h4>
+      <div class="text-muted">تحليل المغادرات الشخصية والرسمية، واعتمادها، ومطابقتها مع البصمة.</div>
+    </div>
+    <div class="d-flex gap-2">
+      <a class="btn btn-outline-secondary" href="{{ url_for('portal.hr_reports_home') }}"><i class="bi bi-arrow-right"></i> رجوع</a>
+      {% if can_export %}
+        <a class="btn btn-outline-success" href="{{ url_for('portal.hr_report_departure_analysis', user_id=selected_user_id, from_date=from_date, to_date=to_date, export='xlsx') }}">
+          <i class="bi bi-file-earmark-excel"></i> تصدير Excel
+        </a>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="bg-white rounded-3 shadow-sm p-3 mb-3">
+  <form method="get" class="row g-2 align-items-end">
+    <div class="col-12 col-md-5">
+      <label class="form-label">الموظف</label>
+      <select class="form-select" name="user_id">
+        <option value="">— جميع الموظفين —</option>
+        {% for u in users %}
+          <option value="{{ u.id }}" {% if selected_user_id == u.id %}selected{% endif %}>{{ u.full_name or u.name or u.email }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-12 col-md-3">
+      <label class="form-label">من تاريخ</label>
+      <input class="form-control" type="date" name="from_date" value="{{ from_date }}" required>
+    </div>
+    <div class="col-12 col-md-3">
+      <label class="form-label">إلى تاريخ</label>
+      <input class="form-control" type="date" name="to_date" value="{{ to_date }}" required>
+    </div>
+    <div class="col-12 col-md-1">
+      <button class="btn btn-primary w-100" type="submit" title="عرض"><i class="bi bi-search"></i></button>
+    </div>
+  </form>
+  {% if range_error %}
+    <div class="alert alert-danger mt-3 mb-0">تاريخ البداية يجب أن يكون قبل تاريخ النهاية أو مساويًا له.</div>
+  {% else %}
+    <div class="text-muted small mt-2">يجب تحديد فترة زمنية. تُحتسب مدة السجل من البصمة عند وجود زوج خروج/عودة، ومن مدة المغادرة المسجلة عند عدم وجود بصمة مطابقة.</div>
+  {% endif %}
+</div>
+
+{% if from_date and to_date and not range_error %}
+<div class="row g-3 mb-3">
+  <div class="col-12 col-md-4">
+    <div class="departure-stat total bg-white rounded-3 shadow-sm p-3 h-100">
+      <div class="text-muted small">إجمالي المغادرات المكتملة</div>
+      <div class="fs-4 fw-bold">{{ totals.total_count }}</div>
+      <div class="small text-muted">{{ totals.total_minutes }} دقيقة — {{ '%.2f'|format(totals.total_hours) }} ساعة</div>
+    </div>
+  </div>
+  <div class="col-12 col-md-4">
+    <div class="departure-stat private bg-white rounded-3 shadow-sm p-3 h-100">
+      <div class="text-muted small">المغادرات الشخصية</div>
+      <div class="fs-4 fw-bold">{{ totals.private_count }}</div>
+      <div class="small text-muted">{{ totals.private_minutes }} دقيقة — {{ '%.2f'|format(totals.private_hours) }} ساعة</div>
+    </div>
+  </div>
+  <div class="col-12 col-md-4">
+    <div class="departure-stat official bg-white rounded-3 shadow-sm p-3 h-100">
+      <div class="text-muted small">المغادرات الرسمية</div>
+      <div class="fs-4 fw-bold">{{ totals.official_count }}</div>
+      <div class="small text-muted">{{ totals.official_minutes }} دقيقة — {{ '%.2f'|format(totals.official_hours) }} ساعة</div>
+    </div>
+  </div>
+</div>
+
+<div class="bg-white rounded-3 shadow-sm p-3 mb-3">
+  <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+    <h5 class="mb-0"><i class="bi bi-people"></i> الملخص حسب الموظف</h5>
+    <span class="text-muted small">عدد الموظفين: {{ summaries|length }}</span>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-sm table-striped departure-analysis-summary">
+      <thead>
+        <tr>
+          <th rowspan="2">#</th>
+          <th rowspan="2">الرقم الوظيفي</th>
+          <th rowspan="2">الموظف</th>
+          <th colspan="3" class="text-center">شخصية</th>
+          <th colspan="3" class="text-center">رسمية</th>
+          <th colspan="3" class="text-center">الإجمالي</th>
+        </tr>
+        <tr>
+          <th>العدد</th><th>الدقائق</th><th>الساعات</th>
+          <th>العدد</th><th>الدقائق</th><th>الساعات</th>
+          <th>العدد</th><th>الدقائق</th><th>الساعات</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in summaries %}
+        <tr>
+          <td>{{ loop.index }}</td>
+          <td>{{ r.employee_no or '—' }}</td>
+          <td>{{ r.name or '—' }}</td>
+          <td>{{ r.private_count }}</td>
+          <td>{{ r.private_minutes }}</td>
+          <td>{{ '%.2f'|format(r.private_hours) }}</td>
+          <td>{{ r.official_count }}</td>
+          <td>{{ r.official_minutes }}</td>
+          <td>{{ '%.2f'|format(r.official_hours) }}</td>
+          <td>{{ r.total_count }}</td>
+          <td>{{ r.total_minutes }}</td>
+          <td>{{ '%.2f'|format(r.total_hours) }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="12" class="text-center text-muted">لا توجد بيانات للعرض.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="bg-white rounded-3 shadow-sm p-3">
+  <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+    <h5 class="mb-0"><i class="bi bi-list-ul"></i> تفاصيل المغادرات</h5>
+    <span class="text-muted small">عدد السجلات: {{ rows|length }} — الحركات غير المكتملة لا تدخل في الإجماليات.</span>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-sm table-hover departure-analysis-table">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>التاريخ</th>
+          <th>الموظف</th>
+          <th>نوع المغادرة</th>
+          <th>نوع الطلب</th>
+          <th>وقت الخروج</th>
+          <th>وقت العودة</th>
+          <th>المدة</th>
+          <th>المصدر</th>
+          <th>حالة الاعتماد</th>
+          <th>اسم المعتمد</th>
+          <th class="note-cell">ملاحظات</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td>{{ loop.index }}</td>
+          <td>{{ r.day or '—' }}</td>
+          <td class="employee-cell">
+            <div class="fw-semibold">{{ r.name or '—' }}</div>
+            <div class="text-muted small">{{ r.employee_no or '' }}</div>
+          </td>
+          <td>{{ r.kind_label }}</td>
+          <td>{{ r.permission_type or '—' }}</td>
+          <td>{{ r.from_time or '—' }}</td>
+          <td>{{ r.to_time or '—' }}</td>
+          <td>
+            {{ r.duration_minutes }} دقيقة
+            <div class="text-muted small">{{ '%.2f'|format(r.duration_hours) }} ساعة</div>
+          </td>
+          <td><span class="badge text-bg-light text-dark">{{ r.source_label }}</span></td>
+          <td><span class="badge text-bg-{{ r.approval_badge }}">{{ r.approval_label }}</span></td>
+          <td>
+            {% if r.approver_name %}
+              {{ r.approver_name }}
+            {% elif r.approval_code == 'REJECTED' and r.decision_actor_name %}
+              <span class="text-muted">رفضها: {{ r.decision_actor_name }}</span>
+            {% else %}
+              —
+            {% endif %}
+          </td>
+          <td class="note-cell">
+            {% if r.analysis_note %}<div>{{ r.analysis_note }}</div>{% endif %}
+            {% if r.note %}<div class="text-muted small">{{ r.note }}</div>{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="12" class="text-center text-muted">لا توجد مغادرات أو بصمات مطابقة في الفترة المحددة.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% elif not range_error %}
+<div class="alert alert-info">حدد تاريخ البداية والنهاية لعرض تحليل المغادرات.</div>
+{% endif %}
+{% endblock %}

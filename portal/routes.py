@@ -15273,6 +15273,161 @@ def hr_report_permissions_fingerprint():
     )
 
 
+@portal_bp.route('/hr/reports/attendance/departure-analysis', methods=['GET'])
+@login_required
+@_perm(HR_REPORTS_VIEW)
+def hr_report_departure_analysis():
+    """تحليل تفصيلي وتجميعي للمغادرات الشخصية والرسمية."""
+    employee_id = (request.args.get('user_id') or '').strip()
+    employee_id = int(employee_id) if employee_id.isdigit() else None
+    from_date = _parse_yyyy_mm_dd(request.args.get('from') or request.args.get('from_date'))
+    to_date = _parse_yyyy_mm_dd(request.args.get('to') or request.args.get('to_date'))
+
+    users = _list_hr_users(exclude_attendance_exempt=True)
+    rows_view = []
+    summaries = []
+    range_error = bool(from_date and to_date and from_date > to_date)
+
+    user_ids = _filtered_user_ids(
+        employee_id=employee_id,
+        exclude_attendance_exempt=True,
+    ) if not range_error else []
+    users_by_id = {
+        int(user.id): user
+        for user in users
+        if getattr(user, 'id', None) is not None
+    }
+
+    if from_date and to_date and not range_error and user_ids:
+        records = _reconciled_departure_records(
+            user_ids,
+            from_date.strftime('%Y-%m-%d'),
+            to_date.strftime('%Y-%m-%d'),
+            include_pending=True,
+            include_unapproved=True,
+        )
+        permission_ids = {
+            int(record.get('permission_id'))
+            for record in records
+            if record.get('permission_id')
+        }
+        permission_rows = (
+            HRPermissionRequest.query
+            .filter(HRPermissionRequest.id.in_(permission_ids))
+            .all()
+            if permission_ids else []
+        )
+        permissions_by_id = {int(row.id): row for row in permission_rows}
+        decision_users_by_permission_id = {}
+        if permission_ids:
+            approval_steps = (
+                HRRequestApprovalStep.query
+                .filter(HRRequestApprovalStep.request_kind == KIND_PERMISSION)
+                .filter(HRRequestApprovalStep.request_id.in_(permission_ids))
+                .filter(HRRequestApprovalStep.status == 'APPROVED')
+                .order_by(
+                    HRRequestApprovalStep.request_id.asc(),
+                    HRRequestApprovalStep.flow_revision.desc(),
+                    HRRequestApprovalStep.step_order.desc(),
+                    HRRequestApprovalStep.decided_at.desc(),
+                )
+                .all()
+            )
+            for step in approval_steps:
+                request_id = int(step.request_id)
+                if request_id in decision_users_by_permission_id:
+                    continue
+                decision_user = getattr(step, 'decided_by', None)
+                if decision_user is None and getattr(step, 'decided_by_id', None):
+                    decision_user = users_by_id.get(int(step.decided_by_id))
+                if decision_user is not None:
+                    decision_users_by_permission_id[request_id] = decision_user
+        rows_view = _departure_analysis_rows(
+            records,
+            users_by_id,
+            permissions_by_id,
+            decision_users_by_permission_id,
+        )
+        summaries = _departure_analysis_summary(rows_view, user_ids, users_by_id)
+    elif from_date and to_date and not range_error:
+        summaries = _departure_analysis_summary([], user_ids, users_by_id)
+
+    totals = _departure_analysis_totals(summaries)
+
+    if (request.args.get('export') or '').lower() == 'xlsx':
+        if not current_user.has_perm(HR_REPORTS_EXPORT):
+            abort(403)
+        if not from_date or not to_date or range_error:
+            abort(400)
+
+        def _detail_export_row(row):
+            return [
+                row.get('day') or '',
+                row.get('employee_no') or '',
+                row.get('name') or '',
+                row.get('kind_label') or '',
+                row.get('permission_type') or '',
+                row.get('from_time') or '',
+                row.get('to_time') or '',
+                row.get('duration_minutes') or 0,
+                row.get('duration_hours') or 0,
+                row.get('source_label') or '',
+                row.get('approval_label') or '',
+                row.get('approver_name') or row.get('decision_actor_name') or '',
+                row.get('analysis_note') or row.get('note') or '',
+            ]
+
+        summary_export_rows = [
+            [
+                summary.get('employee_no') or '',
+                summary.get('name') or '',
+                summary.get('private_count') or 0,
+                summary.get('private_minutes') or 0,
+                summary.get('private_hours') or 0,
+                summary.get('official_count') or 0,
+                summary.get('official_minutes') or 0,
+                summary.get('official_hours') or 0,
+                summary.get('total_count') or 0,
+                summary.get('total_minutes') or 0,
+                summary.get('total_hours') or 0,
+            ]
+            for summary in summaries
+        ]
+        return _export_xlsx(
+            'hr_departure_analysis.xlsx',
+            [
+                'التاريخ', 'الرقم الوظيفي', 'الموظف', 'نوع المغادرة',
+                'نوع الطلب', 'وقت الخروج', 'وقت العودة', 'المدة (دقائق)',
+                'المدة (ساعات)', 'المصدر', 'حالة الاعتماد',
+                'اسم المعتمد/صاحب القرار', 'ملاحظات',
+            ],
+            [_detail_export_row(row) for row in rows_view],
+            extra_sheets=[(
+                'ملخص الموظفين',
+                [
+                    'الرقم الوظيفي', 'الموظف', 'عدد الشخصية', 'دقائق الشخصية',
+                    'ساعات الشخصية', 'عدد الرسمية', 'دقائق الرسمية',
+                    'ساعات الرسمية', 'إجمالي العدد', 'إجمالي الدقائق',
+                    'إجمالي الساعات',
+                ],
+                summary_export_rows,
+            )],
+        )
+
+    return render_template(
+        'portal/hr/reports_departure_analysis.html',
+        rows=rows_view,
+        summaries=summaries,
+        totals=totals,
+        users=users,
+        selected_user_id=employee_id,
+        from_date=from_date.strftime('%Y-%m-%d') if from_date else '',
+        to_date=to_date.strftime('%Y-%m-%d') if to_date else '',
+        range_error=range_error,
+        can_export=current_user.has_perm(HR_REPORTS_EXPORT),
+    )
+
+
 def _calendar_days_between(start_day: date, end_day: date) -> list[date]:
     result = []
     current_day = start_day
@@ -41742,26 +41897,41 @@ def _clock_departure_records(user_ids, start_day: str, end_day: str) -> list[dic
     return sorted(records, key=lambda item: (item['user_id'], item['day'], item.get('from_dt') or item.get('to_dt') or datetime.min))
 
 
-def _system_departure_records(user_ids, start_day: str, end_day: str, *, include_pending: bool = False) -> list[dict]:
-    """Return system permissions as normalized departure intervals.
+def _system_departure_records(
+    user_ids,
+    start_day: str,
+    end_day: str,
+    *,
+    include_pending: bool = False,
+    include_unapproved: bool = False,
+) -> list[dict]:
+    """Return selected system permissions as normalized departure intervals.
 
     Pending requests do not contribute departure minutes, balances, or
     deductions before approval. They can still supply the effective checkout
-    when no later clock movement proves that the employee returned.
+    when no later clock movement proves that the employee returned. The
+    ``include_unapproved`` option is reserved for audit/report views that must
+    show rejected requests as well.
     """
     ids = sorted({int(uid) for uid in (user_ids or []) if uid})
     if not ids or not start_day or not end_day or end_day < start_day:
         return []
 
+    if include_unapproved:
+        status_filter = or_(
+            HRPermissionRequest.status.is_(None),
+            HRPermissionRequest.status.in_(['APPROVED', 'SUBMITTED', 'PENDING', 'REJECTED']),
+        )
+    elif include_pending:
+        status_filter = HRPermissionRequest.status.in_(['APPROVED', 'SUBMITTED', 'PENDING'])
+    else:
+        status_filter = HRPermissionRequest.status == 'APPROVED'
+
     rows = (
         HRPermissionRequest.query
         .join(HRPermissionType, HRPermissionType.id == HRPermissionRequest.permission_type_id)
         .filter(HRPermissionRequest.user_id.in_(ids))
-        .filter(
-            HRPermissionRequest.status.in_(['APPROVED', 'SUBMITTED', 'PENDING'])
-            if include_pending
-            else HRPermissionRequest.status == 'APPROVED'
-        )
+        .filter(status_filter)
         .filter(HRPermissionRequest.day >= start_day)
         .filter(HRPermissionRequest.day <= end_day)
         .order_by(HRPermissionRequest.user_id.asc(), HRPermissionRequest.day.asc(), HRPermissionRequest.from_time.asc())
@@ -41852,8 +42022,15 @@ def _departure_display_minutes(record: dict) -> int:
     return minutes if approval_status == 'APPROVED' else 0
 
 
-def _reconciled_departure_records(user_ids, start_day: str, end_day: str, *, include_pending: bool = False) -> list[dict]:
-    """Merge approved system requests with clock C/D/E/F movements.
+def _reconciled_departure_records(
+    user_ids,
+    start_day: str,
+    end_day: str,
+    *,
+    include_pending: bool = False,
+    include_unapproved: bool = False,
+) -> list[dict]:
+    """Merge selected system requests with clock C/D/E/F movements.
 
     A matched record keeps both sources for reporting, but the clock interval
     is authoritative for calculation. An unmatched complete clock pair is
@@ -41862,7 +42039,13 @@ def _reconciled_departure_records(user_ids, start_day: str, end_day: str, *, inc
     recorded by the attendance clock.
     """
     clock_records = _clock_departure_records(user_ids, start_day, end_day)
-    system_records = _system_departure_records(user_ids, start_day, end_day, include_pending=include_pending)
+    system_records = _system_departure_records(
+        user_ids,
+        start_day,
+        end_day,
+        include_pending=include_pending,
+        include_unapproved=include_unapproved,
+    )
     for record in clock_records:
         record['clock_from_dt'] = record.get('from_dt')
         record['clock_to_dt'] = record.get('to_dt')
@@ -41919,6 +42102,259 @@ def _reconciled_departure_records(user_ids, start_day: str, end_day: str, *, inc
         )
 
     return sorted(merged, key=lambda item: (item['day'], item['user_id'], item.get('from_dt') or item.get('to_dt') or datetime.min))
+
+
+_DEPARTURE_ANALYSIS_APPROVAL_META = {
+    'APPROVED': ('معتمدة', 'success'),
+    'SUBMITTED': ('غير معتمدة — قيد الاعتماد', 'warning'),
+    'PENDING': ('غير معتمدة — قيد الاعتماد', 'warning'),
+    'REJECTED': ('غير معتمدة — مرفوضة', 'danger'),
+    'FINGERPRINT_ONLY': ('بصمة فقط بدون مغادرة', 'secondary'),
+}
+
+
+def _departure_analysis_user_name(user) -> str:
+    """Return the employee-facing name used by the departure analysis report."""
+    if not user:
+        return ''
+    employee_file = getattr(user, 'employee_file', None)
+    return (
+        getattr(employee_file, 'full_name_quad', None)
+        or getattr(user, 'full_name', None)
+        or getattr(user, 'name', None)
+        or getattr(user, 'email', None)
+        or ''
+    )
+
+
+def _departure_analysis_time_text(value) -> str:
+    try:
+        return value.strftime('%H:%M') if value else ''
+    except Exception:
+        return ''
+
+
+def _departure_analysis_range_text(start, end) -> str:
+    start_text = _departure_analysis_time_text(start)
+    end_text = _departure_analysis_time_text(end)
+    if start_text and end_text:
+        return f'{start_text} — {end_text}'
+    if start_text:
+        return f'{start_text} — بدون عودة'
+    if end_text:
+        return f'بدون خروج — {end_text}'
+    return ''
+
+
+def _departure_analysis_rows(
+    records,
+    users_by_id,
+    permissions_by_id,
+    decision_users_by_permission_id=None,
+) -> list[dict]:
+    """Convert reconciled clock/system records into report-ready detail rows.
+
+    The reconciliation layer has already removed duplicate clock/system rows.
+    This layer only adds presentation fields such as approval labels, employee
+    names, the decision actor, and the duration used by the summary.
+    """
+    rows = []
+    source_labels = {
+        'CLOCK': 'البصمة فقط',
+        'SYSTEM': 'المغادرة فقط',
+        'CLOCK_SYSTEM': 'البصمة + المغادرة',
+    }
+
+    for record in records or []:
+        try:
+            user_id = int(record.get('user_id'))
+        except (TypeError, ValueError):
+            continue
+
+        user = users_by_id.get(user_id)
+        employee_file = getattr(user, 'employee_file', None) if user else None
+        permission_id = record.get('permission_id')
+        try:
+            permission_id = int(permission_id) if permission_id else None
+        except (TypeError, ValueError):
+            permission_id = None
+        permission = permissions_by_id.get(permission_id) if permission_id else None
+
+        approval_status = str(
+            record.get('approval_status')
+            or getattr(permission, 'status', None)
+            or ''
+        ).strip().upper()
+        fingerprint_only = permission_id is None
+        if fingerprint_only:
+            approval_code = 'FINGERPRINT_ONLY'
+        else:
+            approval_code = approval_status or 'SUBMITTED'
+        approval_label, approval_badge = _DEPARTURE_ANALYSIS_APPROVAL_META.get(
+            approval_code,
+            ('غير معتمدة', 'secondary'),
+        )
+
+        decision_user = getattr(permission, 'decided_by', None) if permission else None
+        if decision_user is None and permission and getattr(permission, 'decided_by_id', None):
+            decision_user = users_by_id.get(int(permission.decided_by_id))
+        if decision_user is None and permission_id:
+            decision_user = (decision_users_by_permission_id or {}).get(permission_id)
+
+        source = record.get('source') or ''
+        clock_start = record.get('clock_from_dt')
+        clock_end = record.get('clock_to_dt')
+        if source == 'CLOCK' and clock_start is None:
+            clock_start = record.get('from_dt')
+        if source == 'CLOCK' and clock_end is None:
+            clock_end = record.get('to_dt')
+        system_start = record.get('system_from_dt')
+        system_end = record.get('system_to_dt')
+        if source == 'SYSTEM' and system_start is None:
+            system_start = record.get('from_dt')
+        if source == 'SYSTEM' and system_end is None:
+            system_end = record.get('to_dt')
+
+        display_start = record.get('from_dt') or system_start or clock_start
+        display_end = record.get('to_dt') or system_end or clock_end
+        complete = bool(record.get('complete'))
+        duration_minutes = max(0, int(record.get('minutes') or 0)) if complete else 0
+        kind = 'OFFICIAL' if record.get('kind') == 'OFFICIAL' else 'PRIVATE'
+        kind_label = 'مغادرة رسمية' if kind == 'OFFICIAL' else 'مغادرة شخصية'
+
+        notes = []
+        if fingerprint_only:
+            notes.append('لا يوجد طلب مغادرة مطابق')
+        elif source == 'SYSTEM':
+            notes.append('لا توجد بصمة مطابقة')
+        elif source == 'CLOCK_SYSTEM':
+            system_range = _departure_analysis_range_text(system_start, system_end)
+            clock_range = _departure_analysis_range_text(clock_start, clock_end)
+            if system_range and clock_range and system_range != clock_range:
+                notes.append(f'النظام: {system_range}؛ البصمة: {clock_range}')
+        if not complete:
+            notes.append('حركة غير مكتملة')
+
+        rows.append({
+            'user_id': user_id,
+            'employee_no': getattr(employee_file, 'employee_no', '') if employee_file else '',
+            'name': _departure_analysis_user_name(user),
+            'day': record.get('day') or '',
+            'kind': kind,
+            'kind_label': kind_label,
+            'permission_type': (
+                record.get('permission_name')
+                or getattr(getattr(permission, 'permission_type', None), 'name_ar', None)
+                or kind_label
+            ),
+            'source': source,
+            'source_label': source_labels.get(source, source or '—'),
+            'from_time': _departure_analysis_time_text(display_start),
+            'to_time': _departure_analysis_time_text(display_end),
+            'clock_range': _departure_analysis_range_text(clock_start, clock_end),
+            'system_range': _departure_analysis_range_text(system_start, system_end),
+            'duration_minutes': duration_minutes,
+            'duration_hours': round(duration_minutes / 60, 2),
+            'complete': complete,
+            'summary_counted': complete,
+            'approval_code': approval_code,
+            'approval_status': approval_status,
+            'approval_label': approval_label,
+            'approval_badge': approval_badge,
+            'approver_name': (
+                _departure_analysis_user_name(decision_user)
+                if approval_code == 'APPROVED' else ''
+            ),
+            'decision_actor_name': (
+                _departure_analysis_user_name(decision_user)
+                if approval_code in {'APPROVED', 'REJECTED'} else ''
+            ),
+            'permission_id': permission_id,
+            'note': getattr(permission, 'note', None) if permission else '',
+            'analysis_note': '؛ '.join(notes),
+        })
+
+    return sorted(
+        rows,
+        key=lambda row: (
+            row.get('day') or '',
+            row.get('name') or '',
+            row.get('from_time') or '',
+        ),
+        reverse=True,
+    )
+
+
+def _departure_analysis_summary(rows, user_ids, users_by_id) -> list[dict]:
+    """Build one personal/official duration summary row for each employee."""
+    summaries = {}
+    for user_id in user_ids or []:
+        try:
+            normalized_id = int(user_id)
+        except (TypeError, ValueError):
+            continue
+        user = users_by_id.get(normalized_id)
+        employee_file = getattr(user, 'employee_file', None) if user else None
+        summaries[normalized_id] = {
+            'user_id': normalized_id,
+            'employee_no': getattr(employee_file, 'employee_no', '') if employee_file else '',
+            'name': _departure_analysis_user_name(user),
+            'private_count': 0,
+            'private_minutes': 0,
+            'official_count': 0,
+            'official_minutes': 0,
+            'total_count': 0,
+            'total_minutes': 0,
+        }
+
+    for row in rows or []:
+        if not row.get('summary_counted'):
+            continue
+        bucket = summaries.get(row.get('user_id'))
+        if bucket is None:
+            continue
+        minutes = max(0, int(row.get('duration_minutes') or 0))
+        if row.get('kind') == 'OFFICIAL':
+            bucket['official_count'] += 1
+            bucket['official_minutes'] += minutes
+        else:
+            bucket['private_count'] += 1
+            bucket['private_minutes'] += minutes
+        bucket['total_count'] += 1
+        bucket['total_minutes'] += minutes
+
+    for summary in summaries.values():
+        summary['private_hours'] = round(summary['private_minutes'] / 60, 2)
+        summary['official_hours'] = round(summary['official_minutes'] / 60, 2)
+        summary['total_hours'] = round(summary['total_minutes'] / 60, 2)
+
+    return sorted(summaries.values(), key=lambda row: (row.get('name') or '', row.get('employee_no') or ''))
+
+
+def _departure_analysis_totals(summaries) -> dict:
+    totals = {
+        'employees': len(summaries or []),
+        'total_count': 0,
+        'total_minutes': 0,
+        'private_count': 0,
+        'private_minutes': 0,
+        'official_count': 0,
+        'official_minutes': 0,
+    }
+    for summary in summaries or []:
+        for key in (
+            'total_count',
+            'total_minutes',
+            'private_count',
+            'private_minutes',
+            'official_count',
+            'official_minutes',
+        ):
+            totals[key] += int(summary.get(key) or 0)
+    totals['total_hours'] = round(totals['total_minutes'] / 60, 2)
+    totals['private_hours'] = round(totals['private_minutes'] / 60, 2)
+    totals['official_hours'] = round(totals['official_minutes'] / 60, 2)
+    return totals
 
 
 def _departure_time_range_label(from_dt: datetime | None, to_dt: datetime | None) -> str:

@@ -9,6 +9,8 @@ from portal.routes import (
     _attendance_event_label,
     _attach_departure_sources_to_attendance_events,
     _departure_display_lines,
+    _departure_analysis_rows,
+    _departure_analysis_summary,
     _departure_records_match,
     _parse_timeclock_line,
     _reconciled_departure_records,
@@ -245,6 +247,88 @@ class TimeclockDepartureReconciliationTests(unittest.TestCase):
         departure_row = next(row for row in rows if row.event_type == 'SYSTEM_DEPARTURE')
         self.assertEqual(departure_row.event_dt, datetime(2026, 9, 1, 13, 45))
         self.assertTrue(departure_row.departure_is_pending)
+
+    def test_departure_analysis_adds_approval_actor_and_summarizes_completed_rows(self):
+        employee = SimpleNamespace(
+            id=7,
+            name='موظف الاختبار',
+            full_name=None,
+            email='employee@example.test',
+            employee_file=SimpleNamespace(
+                employee_no='E-7',
+                full_name_quad='موظف الاختبار الرباعي',
+            ),
+        )
+        approver = SimpleNamespace(
+            id=9,
+            name='المعتمد',
+            full_name=None,
+            email='approver@example.test',
+            employee_file=None,
+        )
+        permission = SimpleNamespace(
+            id=11,
+            status='APPROVED',
+            decided_by=approver,
+            decided_by_id=9,
+            permission_type=SimpleNamespace(name_ar='مغادرة شخصية'),
+            note=None,
+        )
+        records = [
+            {
+                'user_id': 7,
+                'day': '2026-09-01',
+                'kind': 'PRIVATE',
+                'source': 'CLOCK_SYSTEM',
+                'permission_id': 11,
+                'permission_name': 'مغادرة شخصية',
+                'approval_status': 'APPROVED',
+                'from_dt': datetime(2026, 9, 1, 10, 0),
+                'to_dt': datetime(2026, 9, 1, 11, 0),
+                'clock_from_dt': datetime(2026, 9, 1, 10, 0),
+                'clock_to_dt': datetime(2026, 9, 1, 11, 0),
+                'system_from_dt': datetime(2026, 9, 1, 10, 0),
+                'system_to_dt': datetime(2026, 9, 1, 11, 0),
+                'minutes': 60,
+                'complete': True,
+            },
+            {
+                'user_id': 7,
+                'day': '2026-09-01',
+                'kind': 'OFFICIAL',
+                'source': 'CLOCK',
+                'from_dt': datetime(2026, 9, 1, 12, 0),
+                'to_dt': datetime(2026, 9, 1, 12, 30),
+                'minutes': 30,
+                'complete': True,
+            },
+            {
+                'user_id': 7,
+                'day': '2026-09-01',
+                'kind': 'PRIVATE',
+                'source': 'CLOCK',
+                'from_dt': datetime(2026, 9, 1, 14, 0),
+                'to_dt': None,
+                'minutes': 0,
+                'complete': False,
+            },
+        ]
+
+        rows = _departure_analysis_rows(
+            records,
+            {7: employee},
+            {11: permission},
+        )
+        summary = _departure_analysis_summary(rows, [7], {7: employee})[0]
+
+        approved = next(row for row in rows if row['permission_id'] == 11)
+        fingerprint_only = next(row for row in rows if row['source'] == 'CLOCK' and row['kind'] == 'OFFICIAL')
+        self.assertEqual(approved['approver_name'], 'المعتمد')
+        self.assertEqual(fingerprint_only['approval_code'], 'FINGERPRINT_ONLY')
+        self.assertEqual(summary['private_count'], 1)
+        self.assertEqual(summary['private_minutes'], 60)
+        self.assertEqual(summary['official_count'], 1)
+        self.assertEqual(summary['official_minutes'], 30)
 
     def test_submitted_system_departure_is_marked_pending_in_the_event_log(self):
         record = {
