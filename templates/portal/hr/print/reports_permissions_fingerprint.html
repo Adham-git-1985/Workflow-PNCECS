@@ -1,0 +1,102 @@
+{% extends "portal/hr/print/base.html" %}
+{% block head %}
+<style>
+  .fingerprint-print-summary { width: 100%; table-layout: fixed; margin-bottom: 5mm; }
+  .fingerprint-print-summary th,
+  .fingerprint-print-summary td { text-align: center; padding: 2mm 1mm; }
+  .fingerprint-print-summary .total { background: #eee8fb; }
+  .fingerprint-print-summary .ok { background: #e5f7ed; }
+  .fingerprint-print-summary .warning { background: #fff5d6; }
+  .fingerprint-print-summary .danger { background: #fde8e8; }
+  .fingerprint-print-summary .secondary { background: #eef1f4; }
+  .fingerprint-print-table { font-size: 7.2pt; table-layout: fixed; }
+  .fingerprint-print-table th,
+  .fingerprint-print-table td { padding: 1.25mm .9mm; white-space: normal; overflow-wrap: anywhere; }
+  .fingerprint-print-table .employee-cell { width: 15%; }
+  .fingerprint-print-table .source-cell { width: 17%; }
+  .fingerprint-print-table .result-cell { width: 19%; }
+  .fingerprint-print-table .delta-cell { width: 10%; }
+</style>
+{% endblock %}
+
+{% block report %}
+<header class="report-header">
+  <div>
+    <h1>{{ print_title }}</h1>
+    <div class="report-subtitle">
+      الفترة: {{ from_date or '—' }} — {{ to_date or '—' }}<br>
+      الموظف: {{ selected_employee_label }} — الحالة: {{ selected_issue_label }}
+    </div>
+  </div>
+  <div class="report-count"><strong>{{ rows|length }}</strong><span>نتيجة</span></div>
+</header>
+
+<div class="report-note">
+  <strong>قاعدة المطابقة:</strong>
+  تُعد المطابقة ناجحة عند تقارب وقتي الخروج والعودة بين الساعة ومسار ضمن هامش ±{{ match_tolerance_minutes }} دقيقة، وتظهر الحالات غير المطابقة دون احتساب الحركة مرتين.
+</div>
+
+<table class="fingerprint-print-summary compact">
+  <thead>
+    <tr>
+      <th class="total">الإجمالي</th>
+      <th class="ok">مطابقة</th>
+      <th class="warning">طلب مسار بدون بصمة</th>
+      <th class="danger">عدم تطابق النوع</th>
+      <th class="secondary">بصمة بدون طلب مسار</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td class="total"><strong>{{ issue_summary.get('total', 0) }}</strong></td>
+      <td class="ok"><strong>{{ issue_summary.get('ok', 0) }}</strong></td>
+      <td class="warning"><strong>{{ issue_summary.get('perm_no_fp', 0) }}</strong></td>
+      <td class="danger"><strong>{{ issue_summary.get('mismatch', 0) }}</strong></td>
+      <td class="secondary"><strong>{{ issue_summary.get('fp_no_perm', 0) }}</strong></td>
+    </tr>
+  </tbody>
+</table>
+
+<table class="fingerprint-print-table compact">
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>التاريخ</th>
+      <th class="employee-cell">الموظف</th>
+      <th>موقع العمل</th>
+      <th class="source-cell">طلب مسار</th>
+      <th class="source-cell">البصمة على الساعة</th>
+      <th class="delta-cell">فرق الوقت</th>
+      <th>حالة طلب مسار</th>
+      <th class="result-cell">نتيجة المطابقة / التفاصيل</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td class="center">{{ loop.index }}</td>
+      <td class="center">{{ row.day or '—' }}</td>
+      <td class="employee-cell">{{ row.name or '—' }}{% if row.employee_no %}<br><span class="muted small">{{ row.employee_no }}</span>{% endif %}</td>
+      <td>{{ row.work_location or '—' }}</td>
+      <td class="source-cell">
+        {% if row.permission_id %}
+          <strong>{{ row.masar_type }}</strong><br>
+          <span class="muted small">طلب #{{ row.permission_id }}<br>{{ row.masar_range }}</span>
+        {% else %}لا يوجد طلب مسار{% endif %}
+      </td>
+      <td class="source-cell">
+        {% if row.fp_from_dt or row.fp_to_dt %}
+          <strong>{{ row.fingerprint_type }}</strong><br>
+          <span class="muted small">{{ row.fingerprint_range }}</span>
+        {% else %}لا توجد بصمة مغادرة{% endif %}
+      </td>
+      <td class="delta-cell center">{{ row.delta_text }}</td>
+      <td><span class="badge {{ row.approval_badge }}">{{ row.approval_label }}</span>{% if row.approver_name %}<br><span class="muted small">{{ row.approver_name }}</span>{% endif %}</td>
+      <td class="result-cell"><span class="badge {{ row.issue_badge }}">{{ row.issue_label }}</span><br><span class="small">{{ row.match_detail }}</span>{% if row.note %}<br><span class="muted small">ملاحظة: {{ row.note }}</span>{% endif %}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="9" class="center muted">لا توجد حركات أو طلبات ضمن المعايير المحددة.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

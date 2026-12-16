@@ -2,18 +2,44 @@
 {% block title %}تقرير المغادرات مع البصمة{% endblock %}
 
 {% block hr_content %}
+<style>
+  .permissions-fingerprint-table { min-width: 1320px; }
+  .permissions-fingerprint-table th,
+  .permissions-fingerprint-table td { white-space: nowrap; vertical-align: middle; }
+  .permissions-fingerprint-table .employee-cell,
+  .permissions-fingerprint-table .source-cell,
+  .permissions-fingerprint-table .result-cell { white-space: normal; }
+  .permissions-fingerprint-table .employee-cell { min-width: 12rem; }
+  .permissions-fingerprint-table .source-cell { min-width: 15rem; }
+  .permissions-fingerprint-table .result-cell { min-width: 17rem; max-width: 22rem; }
+  .fingerprint-stat { border-right: 4px solid #6c757d; }
+  .fingerprint-stat.ok { border-right-color: #198754; }
+  .fingerprint-stat.warning { border-right-color: #ffc107; }
+  .fingerprint-stat.danger { border-right-color: #dc3545; }
+  .fingerprint-stat.secondary { border-right-color: #6c757d; }
+  .fingerprint-stat-link { color: inherit; text-decoration: none; display: block; height: 100%; }
+  .fingerprint-stat-link:hover,
+  .fingerprint-stat-link:focus-visible { color: inherit; }
+  .result-cell .small { line-height: 1.55; }
+</style>
+
 <div class="p-4 bg-white rounded-3 shadow-sm mb-3">
   <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
     <div>
-      <h4 class="mb-1"><i class="bi bi-arrow-left-right"></i> تقرير المغادرات مع البصمة</h4>
-      <div class="text-muted">الموظف/موقع العمل/نطاق التاريخ + نوع المغادرة + المشاكل.</div>
+      <h4 class="mb-1"><i class="bi bi-fingerprint"></i> تقرير المغادرات مع البصمة</h4>
+      <div class="text-muted">مطابقة واحد-لواحد بين طلب المغادرة في مسار وحركة المغادرة والعودة على ساعة الدوام.</div>
     </div>
-    <div class="d-flex gap-2">
+    <div class="d-flex gap-2 flex-wrap">
       <a class="btn btn-outline-secondary" href="{{ url_for('portal.hr_reports_home') }}"><i class="bi bi-arrow-right"></i> رجوع</a>
-      {% if can_export %}
-        <a class="btn btn-outline-success" href="{{ url_for('portal.hr_report_permissions_fingerprint', user_id=selected_user_id, work_location_id=selected_work_location_id, from_date=from_date, to_date=to_date, permission_type_id=selected_permission_type_id, issue=issue, export='xlsx') }}">
-          <i class="bi bi-file-earmark-excel"></i> تصدير Excel
+      {% if from_date and to_date and not range_error %}
+        <a class="btn btn-outline-dark" target="_blank" rel="noopener" href="{{ url_for('portal.hr_report_permissions_fingerprint', user_id=selected_user_id, work_location_id=selected_work_location_id, from_date=from_date, to_date=to_date, permission_type_id=selected_permission_type_id, issue=issue or none, print=1) }}">
+          <i class="bi bi-printer"></i> طباعة واضحة
         </a>
+        {% if can_export %}
+          <a class="btn btn-outline-success" href="{{ url_for('portal.hr_report_permissions_fingerprint', user_id=selected_user_id, work_location_id=selected_work_location_id, from_date=from_date, to_date=to_date, permission_type_id=selected_permission_type_id, issue=issue or none, export='xlsx') }}">
+            <i class="bi bi-file-earmark-excel"></i> تصدير Excel
+          </a>
+        {% endif %}
       {% endif %}
     </div>
   </div>
@@ -21,7 +47,7 @@
 
 <div class="bg-white rounded-3 shadow-sm p-3 mb-3">
   <form method="get" class="row g-2 align-items-end">
-    <div class="col-md-4">
+    <div class="col-12 col-md-4">
       <label class="form-label">الموظف</label>
       <select class="form-select" name="user_id">
         <option value="">— الكل —</option>
@@ -31,27 +57,27 @@
       </select>
     </div>
 
-    <div class="col-md-3">
+    <div class="col-12 col-md-3">
       <label class="form-label">موقع العمل</label>
       <select class="form-select" name="work_location_id">
         <option value="">— الكل —</option>
         {% for x in work_locations %}
-          <option value="{{ x.id }}" {% if selected_work_location_id==x.id %}selected{% endif %}>{{ x.name }}</option>
+          <option value="{{ x.id }}" {% if selected_work_location_id==x.id %}selected{% endif %}>{{ x.name_ar or x.name_en or '—' }}</option>
         {% endfor %}
       </select>
     </div>
 
-    <div class="col-md-2">
+    <div class="col-12 col-md-2">
       <label class="form-label">من تاريخ</label>
-      <input class="form-control" type="date" name="from_date" value="{{ from_date }}">
+      <input class="form-control" type="date" name="from_date" value="{{ from_date }}" required>
     </div>
 
-    <div class="col-md-2">
+    <div class="col-12 col-md-2">
       <label class="form-label">إلى تاريخ</label>
-      <input class="form-control" type="date" name="to_date" value="{{ to_date }}">
+      <input class="form-control" type="date" name="to_date" value="{{ to_date }}" required>
     </div>
 
-    <div class="col-md-3">
+    <div class="col-12 col-md-3">
       <label class="form-label">نوع المغادرة</label>
       <select class="form-select" name="permission_type_id">
         <option value="">— الكل —</option>
@@ -61,92 +87,118 @@
       </select>
     </div>
 
-    <div class="col-md-4">
-      <label class="form-label">المشاكل</label>
+    <div class="col-12 col-md-4">
+      <label class="form-label">نتيجة المطابقة</label>
       <select class="form-select" name="issue">
-        <option value="" {% if not issue %}selected{% endif %}>بدون تحديد</option>
-        <option value="ok" {% if issue=='ok' %}selected{% endif %}>بلا مشاكل</option>
-        <option value="perm_no_fp" {% if issue=='perm_no_fp' %}selected{% endif %}>مغادرة مدخلة بدون بصمة</option>
-        <option value="mismatch" {% if issue=='mismatch' %}selected{% endif %}>مغادرة بنوع والبصمة بنوع آخر</option>
-        <option value="fp_no_perm" {% if issue=='fp_no_perm' %}selected{% endif %}>بصمة مدخلة بدون إدخال إذن مغادرة</option>
+        <option value="" {% if not issue %}selected{% endif %}>كل الحالات</option>
+        <option value="ok" {% if issue=='ok' %}selected{% endif %}>مطابقة</option>
+        <option value="perm_no_fp" {% if issue=='perm_no_fp' %}selected{% endif %}>طلب مسار بدون بصمة</option>
+        <option value="mismatch" {% if issue=='mismatch' %}selected{% endif %}>عدم تطابق النوع</option>
+        <option value="fp_no_perm" {% if issue=='fp_no_perm' %}selected{% endif %}>بصمة بدون طلب مسار</option>
       </select>
     </div>
 
-    <div class="col-md-2">
+    <div class="col-12 col-md-2">
       <button class="btn btn-primary w-100" type="submit"><i class="bi bi-search"></i> عرض</button>
     </div>
 
-    <div class="col-md-12">
-      <div class="text-muted small">ملاحظة: يجب تحديد (من/إلى) لعرض النتائج.</div>
+    <div class="col-12">
+      <div class="text-muted small">تُعد المطابقة ناجحة عند تقارب وقتي الخروج والعودة ضمن ±{{ match_tolerance_minutes }} دقيقة، ولا تُحتسب الحركة مرتين.</div>
     </div>
   </form>
+  {% if range_error %}
+    <div class="alert alert-danger mt-3 mb-0">تاريخ البداية يجب أن يكون قبل تاريخ النهاية أو مساويًا له.</div>
+  {% elif not from_date or not to_date %}
+    <div class="alert alert-info mt-3 mb-0">حدد تاريخ البداية والنهاية لعرض المطابقة.</div>
+  {% endif %}
+</div>
+
+{% if from_date and to_date and not range_error %}
+<div class="row g-3 mb-3">
+  {% for code, label, css in (
+    ('ok', 'مطابقة', 'ok'),
+    ('perm_no_fp', 'طلبات مسار بدون بصمة', 'warning'),
+    ('mismatch', 'عدم تطابق النوع', 'danger'),
+    ('fp_no_perm', 'بصمات بدون طلب مسار', 'secondary')
+  ) %}
+  <div class="col-12 col-sm-6 col-xl-3">
+    <a class="fingerprint-stat-link" href="{{ url_for('portal.hr_report_permissions_fingerprint', user_id=selected_user_id, work_location_id=selected_work_location_id, from_date=from_date, to_date=to_date, permission_type_id=selected_permission_type_id, issue=code) }}">
+      <div class="fingerprint-stat {{ css }} bg-white rounded-3 shadow-sm p-3 h-100">
+        <div class="text-muted small">{{ label }}</div>
+        <div class="fs-4 fw-bold">{{ issue_summary.get(code, 0) }}</div>
+      </div>
+    </a>
+  </div>
+  {% endfor %}
 </div>
 
 <div class="bg-white rounded-3 shadow-sm p-3">
   <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
-    <div class="text-muted small">عدد النتائج: {{ rows|length }}</div>
+    <div>
+      <h5 class="mb-0"><i class="bi bi-arrow-left-right"></i> تفاصيل المطابقة</h5>
+      <div class="text-muted small">عدد النتائج: {{ rows|length }} — إجمالي الحركات المعروضة: {{ issue_summary.get('total', 0) }}</div>
+    </div>
+    <span class="badge text-bg-light text-dark">هامش المطابقة ±{{ match_tolerance_minutes }} دقيقة</span>
   </div>
 
   <div class="table-responsive">
-    <table class="table table-sm align-middle">
+    <table class="table table-sm table-hover permissions-fingerprint-table">
       <thead>
         <tr>
+          <th>#</th>
           <th>التاريخ</th>
           <th>الموظف</th>
           <th>موقع العمل</th>
-          <th>نوع المغادرة</th>
-          <th>من</th>
-          <th>إلى</th>
-          <th>بصمة من</th>
-          <th>بصمة إلى</th>
-          <th>المشكلة</th>
+          <th>طلب مسار</th>
+          <th>البصمة على الساعة</th>
+          <th>فرق الوقت</th>
+          <th>حالة طلب مسار</th>
+          <th>نتيجة المطابقة / التفاصيل</th>
         </tr>
       </thead>
       <tbody>
         {% for r in rows %}
-          <tr>
-            <td>{{ r.day or '—' }}</td>
-            <td>
-              <div class="fw-semibold">{{ r.name or '—' }}</div>
-              <div class="text-muted small">{{ r.employee_no or '' }}</div>
-            </td>
-            <td>{{ r.work_location or '—' }}</td>
-            <td>{{ r.permission_type or '—' }}</td>
-            <td>{{ r.from_time or '—' }}</td>
-            <td>{{ r.to_time or '—' }}</td>
-            <td>
-              {% if r.fp_from_dt %}
-                {{ r.fp_from_dt.strftime('%H:%M:%S') }}
-                <span class="badge text-bg-light text-dark">{{ 'خروج' if (r.fp_from_type or '')=='O' else ('دخول' if (r.fp_from_type or '')=='I' else (r.fp_from_type or '')) }}</span>
-              {% else %}
-                —
-              {% endif %}
-            </td>
-            <td>
-              {% if r.fp_to_dt %}
-                {{ r.fp_to_dt.strftime('%H:%M:%S') }}
-                <span class="badge text-bg-light text-dark">{{ 'دخول' if (r.fp_to_type or '')=='I' else ('خروج' if (r.fp_to_type or '')=='O' else (r.fp_to_type or '')) }}</span>
-              {% else %}
-                —
-              {% endif %}
-            </td>
-            <td>
-              {% if r.issue == 'ok' %}
-                <span class="badge text-bg-success">بلا مشاكل</span>
-              {% elif r.issue == 'perm_no_fp' %}
-                <span class="badge text-bg-warning">مغادرة بدون بصمة</span>
-              {% elif r.issue == 'mismatch' %}
-                <span class="badge text-bg-danger">عدم تطابق النوع</span>
-              {% elif r.issue == 'fp_no_perm' %}
-                <span class="badge text-bg-secondary">بصمة بدون مغادرة</span>
-              {% else %}
-                <span class="badge text-bg-light text-dark">{{ r.issue or '—' }}</span>
-              {% endif %}
-            </td>
-          </tr>
+        <tr>
+          <td>{{ loop.index }}</td>
+          <td class="text-nowrap">{{ r.day or '—' }}</td>
+          <td class="employee-cell">
+            <div class="fw-semibold">{{ r.name or '—' }}</div>
+            {% if r.employee_no %}<div class="text-muted small">{{ r.employee_no }}</div>{% endif %}
+          </td>
+          <td>{{ r.work_location or '—' }}</td>
+          <td class="source-cell">
+            {% if r.permission_id %}
+              <div class="fw-semibold">{{ r.masar_type }}</div>
+              <div class="text-muted small">طلب #{{ r.permission_id }} · {{ r.masar_range }}</div>
+            {% else %}
+              <span class="text-muted">لا يوجد طلب مسار</span>
+            {% endif %}
+          </td>
+          <td class="source-cell">
+            {% if r.fp_from_dt or r.fp_to_dt %}
+              <div class="fw-semibold">{{ r.fingerprint_type }}</div>
+              <div class="text-muted small">{{ r.fingerprint_range }}</div>
+            {% else %}
+              <span class="text-muted">لا توجد بصمة مغادرة</span>
+            {% endif %}
+          </td>
+          <td class="text-nowrap">{{ r.delta_text }}</td>
+          <td>
+            <span class="badge text-bg-{{ r.approval_badge }}">{{ r.approval_label }}</span>
+            {% if r.approver_name %}<div class="text-muted small mt-1">{{ r.approver_name }}</div>{% endif %}
+          </td>
+          <td class="result-cell">
+            <span class="badge text-bg-{{ r.issue_badge }}">{{ r.issue_label }}</span>
+            <div class="small mt-1">{{ r.match_detail }}</div>
+            {% if r.note %}<div class="text-muted small mt-1">ملاحظة: {{ r.note }}</div>{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="9" class="text-center text-muted py-4">لا توجد حركات أو طلبات ضمن المعايير المحددة.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 </div>
+{% endif %}
 {% endblock %}

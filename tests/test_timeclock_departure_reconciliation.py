@@ -13,6 +13,7 @@ from portal.routes import (
     _departure_analysis_summary,
     _filter_departure_analysis_rows,
     _departure_records_match,
+    _permissions_fingerprint_pair_records,
     _parse_timeclock_line,
     _reconciled_departure_records,
     _sort_attendance_events_for_display,
@@ -102,6 +103,98 @@ class TimeclockDepartureReconciliationTests(unittest.TestCase):
         }
 
         self.assertFalse(_departure_records_match(clock_record, system_record))
+
+    def test_permissions_fingerprint_report_matches_one_clock_interval_to_one_masar_request(self):
+        clock = {
+            'user_id': 7,
+            'day': '2026-09-01',
+            'kind': 'PRIVATE',
+            'from_dt': datetime(2026, 9, 1, 10, 5),
+            'to_dt': datetime(2026, 9, 1, 11, 4),
+        }
+        system = {
+            'user_id': 7,
+            'day': '2026-09-01',
+            'kind': 'PRIVATE',
+            'from_dt': datetime(2026, 9, 1, 10, 0),
+            'to_dt': datetime(2026, 9, 1, 11, 0),
+            'permission_id': 21,
+        }
+
+        pairs = _permissions_fingerprint_pair_records([clock], [system])
+
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0]['issue'], 'ok')
+        self.assertEqual(pairs[0]['match_mode'], 'exact')
+
+    def test_permissions_fingerprint_report_keeps_type_mismatch_as_one_audit_row(self):
+        clock = {
+            'user_id': 7,
+            'day': '2026-09-01',
+            'kind': 'OFFICIAL',
+            'from_dt': datetime(2026, 9, 1, 10, 5),
+            'to_dt': datetime(2026, 9, 1, 11, 4),
+        }
+        system = {
+            'user_id': 7,
+            'day': '2026-09-01',
+            'kind': 'PRIVATE',
+            'from_dt': datetime(2026, 9, 1, 10, 0),
+            'to_dt': datetime(2026, 9, 1, 11, 0),
+            'permission_id': 22,
+        }
+
+        pairs = _permissions_fingerprint_pair_records([clock], [system])
+
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0]['issue'], 'mismatch')
+        self.assertEqual(pairs[0]['match_mode'], 'exact')
+
+    def test_permissions_fingerprint_report_exposes_both_unmatched_directions(self):
+        clock = {
+            'user_id': 7,
+            'day': '2026-09-01',
+            'kind': 'PRIVATE',
+            'from_dt': datetime(2026, 9, 1, 14, 0),
+            'to_dt': datetime(2026, 9, 1, 14, 30),
+        }
+        system = {
+            'user_id': 7,
+            'day': '2026-09-01',
+            'kind': 'PRIVATE',
+            'from_dt': datetime(2026, 9, 1, 10, 0),
+            'to_dt': datetime(2026, 9, 1, 11, 0),
+            'permission_id': 23,
+        }
+
+        pairs = _permissions_fingerprint_pair_records([clock], [system])
+
+        self.assertEqual({pair['issue'] for pair in pairs}, {'perm_no_fp', 'fp_no_perm'})
+        self.assertEqual(sum(bool(pair['system']) for pair in pairs), 1)
+        self.assertEqual(sum(bool(pair['clock']) for pair in pairs), 1)
+
+    def test_permissions_fingerprint_report_can_match_an_open_clock_departure_by_start_time(self):
+        clock = {
+            'user_id': 7,
+            'day': '2026-09-01',
+            'kind': 'PRIVATE',
+            'from_dt': datetime(2026, 9, 1, 10, 5),
+            'to_dt': None,
+        }
+        system = {
+            'user_id': 7,
+            'day': '2026-09-01',
+            'kind': 'PRIVATE',
+            'from_dt': datetime(2026, 9, 1, 10, 0),
+            'to_dt': datetime(2026, 9, 1, 11, 0),
+            'permission_id': 24,
+        }
+
+        pairs = _permissions_fingerprint_pair_records([clock], [system])
+
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0]['issue'], 'ok')
+        self.assertEqual(pairs[0]['match_mode'], 'partial')
 
     def test_reconciliation_keeps_two_movements_when_difference_exceeds_tolerance(self):
         clock = {

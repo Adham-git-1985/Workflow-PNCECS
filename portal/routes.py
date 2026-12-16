@@ -15263,15 +15263,7 @@ def hr_report_fingerprints():
 @login_required
 @_perm(HR_REPORTS_VIEW)
 def hr_report_permissions_fingerprint():
-    """تقرير المغادرات مع البصمة.
-
-    - يعتمد على HRPermissionRequest + AttendanceEvent.
-    - الهدف هو اكتشاف المشاكل:
-        * بلا مشاكل
-        * مغادرة مدخلة بدون بصمة
-        * مغادرة بنوع والبصمة بنوع آخر
-        * بصمة مدخلة بدون إدخال إذن مغادرة
-    """
+    """مطابقة فترات المغادرة في مسار مع فترات المغادرة على ساعة الدوام."""
     employee_id = (request.args.get('user_id') or '').strip()
     employee_id = int(employee_id) if employee_id.isdigit() else None
     work_location_id = (request.args.get('work_location_id') or '').strip()
@@ -15282,20 +15274,36 @@ def hr_report_permissions_fingerprint():
     perm_type_id = (request.args.get('permission_type_id') or '').strip()
     perm_type_id = int(perm_type_id) if perm_type_id.isdigit() else None
 
-    issue = (request.args.get('issue') or '').strip().lower()  # ok|perm_no_fp|mismatch|fp_no_perm|''
+    issue = (request.args.get('issue') or '').strip().lower()
+    if issue not in {'', 'ok', 'perm_no_fp', 'mismatch', 'fp_no_perm'}:
+        issue = ''
+    range_error = bool(from_date and to_date and from_date > to_date)
 
     users = _list_hr_users(exclude_attendance_exempt=True)
     work_locations = _hr_lookup_options('WORK_LOCATION')
     perm_types = HRPermissionType.query.filter(HRPermissionType.is_active.is_(True)).order_by(HRPermissionType.name_ar.asc()).all()
 
-    loc_map = {x.id: x.name for x in (work_locations or [])}
-    ptype_map = {x.id: (x.name_ar or x.code) for x in (perm_types or [])}
+    loc_map = {
+        x.id: (getattr(x, 'name_ar', None) or getattr(x, 'name_en', None) or '')
+        for x in (work_locations or [])
+    }
+    users_by_id = {
+        int(user.id): user
+        for user in users
+        if getattr(user, 'id', None) is not None
+    }
 
     rows_view = []
+    issue_summary = {
+        'total': 0,
+        'ok': 0,
+        'perm_no_fp': 0,
+        'mismatch': 0,
+        'fp_no_perm': 0,
+    }
 
-    # Need a date range to make this report meaningful
-    if not from_date or not to_date:
-        # render empty with filters
+    # A date range is required so that the report remains fast and auditable.
+    if not from_date or not to_date or range_error:
         if (request.args.get('export') or '').lower() == 'xlsx':
             abort(400)
         return render_template(
@@ -15310,6 +15318,9 @@ def hr_report_permissions_fingerprint():
             from_date=from_date.strftime('%Y-%m-%d') if from_date else '',
             to_date=to_date.strftime('%Y-%m-%d') if to_date else '',
             issue=issue,
+            range_error=range_error,
+            issue_summary=issue_summary,
+            match_tolerance_minutes=_DEPARTURE_MATCH_TOLERANCE_MINUTES,
             can_export=current_user.has_perm(HR_REPORTS_EXPORT),
         )
 
@@ -15319,246 +15330,110 @@ def hr_report_permissions_fingerprint():
         exclude_attendance_exempt=True,
     )
 
-    if not user_ids:
-        # nothing
-        pass
-    else:
-        # Fetch permissions in range
-        pq = HRPermissionRequest.query.filter(HRPermissionRequest.user_id.in_(user_ids))
-        pq = pq.filter(HRPermissionRequest.day >= from_date.strftime('%Y-%m-%d'))
-        pq = pq.filter(HRPermissionRequest.day <= to_date.strftime('%Y-%m-%d'))
+    if user_ids:
+        start_day = from_date.strftime('%Y-%m-%d')
+        end_day = to_date.strftime('%Y-%m-%d')
+        system_records = _system_departure_records(
+            user_ids,
+            start_day,
+            end_day,
+            include_pending=True,
+            include_unapproved=True,
+        )
         if perm_type_id:
-            pq = pq.filter(HRPermissionRequest.permission_type_id == perm_type_id)
-        pq = pq.filter(or_(HRPermissionRequest.status.is_(None), func.upper(HRPermissionRequest.status) != 'CANCELLED'))
-        perms = pq.order_by(HRPermissionRequest.day.desc()).limit(5000).all()
+            system_records = [
+                record
+                for record in system_records
+                if record.get('permission_type_id') == perm_type_id
+            ]
+        clock_records = _clock_departure_records(user_ids, start_day, end_day)
+        pairs = _permissions_fingerprint_pair_records(clock_records, system_records)
+        permission_ids = {
+            int(record.get('permission_id'))
+            for record in system_records
+            if record.get('permission_id')
+        }
+        permission_rows = (
+            HRPermissionRequest.query
+            .filter(HRPermissionRequest.id.in_(permission_ids))
+            .all()
+            if permission_ids else []
+        )
+        permissions_by_id = {int(row.id): row for row in permission_rows}
+        rows_view = _permissions_fingerprint_view_rows(
+            pairs,
+            users_by_id,
+            loc_map,
+            permissions_by_id,
+        )
 
-        # Prefetch events in range (+tolerance)
-        tol_min = 30
-        start_dt = datetime.fromisoformat(from_date.strftime('%Y-%m-%d') + 'T00:00:00') - timedelta(minutes=tol_min)
-        end_dt = datetime.fromisoformat(to_date.strftime('%Y-%m-%d') + 'T23:59:59') + timedelta(minutes=tol_min)
+    if issue:
+        rows_view = [row for row in rows_view if row.get('issue') == issue]
 
-        eq = AttendanceEvent.query.filter(AttendanceEvent.user_id.in_(user_ids))
-        eq = eq.filter(AttendanceEvent.event_dt >= start_dt)
-        eq = eq.filter(AttendanceEvent.event_dt <= end_dt)
-        events = eq.order_by(AttendanceEvent.event_dt.asc()).limit(200000).all()
-
-        # Group events by (user_id, day)
-        ev_map = {}
-        for e in events:
-            if not e.event_dt:
-                continue
-            d = e.event_dt.date().isoformat()
-            ev_map.setdefault((e.user_id, d), []).append(e)
-
-        # Helper: nearest event in window
-        def _nearest(user_id:int, day_str:str, target_dt:datetime, window_minutes:int=30, expected_codes=None):
-            lst = ev_map.get((user_id, day_str)) or []
-            best = None
-            best_diff = None
-            for e in lst:
-                if not e.event_dt:
-                    continue
-                if expected_codes and _attendance_event_code(e) not in expected_codes:
-                    continue
-                diff = abs((e.event_dt - target_dt).total_seconds())
-                if diff <= window_minutes * 60:
-                    if best is None or diff < best_diff:
-                        best = e
-                        best_diff = diff
-            return best
-
-        # Permissions -> rows
-        perm_windows = {}  # (uid,day) -> list[(from_dt,to_dt)]
-        for r in perms:
-            day_str = (r.day or '')
-            uid = r.user_id
-            if not day_str:
-                continue
-            f = (r.from_time or '').strip()
-            t = (r.to_time or '').strip()
-            dt_f = None
-            dt_t = None
-            try:
-                if f and len(f) == 5:
-                    dt_f = datetime.fromisoformat(day_str + 'T' + f + ':00')
-            except Exception:
-                dt_f = None
-            try:
-                if t and len(t) == 5:
-                    dt_t = datetime.fromisoformat(day_str + 'T' + t + ':00')
-            except Exception:
-                dt_t = None
-
-            if dt_f and dt_t and dt_t < dt_f:
-                # ignore bad ranges
-                dt_t = None
-
-            if dt_f or dt_t:
-                perm_windows.setdefault((uid, day_str), []).append((dt_f, dt_t, r))
-
-            # The clock uses C→D for private and E→F for official departures.
-            # Restrict the nearest lookup to those codes, rather than treating
-            # a normal checkout/checkin as a departure movement.
-            is_official = bool(getattr(getattr(r, 'permission_type', None), 'counts_as_work', False))
-            exp_from, exp_to = ('E', 'F') if is_official else ('C', 'D')
-            ev_from = _nearest(uid, day_str, dt_f, tol_min, {exp_from}) if dt_f else None
-            ev_to = _nearest(uid, day_str, dt_t, tol_min, {exp_to}) if dt_t else None
-            exp_from = exp_from if dt_f else None
-            exp_to = exp_to if dt_t else None
-
-            # compute issue
-            issue_code = 'ok'
-            if (dt_f and not ev_from) and (dt_t and not ev_to):
-                issue_code = 'perm_no_fp'
-            else:
-                mism = False
-                if exp_from and ev_from and _attendance_event_code(ev_from) not in (exp_from, ''):
-                    mism = True
-                if exp_to and ev_to and _attendance_event_code(ev_to) not in (exp_to, ''):
-                    mism = True
-                if mism:
-                    issue_code = 'mismatch'
-                # if one side missing
-                if issue_code == 'ok':
-                    if (dt_f and not ev_from) or (dt_t and not ev_to):
-                        issue_code = 'perm_no_fp'
-
-            if issue and issue_code != issue:
-                continue
-
-            # Map user info
-            u = None
-            try:
-                u = User.query.get(uid)
-            except Exception:
-                u = None
-            ef = getattr(u, 'employee_file', None) if u else None
-            loc = loc_map.get(getattr(ef, 'work_location_lookup_id', None), '') if ef else ''
-            name = (getattr(ef, 'full_name_quad', None) or getattr(u, 'full_name', None) or getattr(u, 'name', None) or getattr(u, 'email', None) or '') if u else ''
-
-            rows_view.append({
-                'row_kind': 'PERMISSION',
-                'day': day_str,
-                'user_id': uid,
-                'employee_no': getattr(ef, 'employee_no', '') if ef else '',
-                'name': name,
-                'work_location': loc,
-                'permission_type': ptype_map.get(getattr(r, 'permission_type_id', None), ''),
-                'permission_type_id': getattr(r, 'permission_type_id', None),
-                'from_time': (r.from_time or ''),
-                'to_time': (r.to_time or ''),
-                'fp_from_dt': ev_from.event_dt if ev_from else None,
-                'fp_from_type': _attendance_event_code(ev_from) if ev_from else '',
-                'fp_to_dt': ev_to.event_dt if ev_to else None,
-                'fp_to_type': _attendance_event_code(ev_to) if ev_to else '',
-                'issue': issue_code,
-                'note': (r.note or ''),
-            })
-
-        # Fingerprint-only: detect mid-day OUT->IN pair without permission
-        if issue in ('', 'fp_no_perm'):
-            for (uid, day_str), lst in ev_map.items():
-                # keep within main date range
-                if day_str < from_date.strftime('%Y-%m-%d') or day_str > to_date.strftime('%Y-%m-%d'):
-                    continue
-                # user filter already applied
-                # generate simple pairs
-                lst_sorted = sorted([e for e in lst if e and e.event_dt], key=lambda x: x.event_dt)
-                for i in range(len(lst_sorted) - 1):
-                    e1 = lst_sorted[i]
-                    e2 = lst_sorted[i+1]
-                    t1 = _attendance_event_code(e1)
-                    t2 = _attendance_event_code(e2)
-                    pair_kind = {
-                        ('C', 'D'): 'مغادرة شخصية من الساعة',
-                        ('E', 'F'): 'مغادرة رسمية من الساعة',
-                    }.get((t1, t2))
-                    if pair_kind is None:
-                        continue
-                    # within 6 hours
-                    delta_h = (e2.event_dt - e1.event_dt).total_seconds() / 3600.0
-                    if delta_h <= 0 or delta_h > 6:
-                        continue
-                    # check overlap with any permission in same day
-                    has_perm = False
-                    for (dt_f, dt_t, r) in (perm_windows.get((uid, day_str)) or []):
-                        # if permission has a window, compare proximity
-                        try:
-                            if dt_f and abs((dt_f - e1.event_dt).total_seconds()) <= tol_min*60:
-                                has_perm = True
-                                break
-                            if dt_t and abs((dt_t - e2.event_dt).total_seconds()) <= tol_min*60:
-                                has_perm = True
-                                break
-                        except Exception:
-                            pass
-                    if has_perm:
-                        continue
-
-                    # build row
-                    u = None
-                    try:
-                        u = User.query.get(uid)
-                    except Exception:
-                        u = None
-                    ef = getattr(u, 'employee_file', None) if u else None
-                    loc = loc_map.get(getattr(ef, 'work_location_lookup_id', None), '') if ef else ''
-                    name = (getattr(ef, 'full_name_quad', None) or getattr(u, 'full_name', None) or getattr(u, 'name', None) or getattr(u, 'email', None) or '') if u else ''
-
-                    rows_view.append({
-                        'row_kind': 'FINGERPRINT_ONLY',
-                        'day': day_str,
-                        'user_id': uid,
-                        'employee_no': getattr(ef, 'employee_no', '') if ef else '',
-                        'name': name,
-                        'work_location': loc,
-                        'permission_type': pair_kind,
-                        'permission_type_id': None,
-                        'from_time': '',
-                        'to_time': '',
-                        'fp_from_dt': e1.event_dt,
-                        'fp_from_type': t1,
-                        'fp_to_dt': e2.event_dt,
-                        'fp_to_type': t2,
-                        'issue': 'fp_no_perm',
-                        'note': '',
-                    })
-
-        # sort (date desc, name)
-        rows_view.sort(key=lambda r: (r.get('day') or '', r.get('name') or ''), reverse=True)
+    for row in rows_view:
+        issue_summary['total'] += 1
+        issue_summary[row.get('issue') or ''] = issue_summary.get(row.get('issue') or '', 0) + 1
+    rows_view.sort(
+        key=lambda row: (
+            row.get('day') or '',
+            row.get('name') or '',
+            row.get('masar_from_dt') or row.get('fp_from_dt') or datetime.min,
+        ),
+        reverse=True,
+    )
 
     if (request.args.get('export') or '').lower() == 'xlsx':
         if not current_user.has_perm(HR_REPORTS_EXPORT):
             abort(403)
-        headers = ['التاريخ', 'الرقم الوظيفي', 'الموظف', 'موقع العمل', 'نوع المغادرة', 'من (المغادرة)', 'إلى (العودة)', 'بصمة من', 'نوع بصمة من', 'بصمة إلى', 'نوع بصمة إلى', 'المشكلة']
+        if not from_date or not to_date:
+            abort(400)
+        headers = [
+            'التاريخ', 'الرقم الوظيفي', 'الموظف', 'موقع العمل',
+            'نوع مغادرة مسار', 'رقم طلب مسار', 'حالة طلب مسار',
+            'وقت مسار', 'نوع مغادرة الساعة', 'وقت البصمة',
+            'فرق الأوقات', 'نتيجة المطابقة', 'تفاصيل المطابقة', 'ملاحظة مسار',
+        ]
         xrows = []
         for r in rows_view:
-            def _fmt_dt(dt):
-                try:
-                    return dt.strftime('%Y-%m-%d %H:%M:%S') if dt else ''
-                except Exception:
-                    return ''
-            issue_map = {
-                'ok': 'بلا مشاكل',
-                'perm_no_fp': 'مغادرة مدخلة بدون بصمة',
-                'mismatch': 'مغادرة بنوع والبصمة بنوع آخر',
-                'fp_no_perm': 'بصمة مدخلة بدون إدخال إذن مغادرة',
-            }
             xrows.append([
                 r.get('day') or '',
                 r.get('employee_no') or '',
                 r.get('name') or '',
                 r.get('work_location') or '',
-                r.get('permission_type') or '',
-                r.get('from_time') or '',
-                r.get('to_time') or '',
-                _fmt_dt(r.get('fp_from_dt')),
-                r.get('fp_from_type') or '',
-                _fmt_dt(r.get('fp_to_dt')),
-                r.get('fp_to_type') or '',
-                issue_map.get(r.get('issue') or '', r.get('issue') or ''),
+                r.get('masar_type') or '',
+                r.get('permission_id') or '',
+                r.get('approval_label') or '',
+                r.get('masar_range') or '',
+                r.get('fingerprint_type') or '',
+                r.get('fingerprint_range') or '',
+                r.get('delta_text') or '',
+                r.get('issue_label') or '',
+                r.get('match_detail') or '',
+                r.get('note') or '',
             ])
         return _export_xlsx('hr_permissions_fingerprint.xlsx', headers, xrows)
+
+    print_view = (request.args.get('print') or '').strip().lower() in {'1', 'true', 'yes'}
+    if print_view:
+        selected_user = users_by_id.get(employee_id) if employee_id else None
+        return render_template(
+            'portal/hr/print/reports_permissions_fingerprint.html',
+            rows=rows_view,
+            issue_summary=issue_summary,
+            from_date=from_date.strftime('%Y-%m-%d') if from_date else '',
+            to_date=to_date.strftime('%Y-%m-%d') if to_date else '',
+            selected_employee_label=(
+                _departure_analysis_user_name(selected_user)
+                if selected_user else 'جميع الموظفين'
+            ),
+            selected_issue_label=(
+                _PERMISSIONS_FINGERPRINT_ISSUE_META.get(issue, ('كل الحالات', 'secondary'))[0]
+                if issue else 'كل الحالات'
+            ),
+            match_tolerance_minutes=_DEPARTURE_MATCH_TOLERANCE_MINUTES,
+            print_title='تقرير مطابقة المغادرات مع البصمة',
+            print_orientation='landscape',
+        )
 
     return render_template(
         'portal/hr/reports_permissions_fingerprint.html',
@@ -15572,6 +15447,9 @@ def hr_report_permissions_fingerprint():
         from_date=from_date.strftime('%Y-%m-%d') if from_date else '',
         to_date=to_date.strftime('%Y-%m-%d') if to_date else '',
         issue=issue,
+        range_error=range_error,
+        issue_summary=issue_summary,
+        match_tolerance_minutes=_DEPARTURE_MATCH_TOLERANCE_MINUTES,
         can_export=current_user.has_perm(HR_REPORTS_EXPORT),
     )
 
@@ -42639,6 +42517,284 @@ _DEPARTURE_ANALYSIS_APPROVAL_META = {
 }
 
 
+_PERMISSIONS_FINGERPRINT_ISSUE_META = {
+    'ok': ('مطابقة', 'success'),
+    'perm_no_fp': ('طلب مسار بدون بصمة', 'warning'),
+    'mismatch': ('عدم تطابق النوع', 'danger'),
+    'fp_no_perm': ('بصمة بدون طلب مسار', 'secondary'),
+}
+
+
+def _permissions_fingerprint_pair_score(clock_record: dict, system_record: dict):
+    """Return a deterministic one-to-one matching score for two movements.
+
+    Complete intervals are matched by both endpoints. If either source has an
+    incomplete interval, the departure/start time is used as a partial match.
+    The kind rank is evaluated before the completeness rank so a same-kind
+    partial movement is preferred to a different-kind movement at a similar
+    time. A different-kind exact match is still retained as a visible mismatch.
+    """
+    if (
+        clock_record.get('user_id') != system_record.get('user_id')
+        or clock_record.get('day') != system_record.get('day')
+    ):
+        return None
+
+    clock_start = clock_record.get('from_dt') or clock_record.get('clock_from_dt')
+    clock_end = clock_record.get('to_dt') or clock_record.get('clock_to_dt')
+    system_start = system_record.get('from_dt') or system_record.get('system_from_dt')
+    system_end = system_record.get('to_dt') or system_record.get('system_to_dt')
+    if not clock_start or not system_start:
+        return None
+
+    tolerance = timedelta(minutes=_DEPARTURE_MATCH_TOLERANCE_MINUTES)
+    same_kind = clock_record.get('kind') == system_record.get('kind')
+    kind_rank = 0 if same_kind else 1
+
+    if clock_end and system_end:
+        start_delta = abs(clock_start - system_start)
+        end_delta = abs(clock_end - system_end)
+        if start_delta <= tolerance and end_delta <= tolerance:
+            return (
+                (kind_rank, 0, int(start_delta.total_seconds() + end_delta.total_seconds())),
+                'exact',
+            )
+        return None
+
+    # An open C/E punch can still be reconciled to a Masar request by the
+    # actual departure time, while the missing return remains visible.
+    start_delta = abs(clock_start - system_start)
+    if start_delta <= tolerance:
+        return (
+            (kind_rank, 1, int(start_delta.total_seconds())),
+            'partial',
+        )
+    return None
+
+
+def _permissions_fingerprint_pair_records(clock_records, system_records) -> list[dict]:
+    """Pair clock movements and Masar requests once, without double-counting.
+
+    The result intentionally keeps unmatched records as rows. This makes the
+    audit useful in both directions: a request without a clock movement and a
+    clock movement without a request are equally visible.
+    """
+    clock_records = list(clock_records or [])
+    system_records = list(system_records or [])
+    candidates = []
+    for system_index, system_record in enumerate(system_records):
+        for clock_index, clock_record in enumerate(clock_records):
+            scored = _permissions_fingerprint_pair_score(clock_record, system_record)
+            if scored is None:
+                continue
+            score, match_mode = scored
+            candidates.append((score, system_index, clock_index, match_mode))
+
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    used_system = set()
+    used_clock = set()
+    pairs = []
+    for _score, system_index, clock_index, match_mode in candidates:
+        if system_index in used_system or clock_index in used_clock:
+            continue
+        system_record = system_records[system_index]
+        clock_record = clock_records[clock_index]
+        used_system.add(system_index)
+        used_clock.add(clock_index)
+        pairs.append({
+            'system': system_record,
+            'clock': clock_record,
+            'issue': 'ok' if system_record.get('kind') == clock_record.get('kind') else 'mismatch',
+            'match_mode': match_mode,
+        })
+
+    for system_index, system_record in enumerate(system_records):
+        if system_index not in used_system:
+            pairs.append({
+                'system': system_record,
+                'clock': None,
+                'issue': 'perm_no_fp',
+                'match_mode': None,
+            })
+    for clock_index, clock_record in enumerate(clock_records):
+        if clock_index not in used_clock:
+            pairs.append({
+                'system': None,
+                'clock': clock_record,
+                'issue': 'fp_no_perm',
+                'match_mode': None,
+            })
+
+    return sorted(
+        pairs,
+        key=lambda pair: (
+            (pair.get('system') or pair.get('clock') or {}).get('day') or '',
+            (pair.get('system') or pair.get('clock') or {}).get('user_id') or 0,
+            (
+                (pair.get('system') or {}).get('from_dt')
+                or (pair.get('clock') or {}).get('from_dt')
+                or (pair.get('system') or {}).get('to_dt')
+                or (pair.get('clock') or {}).get('to_dt')
+                or datetime.min
+            ),
+        ),
+        reverse=True,
+    )
+
+
+def _permissions_fingerprint_delta_text(system_start, system_end, clock_start, clock_end) -> str:
+    """Format clock-minus-Masar endpoint differences for a compact report cell."""
+    values = []
+    for label, clock_value, system_value in (
+        ('الخروج', clock_start, system_start),
+        ('العودة', clock_end, system_end),
+    ):
+        if not (clock_value and system_value):
+            continue
+        delta = int(round((clock_value - system_value).total_seconds() / 60))
+        if delta == 0:
+            values.append(f'{label}: مطابق')
+        else:
+            values.append(f'{label}: {delta:+d} د')
+    return '؛ '.join(values) or '—'
+
+
+def _permissions_fingerprint_view_rows(
+    pairs,
+    users_by_id,
+    loc_map,
+    permissions_by_id,
+) -> list[dict]:
+    """Add employee, source, approval, and comparison details to paired rows."""
+    rows = []
+    for pair in pairs or []:
+        system_record = pair.get('system') or {}
+        clock_record = pair.get('clock') or {}
+        source_record = system_record or clock_record
+        try:
+            user_id = int(source_record.get('user_id'))
+        except (TypeError, ValueError):
+            continue
+
+        user = (users_by_id or {}).get(user_id)
+        employee_file = getattr(user, 'employee_file', None) if user else None
+        permission_id = system_record.get('permission_id')
+        try:
+            permission_id = int(permission_id) if permission_id else None
+        except (TypeError, ValueError):
+            permission_id = None
+        permission = (permissions_by_id or {}).get(permission_id) if permission_id else None
+
+        clock_start = clock_record.get('from_dt') or clock_record.get('clock_from_dt')
+        clock_end = clock_record.get('to_dt') or clock_record.get('clock_to_dt')
+        system_start = system_record.get('from_dt') or system_record.get('system_from_dt')
+        system_end = system_record.get('to_dt') or system_record.get('system_to_dt')
+        clock_from_code = clock_record.get('clock_from_code') or ''
+        clock_to_code = clock_record.get('clock_to_code') or ''
+
+        issue = pair.get('issue') or 'fp_no_perm'
+        issue_label, issue_badge = _PERMISSIONS_FINGERPRINT_ISSUE_META.get(
+            issue,
+            (issue or 'غير محددة', 'secondary'),
+        )
+        if system_record:
+            approval_code = str(
+                system_record.get('approval_status')
+                or getattr(permission, 'status', None)
+                or 'SUBMITTED'
+            ).strip().upper()
+        else:
+            approval_code = 'FINGERPRINT_ONLY'
+        approval_label, approval_badge = _DEPARTURE_ANALYSIS_APPROVAL_META.get(
+            approval_code,
+            ('غير معروفة', 'secondary'),
+        )
+
+        system_kind = system_record.get('kind')
+        clock_kind = clock_record.get('kind')
+        system_kind_label = _departure_record_label(system_kind) if system_kind else '—'
+        clock_kind_label = _departure_record_label(clock_kind) if clock_kind else '—'
+        fingerprint_events = []
+        if clock_from_code:
+            fingerprint_events.append(_attendance_event_label(clock_from_code))
+        if clock_to_code:
+            fingerprint_events.append(_attendance_event_label(clock_to_code))
+        fingerprint_type = ' → '.join(fingerprint_events) if fingerprint_events else clock_kind_label
+
+        if issue == 'ok':
+            if pair.get('match_mode') == 'partial':
+                match_detail = 'مطابقة جزئية من وقت الخروج؛ وقت العودة غير مكتمل في أحد المصدرين.'
+            else:
+                match_detail = (
+                    f'مطابقة بين الساعة ومسار ضمن هامش ±{_DEPARTURE_MATCH_TOLERANCE_MINUTES} دقيقة.'
+                )
+        elif issue == 'mismatch':
+            match_detail = (
+                f'الوقت متقارب، لكن النوع مختلف: مسار ({system_kind_label})، '
+                f'الساعة ({clock_kind_label}).'
+            )
+        elif issue == 'perm_no_fp':
+            match_detail = (
+                f'لا توجد بصمة مغادرة/عودة مطابقة ضمن هامش ±{_DEPARTURE_MATCH_TOLERANCE_MINUTES} دقيقة.'
+            )
+        else:
+            match_detail = (
+                f'لا يوجد طلب مغادرة مسجل في مسار ضمن هامش ±{_DEPARTURE_MATCH_TOLERANCE_MINUTES} دقيقة.'
+            )
+
+        decision_user = getattr(permission, 'decided_by', None) if permission else None
+        if decision_user is None and permission and getattr(permission, 'decided_by_id', None):
+            decision_user = (users_by_id or {}).get(int(permission.decided_by_id))
+
+        rows.append({
+            'row_kind': 'MATCHED' if system_record and clock_record else ('MASAR_ONLY' if system_record else 'CLOCK_ONLY'),
+            'day': source_record.get('day') or '',
+            'user_id': user_id,
+            'employee_no': getattr(employee_file, 'employee_no', '') if employee_file else '',
+            'name': _departure_analysis_user_name(user),
+            'work_location': loc_map.get(getattr(employee_file, 'work_location_lookup_id', None), '') if employee_file else '',
+            'kind': system_kind or clock_kind or 'PRIVATE',
+            'kind_label': system_kind_label if system_record else clock_kind_label,
+            'masar_type': (
+                system_record.get('permission_name')
+                or system_kind_label
+                if system_record else '—'
+            ),
+            'fingerprint_type': fingerprint_type,
+            'permission_type_id': system_record.get('permission_type_id'),
+            'permission_id': permission_id,
+            'masar_range': _departure_time_range_label(system_start, system_end) if system_record else '—',
+            'fingerprint_range': _departure_time_range_label(clock_start, clock_end) if clock_record else '—',
+            'from_time': system_start.strftime('%H:%M') if system_start else '',
+            'to_time': system_end.strftime('%H:%M') if system_end else '',
+            'fp_from_dt': clock_start,
+            'fp_from_type': clock_from_code,
+            'fp_to_dt': clock_end,
+            'fp_to_type': clock_to_code,
+            'masar_from_dt': system_start,
+            'masar_to_dt': system_end,
+            'clock_range': _departure_time_range_label(clock_start, clock_end) if clock_record else '—',
+            'system_range': _departure_time_range_label(system_start, system_end) if system_record else '—',
+            'delta_text': _permissions_fingerprint_delta_text(
+                system_start,
+                system_end,
+                clock_start,
+                clock_end,
+            ),
+            'issue': issue,
+            'issue_label': issue_label,
+            'issue_badge': issue_badge,
+            'match_detail': match_detail,
+            'match_mode': pair.get('match_mode') or '',
+            'approval_code': approval_code,
+            'approval_label': approval_label,
+            'approval_badge': approval_badge,
+            'approver_name': _departure_analysis_user_name(decision_user) if decision_user else '',
+            'note': getattr(permission, 'note', None) if permission else '',
+        })
+    return rows
+
+
 def _departure_analysis_user_name(user) -> str:
     """Return the employee-facing name used by the departure analysis report."""
     if not user:
@@ -52275,6 +52431,19 @@ def _portal_admin_hr_report_shortcut_definitions():
             "desc": "كشف موحّد للحضور والإجازات والعمل عن بُعد وحالات الدوام بلا بصمة.",
             "icon": "bi-clipboard2-data",
             "endpoint": "portal.hr_report_administrative_affairs_daily",
+            "permissions": (
+                HR_REPORTS_VIEW,
+                HR_ATT_CREATE,
+                HR_MASTERDATA_MANAGE,
+                HR_REQUESTS_VIEW_ALL,
+                HR_REQUESTS_APPROVE,
+            ),
+        },
+        {
+            "title": "تقرير المغادرات مع البصمة",
+            "desc": "مطابقة طلبات المغادرة في مسار مع حركات المغادرة والعودة المسجلة على ساعة الدوام.",
+            "icon": "bi-fingerprint",
+            "endpoint": "portal.hr_report_permissions_fingerprint",
             "permissions": (
                 HR_REPORTS_VIEW,
                 HR_ATT_CREATE,

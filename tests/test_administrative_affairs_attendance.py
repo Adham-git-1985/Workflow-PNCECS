@@ -20,6 +20,8 @@ from models import (
     HRLeaveRequest,
     HRLeaveType,
     HRLookupItem,
+    HRPermissionRequest,
+    HRPermissionType,
     HROfficialMission,
     HROfficialOccasion,
     HRRequestApprovalStep,
@@ -39,6 +41,7 @@ from portal import portal_bp
 from portal.routes import (
     ATTENDANCE_AUTO_LEAVE_SOURCE,
     ATTENDANCE_RECONCILIATION_LEAVE_SOURCE,
+    HR_REPORTS_VIEW,
     _administrative_affairs_daily_rows,
     _attach_manual_attendance_flags,
     _attendance_edit_hr_approver_user_ids,
@@ -61,6 +64,7 @@ from portal.routes import (
     hr_leave_cancel_by_hr,
     hr_leaves_admin_edit,
     hr_leave_request_edit,
+    hr_report_permissions_fingerprint,
 )
 from services.hr_request_workflow import (
     KIND_LEAVE,
@@ -1913,6 +1917,77 @@ class AdministrativeAffairsAttendanceTests(unittest.TestCase):
         self.assertEqual(shortcut["icon"], "bi-arrow-repeat")
         self.assertIn("HR_ATTENDANCE_CREATE", shortcut["permissions"])
 
+    def test_permissions_fingerprint_route_renders_matched_sources_and_print_view(self):
+        viewer = self._user(
+            "fingerprint-viewer@example.test",
+            "مراجع البصمة",
+            "HR",
+            employee_file=False,
+        )
+        employee = self._user(
+            "fingerprint-employee@example.test",
+            "موظف المطابقة",
+            employee_no="E-7",
+        )
+        permission_type = HRPermissionType(
+            code="PRIVATE",
+            name_ar="مغادرة شخصية",
+            counts_as_work=False,
+            is_active=True,
+        )
+        db.session.add_all((
+            permission_type,
+            UserPermission(
+                user_id=viewer.id,
+                key=HR_REPORTS_VIEW,
+                is_allowed=True,
+            ),
+        ))
+        db.session.flush()
+        db.session.add_all((
+            HRPermissionRequest(
+                user_id=employee.id,
+                permission_type_id=permission_type.id,
+                day="2026-09-01",
+                from_time="10:00",
+                to_time="11:00",
+                status="APPROVED",
+                note="طلب اختبار",
+            ),
+            AttendanceEvent(
+                user_id=employee.id,
+                event_dt=datetime(2026, 9, 1, 10, 5),
+                event_type="C",
+            ),
+            AttendanceEvent(
+                user_id=employee.id,
+                event_dt=datetime(2026, 9, 1, 11, 4),
+                event_type="D",
+            ),
+        ))
+        db.session.commit()
+
+        with self.app.test_request_context(
+            "/portal/hr/reports/attendance/permissions-fingerprint"
+            "?from_date=2026-09-01&to_date=2026-09-01&print=1",
+        ):
+            login_user(viewer)
+            with patch("portal.routes.render_template", return_value="rendered") as render:
+                response = hr_report_permissions_fingerprint()
+            logout_user()
+
+        self.assertEqual(response, "rendered")
+        self.assertEqual(
+            render.call_args.args[0],
+            "portal/hr/print/reports_permissions_fingerprint.html",
+        )
+        rendered_rows = render.call_args.kwargs["rows"]
+        self.assertEqual(len(rendered_rows), 1)
+        self.assertEqual(rendered_rows[0]["issue"], "ok")
+        self.assertEqual(rendered_rows[0]["masar_range"], "من 10:00 إلى 11:00")
+        self.assertEqual(rendered_rows[0]["fingerprint_range"], "من 10:05 إلى 11:04")
+        self.assertIn("الخروج: +5 د", rendered_rows[0]["delta_text"])
+
     def test_report_shortcuts_include_leave_balances_and_deductions_log(self):
         shortcuts = {
             item["title"]: item
@@ -1929,6 +2004,25 @@ class AdministrativeAffairsAttendanceTests(unittest.TestCase):
             deductions["permissions"],
             ("HR_ATTENDANCE_DEDUCTIONS_MANAGE",),
         )
+
+    def test_report_shortcuts_include_permissions_fingerprint_matching(self):
+        shortcuts = {
+            item["title"]: item
+            for item in _portal_admin_hr_report_shortcut_definitions()
+        }
+
+        matching = shortcuts["تقرير المغادرات مع البصمة"]
+        self.assertEqual(matching["endpoint"], "portal.hr_report_permissions_fingerprint")
+        self.assertEqual(matching["icon"], "bi-fingerprint")
+        self.assertIn("HR_REPORTS_VIEW", matching["permissions"])
+
+    def test_permissions_fingerprint_templates_compile(self):
+        for template_name in (
+            "portal/hr/reports_permissions_fingerprint.html",
+            "portal/hr/print/reports_permissions_fingerprint.html",
+        ):
+            with self.subTest(template=template_name):
+                self.app.jinja_env.get_template(template_name)
 
 if __name__ == "__main__":
     unittest.main()
