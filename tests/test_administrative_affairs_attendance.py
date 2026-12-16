@@ -51,6 +51,7 @@ from portal.routes import (
     _leave_used_days,
     _manual_attendance_event_rows_for_report,
     _hr_absence_board_rows,
+    _portal_admin_hr_report_shortcut_definitions,
     _process_unrecorded_office_attendance,
     _rollback_attendance_auto_annual_leaves,
     hr_approval_leave,
@@ -1900,6 +1901,34 @@ class AdministrativeAffairsAttendanceTests(unittest.TestCase):
         self.assertIn("كشف الدوام اليومي", print_view)
         for column in ("التاريخ", "الموظف", "الحالة", "الدخول", "الخروج", "الساعات"):
             self.assertIn(column, print_view)
+
+    def test_report_shortcuts_include_absence_matching(self):
+        shortcut = next(
+            item
+            for item in _portal_admin_hr_report_shortcut_definitions()
+            if item["title"] == "مطابقة الغياب"
+        )
+
+        self.assertEqual(shortcut["endpoint"], "portal.hr_report_administrative_affairs_daily")
+        self.assertEqual(shortcut["icon"], "bi-arrow-repeat")
+        self.assertIn("HR_ATTENDANCE_CREATE", shortcut["permissions"])
+
+    def test_report_shortcuts_include_leave_balances_and_deductions_log(self):
+        shortcuts = {
+            item["title"]: item
+            for item in _portal_admin_hr_report_shortcut_definitions()
+        }
+
+        balances = shortcuts["تعبئة وتعديل أرصدة الإجازات"]
+        self.assertEqual(balances["endpoint"], "portal.hr_leave_balances")
+
+        deductions = shortcuts["سجل الخصومات"]
+        self.assertEqual(deductions["endpoint"], "portal.hr_deductions_log")
+        self.assertEqual(deductions["icon"], "bi-journal-text")
+        self.assertEqual(
+            deductions["permissions"],
+            ("HR_ATTENDANCE_DEDUCTIONS_MANAGE",),
+        )
 
 if __name__ == "__main__":
     unittest.main()

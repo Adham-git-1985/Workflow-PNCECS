@@ -52237,6 +52237,13 @@ def _portal_admin_hr_report_shortcut_definitions():
             ),
         },
         {
+            "title": "سجل الخصومات",
+            "desc": "عرض ومراجعة سجل الخصومات الشهرية وحالاتها حسب الصلاحيات.",
+            "icon": "bi-journal-text",
+            "endpoint": "portal.hr_deductions_log",
+            "permissions": (HR_ATTENDANCE_DEDUCTIONS_MANAGE,),
+        },
+        {
             "title": "كشف الدوام اليومي",
             "desc": "كشف الدوام اليومي حسب الموقع والهيكل التنظيمي والشهر.",
             "icon": "bi-calendar-day",
@@ -52267,6 +52274,19 @@ def _portal_admin_hr_report_shortcut_definitions():
             "title": "تقرير الشؤون الإدارية الموحّد",
             "desc": "كشف موحّد للحضور والإجازات والعمل عن بُعد وحالات الدوام بلا بصمة.",
             "icon": "bi-clipboard2-data",
+            "endpoint": "portal.hr_report_administrative_affairs_daily",
+            "permissions": (
+                HR_REPORTS_VIEW,
+                HR_ATT_CREATE,
+                HR_MASTERDATA_MANAGE,
+                HR_REQUESTS_VIEW_ALL,
+                HR_REQUESTS_APPROVE,
+            ),
+        },
+        {
+            "title": "مطابقة الغياب",
+            "desc": "مراجعة أيام الدوام المكتبي بلا بصمة وتنفيذ مطابقة الإجازة بعد اعتماد الشؤون الإدارية.",
+            "icon": "bi-arrow-repeat",
             "endpoint": "portal.hr_report_administrative_affairs_daily",
             "permissions": (
                 HR_REPORTS_VIEW,
