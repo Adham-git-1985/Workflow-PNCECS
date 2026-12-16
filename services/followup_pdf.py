@@ -332,7 +332,7 @@ def _attachments_story(names, styles: dict):
         return []
     story = [
         _paragraph("الملفات الداعمة", styles["heading"]),
-        _paragraph("أُدرجت أسماء المرفقات هنا، وتُضمّن الملفات نفسها داخل نسخة Word.", styles["body"]),
+        _paragraph("أُدرجت أسماء المرفقات هنا، وتُضمّن الملفات نفسها داخل نسختي Word وPDF.", styles["body"]),
     ]
     story.extend(_paragraph(f"- {name}", styles["body"]) for name in names)
     return [KeepTogether(story)]
@@ -482,6 +482,42 @@ def _apply_letterhead(pdf_bytes: bytes, letterhead_path: str | Path | None) -> b
         return pdf_bytes
 
 
+def _embed_pdf_attachments(pdf_bytes: bytes, attachments_by_report: dict | None) -> bytes:
+    """Attach the supporting files to the PDF package for direct opening."""
+    attachments = attachments_by_report or {}
+    if not any(attachments.values()):
+        return pdf_bytes
+    try:
+        import fitz
+
+        document = fitz.open(stream=pdf_bytes, filetype="pdf")
+        used_names: set[str] = set()
+        try:
+            for report_id, files in attachments.items():
+                for original_name, path in files or []:
+                    source_path = Path(path)
+                    if not source_path.is_file():
+                        continue
+                    name = Path(str(original_name or source_path.name)).name or source_path.name
+                    attachment_name = name
+                    if attachment_name.casefold() in used_names:
+                        attachment_name = f"report-{report_id}-{name}"
+                    used_names.add(attachment_name.casefold())
+                    document.embfile_add(
+                        attachment_name,
+                        source_path.read_bytes(),
+                        filename=name,
+                        ufilename=name,
+                        desc="مرفق داعم لتقرير الإنجاز",
+                    )
+            return document.tobytes(garbage=4, deflate=True)
+        finally:
+            document.close()
+    except Exception:
+        logger.exception("Failed to embed followup PDF attachments")
+        return pdf_bytes
+
+
 def build_followups_bundle_pdf(
     reports,
     *,
@@ -489,6 +525,7 @@ def build_followups_bundle_pdf(
     title: str = "تقرير الإنجاز الموحّد",
     letterhead_path: str | Path | None = None,
     attachment_names_by_report: dict | None = None,
+    embedded_attachments_by_report: dict | None = None,
     operational_sections_by_report: dict | None = None,
 ) -> bytes:
     """Build a paginated Arabic PDF containing one separated section per employee."""
@@ -536,4 +573,5 @@ def build_followups_bundle_pdf(
         onFirstPage=lambda canvas, doc: _draw_footer(canvas, doc, font_regular),
         onLaterPages=lambda canvas, doc: _draw_footer(canvas, doc, font_regular),
     )
-    return _apply_letterhead(stream.getvalue(), letterhead_path)
+    pdf_bytes = _apply_letterhead(stream.getvalue(), letterhead_path)
+    return _embed_pdf_attachments(pdf_bytes, embedded_attachments_by_report)

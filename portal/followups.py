@@ -3488,6 +3488,9 @@ def followups_export_pdf(report_id: int):
                     if attachment.kind == "SUPPORTING"
                 ],
             },
+            embedded_attachments_by_report={
+                int(report.id): _followup_attachment_files(report, supporting_only=True),
+            },
             operational_sections_by_report={
                 int(report.id): build_followup_operational_sections(report),
             },
@@ -3580,6 +3583,10 @@ def followups_export_consolidated_pdf():
                     for attachment in (report.attachments or [])
                     if attachment.kind == "SUPPORTING"
                 ]
+                for report in reports
+            },
+            embedded_attachments_by_report={
+                int(report.id): _followup_attachment_files(report, supporting_only=True)
                 for report in reports
             },
             operational_sections_by_report=operational_sections_by_report,

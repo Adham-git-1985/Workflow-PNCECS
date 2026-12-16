@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from services.followup_assistant import build_followup_analysis
 from services.followup_docx import build_followup_docx, extract_docx_report_items
+from services.followup_pdf import build_followups_bundle_pdf
 from services.meeting_service import validate_embedded_attachments
 
 
@@ -313,10 +314,22 @@ class FollowupServicesTests(unittest.TestCase):
                 report,
                 embedded_attachments=[("evidence.txt", attachment)],
             )
+            import fitz
+            pdf_bytes = build_followups_bundle_pdf(
+                [report],
+                attachment_names_by_report={1: ["evidence.txt"]},
+                embedded_attachments_by_report={1: [("evidence.txt", attachment)]},
+            )
 
         validate_embedded_attachments(document_bytes, 1)
         document = Document(BytesIO(document_bytes))
         self.assertIn("evidence.txt", " ".join(paragraph.text for paragraph in document.paragraphs))
+
+        pdf = fitz.open(stream=pdf_bytes, filetype="pdf")
+        try:
+            self.assertIn("evidence.txt", pdf.embfile_names())
+        finally:
+            pdf.close()
 
 
 if __name__ == "__main__":
