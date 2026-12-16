@@ -46,7 +46,7 @@
           <td>{{ row.early_minutes }} د / {{ '%.2f'|format(row.early_hours) }} س</td>
           <td class="fw-bold">{{ '%.2f'|format(row.deducted_days) }}</td><td>{{ '%.2f'|format(row.threshold_hours) }}</td>
           <td>{{ '%.2f'|format(row.excess_hours) }} س</td><td>{{ row.carry_departures }} د</td><td>{{ row.carry_late }} د</td><td>{{ row.carry_early }} د</td>
-          <td>{{ row.status_label }}</td><td>{{ row.actor or '—' }}</td>
+          <td>{% if row.item_reversed %}<span class="badge text-bg-secondary">معكوس للموظف</span>{% else %}{{ row.status_label }}{% endif %}</td><td>{{ row.actor or '—' }}</td>
         </tr>
       {% else %}<tr><td colspan="15" class="text-center text-muted py-4">لا توجد بيانات مطابقة.</td></tr>{% endfor %}
       </tbody>

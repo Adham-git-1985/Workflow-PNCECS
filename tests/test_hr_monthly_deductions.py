@@ -65,11 +65,13 @@ from portal.routes import (
     hr_deduction_approve,
     hr_deduction_refresh,
     hr_deduction_reverse,
+    hr_deduction_item_reverse,
     hr_deductions_run,
     hr_leave_balances,
 )
 from portal import portal_bp
 from migrations.versions import h9i0j1k2l3m4_add_hr_deduction_details_and_reversal as deduction_migration
+from migrations.versions import zzi9e0f1a2b3_add_employee_deduction_reversal as item_reversal_migration
 from migrations.versions import z4a5b6c7d8e9_add_leave_balance_renewal_policy as renewal_policy_migration
 from migrations.versions import z5a6b7c8d9e0_add_leave_rollover_decisions as rollover_decision_migration
 from migrations.versions import z7a8b9c0d1e2_add_leave_rollover_extensions as rollover_extension_migration
@@ -1262,6 +1264,128 @@ class MonthlyAttendanceDeductionTests(unittest.TestCase):
             0.0,
         )
 
+    def test_reverse_action_can_target_one_employee_without_reversing_the_run(self):
+        second_user = User(
+            email="deduction-second-employee@example.test",
+            name="Second Deduction Employee",
+            password_hash="not-used",
+            role="EMPLOYEE",
+        )
+        admin = User(
+            email="partial-reversal-admin@example.test",
+            name="Partial Reversal Admin",
+            password_hash="not-used",
+            role="SUPER_ADMIN",
+        )
+        leave_type = HRLeaveType(
+            code="ANNUAL",
+            name_ar="إجازة سنوية",
+            deduct_from_balance=True,
+            is_active=True,
+        )
+        db.session.add_all((second_user, admin, leave_type))
+        db.session.flush()
+        db.session.add_all((
+            HRLeaveBalance(
+                user_id=self.user.id,
+                leave_type_id=leave_type.id,
+                year=2026,
+                total_days=10,
+            ),
+            HRLeaveBalance(
+                user_id=second_user.id,
+                leave_type_id=leave_type.id,
+                year=2026,
+                total_days=10,
+            ),
+        ))
+        run = HRAttendanceDeductionRun(year=2026, month=3, status="FINAL")
+        db.session.add(run)
+        db.session.flush()
+        first_item = HRAttendanceDeductionItem(
+            run_id=run.id,
+            user_id=self.user.id,
+            deduction_leave_type_id=leave_type.id,
+            leave_deduction_days=2.0,
+            salary_deduction_days=1.0,
+            amount=1.0,
+            chargeable_minutes=780,
+        )
+        second_item = HRAttendanceDeductionItem(
+            run_id=run.id,
+            user_id=second_user.id,
+            deduction_leave_type_id=leave_type.id,
+            leave_deduction_days=1.0,
+            salary_deduction_days=0.0,
+            chargeable_minutes=390,
+        )
+        db.session.add_all((first_item, second_item))
+        db.session.commit()
+
+        with self.app.test_request_context(
+            f"/portal/hr/deductions/{run.id}/items/{first_item.id}/reverse",
+            method="POST",
+            data={"reversal_note": "إجازة معتمدة للموظف الأول"},
+        ):
+            login_user(admin)
+            response = hr_deduction_item_reverse(run.id, first_item.id)
+            logout_user()
+
+        self.assertEqual(response.status_code, 302)
+        db.session.expire_all()
+        original_run = db.session.get(HRAttendanceDeductionRun, run.id)
+        reversed_item = db.session.get(HRAttendanceDeductionItem, first_item.id)
+        remaining_item = db.session.get(HRAttendanceDeductionItem, second_item.id)
+        self.assertEqual(original_run.status, "FINAL")
+        self.assertIsNotNone(reversed_item.reversed_at)
+        self.assertEqual(reversed_item.reversal_note, "إجازة معتمدة للموظف الأول")
+        self.assertIsNone(remaining_item.reversed_at)
+        self.assertEqual(
+            _leave_used_days_as_of(self.user.id, leave_type.id, 2026, date(2026, 12, 31)),
+            0.0,
+        )
+        self.assertEqual(
+            _leave_used_days_as_of(second_user.id, leave_type.id, 2026, date(2026, 12, 31)),
+            1.0,
+        )
+        item_reversal_runs = HRAttendanceDeductionRun.query.filter_by(
+            reversal_of_run_id=run.id,
+            operation_type="ITEM_REVERSAL",
+        ).all()
+        self.assertEqual(len(item_reversal_runs), 1)
+        self.assertEqual(len(item_reversal_runs[0].items), 1)
+        self.assertEqual(item_reversal_runs[0].items[0].user_id, self.user.id)
+        self.assertEqual(item_reversal_runs[0].items[0].leave_deduction_days, -2.0)
+
+        # Reversing the remaining cycle must not create a second reversal for
+        # the employee that was already reversed individually.
+        with self.app.test_request_context(
+            f"/portal/hr/deductions/{run.id}/reverse",
+            method="POST",
+            data={"reversal_note": "تصحيح شامل لباقي الدورة"},
+        ):
+            login_user(admin)
+            response = hr_deduction_reverse(run.id)
+            logout_user()
+
+        self.assertEqual(response.status_code, 302)
+        db.session.expire_all()
+        original_run = db.session.get(HRAttendanceDeductionRun, run.id)
+        self.assertEqual(original_run.status, "REVERSED")
+        full_reversal_runs = HRAttendanceDeductionRun.query.filter_by(
+            reversal_of_run_id=run.id,
+            operation_type="REVERSAL",
+        ).all()
+        self.assertEqual(len(full_reversal_runs), 1)
+        self.assertEqual(
+            {row.user_id for row in full_reversal_runs[0].items},
+            {second_user.id},
+        )
+        self.assertEqual(
+            _leave_used_days_as_of(second_user.id, leave_type.id, 2026, date(2026, 12, 31)),
+            0.0,
+        )
+
     def test_balance_correction_action_records_audited_adjustment(self):
         admin = User(
             email="balance-admin@example.test",
@@ -2378,6 +2502,41 @@ class MonthlyAttendanceDeductionTests(unittest.TestCase):
 
 
 class MonthlyDeductionMigrationTests(unittest.TestCase):
+    def test_employee_reversal_upgrade_is_idempotent(self):
+        engine = sa.create_engine("sqlite:///:memory:")
+        metadata = sa.MetaData()
+        sa.Table("users", metadata, sa.Column("id", sa.Integer, primary_key=True))
+        sa.Table(
+            "hr_att_deduction_item",
+            metadata,
+            sa.Column("id", sa.Integer, primary_key=True),
+            sa.Column("details_json", sa.Text),
+        )
+        metadata.create_all(engine)
+
+        with engine.begin() as connection:
+            operations = Operations(MigrationContext.configure(connection))
+            original_operations = item_reversal_migration.op
+            item_reversal_migration.op = operations
+            try:
+                item_reversal_migration.upgrade()
+                item_reversal_migration.upgrade()
+            finally:
+                item_reversal_migration.op = original_operations
+
+            inspector = sa.inspect(connection)
+            columns = {
+                column["name"]
+                for column in inspector.get_columns("hr_att_deduction_item")
+            }
+            self.assertTrue({"reversed_at", "reversed_by_id", "reversal_note"}.issubset(columns))
+            indexes = {
+                index["name"]
+                for index in inspector.get_indexes("hr_att_deduction_item")
+            }
+            self.assertIn("ix_hr_att_deduction_item_reversed_at", indexes)
+            self.assertIn("ix_hr_att_deduction_item_reversed_by_id", indexes)
+
     def test_upgrade_is_safe_after_runtime_schema_creation(self):
         engine = sa.create_engine("sqlite:///:memory:")
         metadata = sa.MetaData()

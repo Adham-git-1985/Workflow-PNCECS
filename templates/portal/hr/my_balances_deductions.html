@@ -66,7 +66,7 @@
     {% set total_source_minutes = summary.get('selected_source_minutes') %}
     {% if total_source_minutes is none %}{% set total_source_minutes = (summary.get('attendance_chargeable_minutes') or 0) + (summary.get('permission_chargeable_minutes') or 0) %}{% endif %}
     {% if total_source_minutes == 0 and not summary and not source_summary %}{% set total_source_minutes = item.chargeable_minutes or 0 %}{% endif %}
-    {% set reversed = (item.run.status or '')|upper == 'REVERSED' %}
+    {% set reversed = (item.run.status or '')|upper == 'REVERSED' or item.reversed_at is not none %}
     <div class="border rounded-3 p-3 mb-3 {{ 'bg-light' if reversed else '' }}">
       <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
         <div>
@@ -110,7 +110,7 @@
             <tr class="{% if (departure.deduction_minutes or 0) %}table-danger{% endif %}"><td>{{ departure.day }}</td><td>{{ departure.permission_name or departure.kind_label }}</td><td>{{ departure.source_label }}</td><td>{{ departure.from_time or '—' }} - {{ departure.to_time or '—' }}</td><td>{{ departure.minutes or 0 }} د</td><td>{{ departure.eligible_minutes or departure.chargeable_minutes or 0 }} د</td><td>{{ departure.allowance_minutes or 0 }} د</td><td class="text-danger fw-bold">{% if departure.deduction_minutes is defined %}{{ departure.deduction_minutes or 0 }} د / {{ "%.2f"|format((departure.deduction_minutes or 0) / 60) }} س{% else %}—{% endif %}</td><td>{% if departure.excluded %}<span class="badge text-bg-info">{{ departure.exclusion_label }}</span>{% elif departure.deduction_minutes is defined and departure.deduction_minutes %}<span class="badge text-bg-danger">دخل في الخصم</span>{% else %}غير داخل في الخصم{% endif %}</td></tr>
           {% else %}<tr><td colspan="9" class="text-center text-muted">لا توجد مغادرات في هذا الشهر.</td></tr>{% endfor %}
         </tbody></table></div>
-        {% if reversed %}<div class="alert alert-secondary small mt-3 mb-0"><strong>سبب العكس:</strong> {{ item.run.reversal_note or '—' }}{% if item.run.reversed_at %} — {{ item.run.reversed_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}</div>{% endif %}
+        {% if reversed %}<div class="alert alert-secondary small mt-3 mb-0"><strong>سبب العكس:</strong> {{ item.reversal_note or item.run.reversal_note or '—' }}{% if item.reversed_at %} — {{ item.reversed_at.strftime('%Y-%m-%d %H:%M') }}{% elif item.run.reversed_at %} — {{ item.run.reversed_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}</div>{% endif %}
       </div>
     </div>
   {% else %}

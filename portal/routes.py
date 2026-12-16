@@ -16949,6 +16949,7 @@ def _attendance_analysis_deduction_report_context(start_day):
         items = (
             HRAttendanceDeductionItem.query
             .filter(HRAttendanceDeductionItem.run_id.in_([int(run.id) for run in runs]))
+            .filter(HRAttendanceDeductionItem.reversed_at.is_(None))
             .all()
         )
     except Exception:
@@ -17050,6 +17051,7 @@ def _attendance_analysis_deduction_item_for_user(user, start_day, *, context=Non
     items = (
         HRAttendanceDeductionItem.query
         .filter(HRAttendanceDeductionItem.run_id.in_([int(run.id) for run in runs]))
+        .filter(HRAttendanceDeductionItem.reversed_at.is_(None))
         .all()
     )
     items_by_run = defaultdict(list)
@@ -22235,6 +22237,7 @@ def hr_deductions_run():
                 HRAttendanceDeductionRun.month == month,
                 HRAttendanceDeductionRun.status.in_(('DRAFT', 'FINAL')),
                 HRAttendanceDeductionItem.user_id.in_(selected_ids),
+                HRAttendanceDeductionItem.reversed_at.is_(None),
             )
             .first()
         )
@@ -22355,6 +22358,8 @@ def hr_deductions_view(run_id: int):
         selected_sources = _leave_deduction_sources(snapshot.get('selected_sources')) or ['DEPARTURES']
         changed = False
         for item in visible_items:
+            if getattr(item, 'reversed_at', None) is not None:
+                continue
             try:
                 previous = json.loads(item.details_json or '{}')
             except (TypeError, ValueError, json.JSONDecodeError):
@@ -23030,6 +23035,7 @@ def hr_deduction_approve(run_id: int):
         .filter(HRAttendanceDeductionRun.year == run.year)
         .filter(HRAttendanceDeductionRun.month == run.month)
         .filter(HRAttendanceDeductionItem.user_id.in_(user_ids))
+        .filter(HRAttendanceDeductionItem.reversed_at.is_(None))
         .first()
     )
     if duplicate:
@@ -23314,6 +23320,12 @@ def hr_deduction_approve(run_id: int):
 @_perm(HR_ATTENDANCE_DEDUCTIONS_MANAGE)
 def hr_deduction_reverse(run_id: int):
     run = HRAttendanceDeductionRun.query.get_or_404(run_id)
+    requested_item_id = (request.form.get('item_id') or '').strip()
+    if requested_item_id.isdigit():
+        # Keep the original endpoint compatible with integrations that post
+        # the selected employee as a form field, while the page uses the
+        # explicit item endpoint below.
+        return hr_deduction_item_reverse(run_id, int(requested_item_id))
     if (run.status or '').upper() != 'FINAL':
         flash('يمكن عكس عملية خصم معتمدة فقط.', 'warning')
         return redirect(url_for('portal.hr_deductions_view', run_id=run.id))
@@ -23322,6 +23334,16 @@ def hr_deduction_reverse(run_id: int):
     if not reversal_note:
         flash('سبب عكس الخصم مطلوب لحفظ أثر التدقيق.', 'danger')
         return redirect(url_for('portal.hr_deductions_view', run_id=run.id))
+
+    active_original_items = [
+        item for item in run.items
+        if getattr(item, 'reversed_at', None) is None
+    ]
+    if not active_original_items:
+        flash('تم عكس جميع بنود هذه الدورة مسبقاً.', 'info')
+        return redirect(url_for('portal.hr_deductions_view', run_id=run.id))
+
+    reversal_at = datetime.utcnow()
 
     # Keep a separate, immutable-looking reversal movement for the audit
     # trail.  The original run is marked REVERSED, which restores its balance
@@ -23338,14 +23360,14 @@ def hr_deduction_reverse(run_id: int):
         carry_early=bool(run.carry_early),
         note=f'حركة عكسية للخصم #{run.id}: {reversal_note}',
         created_by_id=current_user.id,
-        reversed_at=datetime.utcnow(),
+        reversed_at=reversal_at,
         reversed_by_id=current_user.id,
         reversal_note=reversal_note,
         config_snapshot_json=run.config_snapshot_json,
     )
     db.session.add(reversal_run)
     db.session.flush()
-    for original_item in list(run.items):
+    for original_item in active_original_items:
         try:
             original_details = json.loads(original_item.details_json or '{}')
         except (TypeError, ValueError, json.JSONDecodeError):
@@ -23353,9 +23375,13 @@ def hr_deduction_reverse(run_id: int):
         original_details['reversal'] = {
             'reversal_of_run_id': run.id,
             'reason': reversal_note,
-            'at': datetime.utcnow().isoformat(timespec='seconds'),
+            'at': reversal_at.isoformat(timespec='seconds'),
             'by_user_id': current_user.id,
         }
+        original_item.reversed_at = reversal_at
+        original_item.reversed_by_id = current_user.id
+        original_item.reversal_note = reversal_note
+        original_item.details_json = json.dumps(original_details, ensure_ascii=False)
         db.session.add(HRAttendanceDeductionItem(
             run_id=reversal_run.id,
             user_id=original_item.user_id,
@@ -23383,7 +23409,7 @@ def hr_deduction_reverse(run_id: int):
         ))
 
     run.status = 'REVERSED'
-    run.reversed_at = datetime.utcnow()
+    run.reversed_at = reversal_at
     run.reversed_by_id = current_user.id
     run.reversal_note = reversal_note
     _portal_audit(
@@ -23392,7 +23418,7 @@ def hr_deduction_reverse(run_id: int):
         target_type='HR_ATT_DEDUCTION_RUN',
         target_id=run.id,
     )
-    deduction_user_ids = [item.user_id for item in run.items if item.user_id]
+    deduction_user_ids = [item.user_id for item in active_original_items if item.user_id]
     _portal_notify(
         deduction_user_ids,
         f'تم عكس خصومات الدوام لشهر {run.month:02d}/{run.year} وإعادة أثرها إلى الرصيد.',
@@ -23403,6 +23429,132 @@ def hr_deduction_reverse(run_id: int):
     )
     db.session.commit()
     flash('تم عكس العملية. أُعيدت أيام الإجازة وأُلغي أثر خصم الراتب تلقائياً.', 'success')
+    return redirect(url_for('portal.hr_deductions_view', run_id=run.id))
+
+
+@portal_bp.route('/hr/deductions/<int:run_id>/items/<int:item_id>/reverse', methods=['POST'])
+@login_required
+@_perm(HR_ATTENDANCE_DEDUCTIONS_MANAGE)
+def hr_deduction_item_reverse(run_id: int, item_id: int):
+    """Reverse one employee's finalized deduction item within a run."""
+    run = HRAttendanceDeductionRun.query.get_or_404(run_id)
+    item = HRAttendanceDeductionItem.query.filter_by(
+        id=item_id,
+        run_id=run.id,
+    ).first_or_404()
+    if (run.status or '').upper() != 'FINAL':
+        flash('يمكن عكس بند موظف من دورة معتمدة فقط.', 'warning')
+        return redirect(url_for('portal.hr_deductions_view', run_id=run.id))
+    if getattr(item, 'reversed_at', None) is not None:
+        flash('تم عكس خصم هذا الموظف مسبقاً.', 'info')
+        return redirect(url_for('portal.hr_deductions_view', run_id=run.id))
+
+    reversal_note = (request.form.get('reversal_note') or '').strip()
+    if not reversal_note:
+        flash('سبب عكس خصم الموظف مطلوب لحفظ أثر التدقيق.', 'danger')
+        return redirect(url_for('portal.hr_deductions_view', run_id=run.id))
+
+    reversal_at = datetime.utcnow()
+    employee_name = (
+        getattr(item.user, 'full_name', None)
+        or getattr(item.user, 'name', None)
+        or getattr(item.user, 'email', None)
+        or f'الموظف #{item.user_id}'
+    )
+    reversal_run = HRAttendanceDeductionRun(
+        year=run.year,
+        month=run.month,
+        status='REVERSED',
+        execution_mode='ADJUSTMENT',
+        operation_type='ITEM_REVERSAL',
+        reversal_of_run_id=run.id,
+        carry_departures=bool(run.carry_departures),
+        carry_late=bool(run.carry_late),
+        carry_early=bool(run.carry_early),
+        note=f'حركة عكسية جزئية للخصم #{run.id} للموظف {employee_name}: {reversal_note}',
+        created_by_id=current_user.id,
+        reversed_at=reversal_at,
+        reversed_by_id=current_user.id,
+        reversal_note=reversal_note,
+        config_snapshot_json=run.config_snapshot_json,
+    )
+    db.session.add(reversal_run)
+    db.session.flush()
+
+    try:
+        original_details = json.loads(item.details_json or '{}')
+    except (TypeError, ValueError, json.JSONDecodeError):
+        original_details = {}
+    original_details['reversal'] = {
+        'reversal_of_run_id': run.id,
+        'reversal_of_item_id': item.id,
+        'reversal_run_id': reversal_run.id,
+        'reason': reversal_note,
+        'at': reversal_at.isoformat(timespec='seconds'),
+        'by_user_id': current_user.id,
+    }
+    item.reversed_at = reversal_at
+    item.reversed_by_id = current_user.id
+    item.reversal_note = reversal_note
+    item.details_json = json.dumps(original_details, ensure_ascii=False)
+
+    db.session.add(HRAttendanceDeductionItem(
+        run_id=reversal_run.id,
+        user_id=item.user_id,
+        late_minutes=-int(item.late_minutes or 0),
+        early_leave_minutes=-int(item.early_leave_minutes or 0),
+        absent_days=-int(item.absent_days or 0),
+        approved_permission_minutes=-int(item.approved_permission_minutes or 0),
+        departure_minutes=-int(getattr(item, 'departure_minutes', 0) or 0),
+        carried_departure_minutes=-int(getattr(item, 'carried_departure_minutes', 0) or 0),
+        carried_late_minutes=-int(getattr(item, 'carried_late_minutes', 0) or 0),
+        carried_early_leave_minutes=-int(getattr(item, 'carried_early_leave_minutes', 0) or 0),
+        carry_departure_minutes=-int(getattr(item, 'carry_departure_minutes', 0) or 0),
+        carry_late_minutes=-int(getattr(item, 'carry_late_minutes', 0) or 0),
+        carry_early_leave_minutes=-int(getattr(item, 'carry_early_leave_minutes', 0) or 0),
+        permission_allowance_minutes=0,
+        excluded_minutes=-int(item.excluded_minutes or 0),
+        chargeable_minutes=-int(item.chargeable_minutes or 0),
+        deduction_leave_type_id=item.deduction_leave_type_id,
+        leave_deduction_days=-float(item.leave_deduction_days or 0),
+        salary_deduction_days=-float(item.salary_deduction_days or 0),
+        remainder_minutes=-int(item.remainder_minutes or 0),
+        amount=-float(item.amount or 0),
+        note=f'حركة عكسية للموظف بسبب: {reversal_note}',
+        details_json=json.dumps(original_details, ensure_ascii=False),
+    ))
+
+    remaining_item = (
+        HRAttendanceDeductionItem.query
+        .filter(HRAttendanceDeductionItem.run_id == run.id)
+        .filter(HRAttendanceDeductionItem.reversed_at.is_(None))
+        .first()
+    )
+    if remaining_item is None:
+        # If the last employee is reversed individually, keep the run-level
+        # status truthful as well.  The item-level fields remain useful for
+        # showing each employee's separate reason and timestamp.
+        run.status = 'REVERSED'
+        run.reversed_at = reversal_at
+        run.reversed_by_id = current_user.id
+        run.reversal_note = 'تم عكس جميع بنود الدورة فردياً. آخر سبب: ' + reversal_note
+
+    _portal_audit(
+        'HR_DEDUCTION_ITEM_REVERSE',
+        f'عكس خصم الموظف #{item.user_id} من دورة {run.year}-{run.month:02d}: {reversal_note}',
+        target_type='HR_ATT_DEDUCTION_ITEM',
+        target_id=item.id,
+    )
+    _portal_notify(
+        [item.user_id],
+        f'تم عكس خصم الدوام الخاص بك لشهر {run.month:02d}/{run.year} وإعادة أثره إلى الرصيد.',
+        ntype='HR_DEDUCTION_REVERSED',
+        link_url=url_for('portal.hr_my_balances_deductions', year=run.year),
+        email_delivery_mode=HR_DEDUCTION_EMAIL_MODE,
+        event_key=f'hr-deduction:item-reversed:{run.id}:{item.id}',
+    )
+    db.session.commit()
+    flash(f'تم عكس خصم الموظف {employee_name} وإعادة أثره إلى الرصيد.', 'success')
     return redirect(url_for('portal.hr_deductions_view', run_id=run.id))
 
 
@@ -23467,6 +23619,7 @@ def _attendance_deduction_report_rows(year: int | None = None, month: int | None
             rows.append({
                 'run': run,
                 'item': item,
+                'item_reversed': getattr(item, 'reversed_at', None) is not None,
                 'details': details,
                 'employee': getattr(item.user, 'full_name', None) or getattr(item.user, 'name', None) or getattr(item.user, 'email', None) or str(item.user_id),
                 'employee_email': getattr(item.user, 'email', None) or '',
@@ -23496,7 +23649,10 @@ def _attendance_deduction_report_rows(year: int | None = None, month: int | None
                         for code in (details.get('selected_sources') or snapshot.get('selected_sources') or [])
                     )
                 ),
-                'status_label': f"{run.status} / {run.operation_type or 'NORMAL'}",
+                'status_label': (
+                    f"{run.status} / {run.operation_type or 'NORMAL'}"
+                    + (' / ITEM_REVERSED' if getattr(item, 'reversed_at', None) is not None else '')
+                ),
                 'actor': getattr(actor, 'full_name', None) or getattr(actor, 'name', None) or getattr(actor, 'email', None) or ('تشغيل تلقائي' if run.execution_mode == 'AUTO' else ''),
             })
     return rows
@@ -23683,6 +23839,18 @@ def hr_deductions_log():
             item for item in row.items
             if int(item.user_id) not in exempt_user_ids
         ]
+        row.reversed_visible_items = [
+            item for item in row.visible_items
+            if getattr(item, 'reversed_at', None) is not None
+        ]
+        row.effective_visible_items = (
+            [
+                item for item in row.visible_items
+                if getattr(item, 'reversed_at', None) is None
+            ]
+            if (row.status or '').upper() == 'FINAL' and row.reversed_visible_items
+            else row.visible_items
+        )
         if row.visible_items:
             visible_rows.append(row)
     rows = visible_rows
@@ -28739,6 +28907,7 @@ def _leave_deduction_previous_carry(user_id: int, year: int, month: int) -> dict
             )
             .filter(
                 HRAttendanceDeductionItem.user_id == int(user_id),
+                HRAttendanceDeductionItem.reversed_at.is_(None),
                 HRAttendanceDeductionRun.status == "FINAL",
                 (
                     HRAttendanceDeductionRun.year * 100
@@ -29420,8 +29589,11 @@ def run_automatic_leave_deduction_cycle() -> int:
             HRAttendanceDeductionRun.year == target_year,
             HRAttendanceDeductionRun.month == target_month,
             or_(
-                HRAttendanceDeductionRun.status == "REVERSED",
                 HRAttendanceDeductionRun.operation_type == "REVERSAL",
+                and_(
+                    HRAttendanceDeductionRun.status == "REVERSED",
+                    HRAttendanceDeductionRun.operation_type != "ITEM_REVERSAL",
+                ),
             ),
         )
         .first()
@@ -29501,6 +29673,7 @@ def run_automatic_leave_deduction_cycle() -> int:
             HRAttendanceDeductionRun.year == target_year,
             HRAttendanceDeductionRun.month == target_month,
             HRAttendanceDeductionRun.status == "FINAL",
+            HRAttendanceDeductionItem.reversed_at.is_(None),
         )
         .distinct()
         .all()
@@ -29763,6 +29936,7 @@ def hr_my_balances_deductions():
                 .join(HRLeaveType, HRLeaveType.id == HRAttendanceDeductionItem.deduction_leave_type_id)
                 .filter(HRAttendanceDeductionItem.user_id == user_id)
                 .filter(HRAttendanceDeductionItem.deduction_leave_type_id.isnot(None))
+                .filter(HRAttendanceDeductionItem.reversed_at.is_(None))
                 .filter(HRAttendanceDeductionRun.status == "FINAL")
                 .filter(HRAttendanceDeductionRun.year == year)
                 .filter(HRAttendanceDeductionRun.month <= deduction_as_of_month)
@@ -42748,6 +42922,7 @@ def _leave_balance_usage_by_year(
                 HRLeaveType.id == balance_type.id,
                 HRLeaveType.balance_source_leave_type_id == balance_type.id,
             ))
+            .filter(HRAttendanceDeductionItem.reversed_at.is_(None))
             .filter(HRAttendanceDeductionRun.status == "FINAL")
             .filter(HRAttendanceDeductionRun.year <= as_of.year)
             .group_by(HRAttendanceDeductionRun.year, HRAttendanceDeductionRun.month)
@@ -45739,6 +45914,7 @@ def _leave_balance_consumption_deduction_rows(
                 HRLeaveType.id == HRAttendanceDeductionItem.deduction_leave_type_id,
             )
             .filter(HRAttendanceDeductionItem.user_id == int(user_id))
+            .filter(HRAttendanceDeductionItem.reversed_at.is_(None))
             .filter(HRAttendanceDeductionRun.status == "FINAL")
             .filter(HRAttendanceDeductionRun.year.in_(sorted(source_years)))
             .filter(or_(
@@ -58073,6 +58249,7 @@ def hr_report_salary_deductions():
         q = (HRAttendanceDeductionItem.query
              .join(HRAttendanceDeductionRun, HRAttendanceDeductionRun.id == HRAttendanceDeductionItem.run_id)
              .filter(HRAttendanceDeductionItem.user_id.in_(user_ids))
+             .filter(HRAttendanceDeductionItem.reversed_at.is_(None))
              .filter(HRAttendanceDeductionRun.status == 'FINAL'))
 
         if from_key is not None:

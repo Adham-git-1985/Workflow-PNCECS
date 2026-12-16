@@ -24,10 +24,10 @@
           <tr>
             <td>{{ row.id }}</td>
             <td class="fw-bold">{{ "%02d"|format(row.month) }}/{{ row.year }}</td>
-            <td>{% if (row.status or '')|upper == 'FINAL' %}<span class="badge text-bg-success">معتمد</span>{% elif (row.status or '')|upper == 'REVERSED' %}<span class="badge text-bg-secondary">معكوس</span>{% else %}<span class="badge text-bg-warning">مسودة</span>{% endif %}</td>
-            <td>{{ row.visible_items|length }}</td>
-            <td>{{ "%.2f"|format(row.visible_items|sum(attribute='leave_deduction_days')) }} يوم</td>
-            <td>{{ "%.2f"|format(row.visible_items|sum(attribute='salary_deduction_days')) }} يوم</td>
+            <td>{% if (row.status or '')|upper == 'FINAL' and row.reversed_visible_items %}<span class="badge text-bg-warning">معتمد جزئياً</span><div class="small text-muted">تم عكس {{ row.reversed_visible_items|length }} موظف</div>{% elif (row.status or '')|upper == 'FINAL' %}<span class="badge text-bg-success">معتمد</span>{% elif (row.status or '')|upper == 'REVERSED' %}<span class="badge text-bg-secondary">معكوس</span>{% else %}<span class="badge text-bg-warning">مسودة</span>{% endif %}</td>
+            <td>{{ row.effective_visible_items|length }}{% if row.reversed_visible_items and (row.status or '')|upper == 'FINAL' %}<div class="small text-muted">من أصل {{ row.visible_items|length }}</div>{% endif %}</td>
+            <td>{{ "%.2f"|format(row.effective_visible_items|sum(attribute='leave_deduction_days')) }} يوم</td>
+            <td>{{ "%.2f"|format(row.effective_visible_items|sum(attribute='salary_deduction_days')) }} يوم</td>
             <td><div>{{ row.created_by.full_name if row.created_by else '—' }}</div><small class="text-muted">{{ row.created_at.strftime('%Y-%m-%d %H:%M') if row.created_at else '' }}</small></td>
             <td>{{ row.approved_by.full_name if row.approved_by else '—' }}</td>
             <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('portal.hr_deductions_view', run_id=row.id) }}"><i class="bi bi-eye"></i> {{ 'عرض' if (row.status or '')|upper == 'FINAL' else 'مراجعة' }}</a></td>

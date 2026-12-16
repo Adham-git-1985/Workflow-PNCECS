@@ -2126,6 +2126,9 @@ def _ensure_runtime_schema():
                 ("hr_att_deduction_item", "salary_deduction_days", "REAL NOT NULL DEFAULT 0"),
                 ("hr_att_deduction_item", "remainder_minutes", "INTEGER NOT NULL DEFAULT 0"),
                 ("hr_att_deduction_item", "details_json", "TEXT"),
+                ("hr_att_deduction_item", "reversed_at", "TEXT"),
+                ("hr_att_deduction_item", "reversed_by_id", "INTEGER"),
+                ("hr_att_deduction_item", "reversal_note", "TEXT"),
                 ("hr_leave_request", "source", "TEXT"),
                 ("hr_leave_request", "source_attendance_day", "TEXT"),
                 ("hr_leave_request", "replaced_by_leave_request_id", "INTEGER"),
@@ -2180,6 +2183,10 @@ def _ensure_runtime_schema():
                 "ON hr_att_deduction_run (status, year, month, id)",
                 "CREATE INDEX IF NOT EXISTS ix_hr_att_deduction_item_user_run "
                 "ON hr_att_deduction_item (user_id, run_id)",
+                "CREATE INDEX IF NOT EXISTS ix_hr_att_deduction_item_reversed_at "
+                "ON hr_att_deduction_item (reversed_at)",
+                "CREATE INDEX IF NOT EXISTS ix_hr_att_deduction_item_reversed_by_id "
+                "ON hr_att_deduction_item (reversed_by_id)",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_hr_att_deduction_auto_period "
                 "ON hr_att_deduction_run (year, month) "
                 "WHERE execution_mode = 'AUTO'",

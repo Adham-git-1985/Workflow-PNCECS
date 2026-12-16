@@ -5394,7 +5394,7 @@ class HRAttendanceDeductionRun(db.Model):
 
     status = db.Column(db.String(20), default="DRAFT", nullable=False)  # DRAFT/FINAL/REVERSED
     execution_mode = db.Column(db.String(24), default="MANUAL", nullable=False)  # MANUAL/AUTO/ADJUSTMENT
-    operation_type = db.Column(db.String(24), default="NORMAL", nullable=False)  # NORMAL/REVERSAL/ADJUSTMENT
+    operation_type = db.Column(db.String(24), default="NORMAL", nullable=False)  # NORMAL/REVERSAL/ITEM_REVERSAL/ADJUSTMENT
     note = db.Column(db.Text, nullable=True)
 
     config_snapshot_json = db.Column(db.Text, nullable=True)
@@ -5460,8 +5460,16 @@ class HRAttendanceDeductionItem(db.Model):
     note = db.Column(db.Text, nullable=True)
     details_json = db.Column(db.Text, nullable=True)
 
+    # A finalized run may be reversed for one employee without reversing the
+    # other employees in the same run.  Keep this state on the item so balance
+    # usage and downstream reports can exclude only the reversed employee.
+    reversed_at = db.Column(db.DateTime, nullable=True, index=True)
+    reversed_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True, index=True)
+    reversal_note = db.Column(db.Text, nullable=True)
+
     run = db.relationship("HRAttendanceDeductionRun", backref=db.backref("items", lazy="selectin", cascade="all, delete-orphan"))
     user = db.relationship("User", foreign_keys=[user_id], lazy="joined")
+    reversed_by = db.relationship("User", foreign_keys=[reversed_by_id], lazy="joined")
     deduction_leave_type = db.relationship("HRLeaveType", foreign_keys=[deduction_leave_type_id], lazy="joined")
 
     __table_args__ = (
