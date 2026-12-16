@@ -12,8 +12,8 @@
 {% macro employee_label(user) -%}
   م- {{ user.full_name or user.name or '—' }}
 {%- endmacro %}
-{% macro deduction_summary_header() -%}
-  <tr class="table-light deduction-summary-header">
+{% macro deduction_summary_header(employee_id, employee_search) -%}
+  <tr class="table-light deduction-summary-header deduction-employee-row" data-deduction-employee="{{ employee_id }}" data-employee-search="{{ employee_search|e }}">
     <th>الموظف</th>
     <th>المغادرات المجمعة</th>
     <th>أيام الخصم من المغادرات</th>
@@ -96,14 +96,25 @@
 {% endif %}
 
 <div class="bg-white rounded-3 shadow-sm p-3 mb-3">
+  <div class="row g-2 align-items-end mb-3 no-print">
+    <div class="col-12 col-md-6 col-lg-5">
+      <label class="form-label small fw-semibold" for="deductionEmployeeFilter">بحث عن موظف</label>
+      <div class="input-group">
+        <span class="input-group-text"><i class="bi bi-search"></i></span>
+        <input class="form-control" type="search" id="deductionEmployeeFilter" placeholder="الاسم أو البريد الإلكتروني" autocomplete="off">
+        <button class="btn btn-outline-secondary" type="button" id="clearDeductionEmployeeFilter">مسح</button>
+      </div>
+    </div>
+    <div class="col-12 col-md-auto">
+      <div class="small text-muted" id="deductionEmployeeFilterStatus" aria-live="polite">يظهر جميع الموظفين</div>
+    </div>
+  </div>
   <div class="table-responsive">
-    <table class="table table-sm align-middle mb-0">
-      <thead>
-        {{ deduction_summary_header() }}
-      </thead>
+    <table class="table table-sm align-middle mb-0" id="deductionEmployeesTable">
       <tbody>
         {% for item in items %}
-          {{ deduction_summary_header() }}
+          {% set employee_search = ((item.user.full_name or item.user.name or '') ~ ' ' ~ (item.user.email or ''))|lower %}
+          {{ deduction_summary_header(item.id, employee_search) }}
           {% set details = details_by_item.get(item.id, {}) %}
           {% set source_summary = details.get('source_summary') or {} %}
           {% set departure_source = source_summary.get('DEPARTURES') or {} %}
@@ -136,7 +147,7 @@
           {% set departure_deduction_days = (departure_consumed_total // minutes_per_day) if source_summary else 0 %}
           {% set total_deduction_days = full_day_minutes // minutes_per_day %}
           {% set item_reversed = item.reversed_at is not none %}
-          <tr class="{{ 'table-secondary' if item_reversed else '' }}">
+          <tr class="deduction-employee-row {{ 'table-secondary' if item_reversed else '' }}" data-deduction-employee="{{ item.id }}" data-employee-search="{{ employee_search|e }}">
             <td style="min-width:170px"><div class="fw-bold">{{ employee_label(item.user) }}</div><div class="text-muted small">{{ item.user.email or '' }}</div></td>
             <td>
               <div class="fw-semibold">{{ duration_pair(departure_minutes) }}</div>
@@ -194,7 +205,7 @@
             </td>
           </tr>
           {% if pending.get('permission_count', 0) or pending.get('leave_count', 0) %}
-            <tr>
+            <tr class="deduction-employee-row" data-deduction-employee="{{ item.id }}" data-employee-search="{{ employee_search|e }}">
               <td colspan="8">
                 <div class="alert alert-warning mb-0 py-2">
                   <strong>تنبيه قبل الاعتماد:</strong>
@@ -250,7 +261,7 @@
               </td>
             </tr>
           {% endif %}
-          <tr>
+          <tr class="deduction-employee-row" data-deduction-employee="{{ item.id }}" data-employee-search="{{ employee_search|e }}">
             <td colspan="8" class="bg-body-tertiary">
               <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#deductionDetails{{ item.id }}"><i class="bi bi-list-ul"></i> تفاصيل الأيام والمغادرات والاستثناءات</button>
               <div class="collapse mt-3" id="deductionDetails{{ item.id }}">
@@ -341,7 +352,7 @@
             </td>
           </tr>
           {% if can_adjust %}
-            <tr class="table-light">
+            <tr class="table-light deduction-employee-row" data-deduction-employee="{{ item.id }}" data-employee-search="{{ employee_search|e }}">
               <td colspan="8">
                 <form method="post" action="{{ url_for('portal.hr_deduction_item_adjust', run_id=run.id, item_id=item.id) }}" class="row g-2 align-items-end">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token() if csrf_token is defined else '' }}">
@@ -355,6 +366,7 @@
         {% else %}
           <tr><td colspan="8" class="text-center text-muted py-4">لا توجد بنود في هذه العملية.</td></tr>
         {% endfor %}
+        <tr id="deductionNoEmployeeResults" hidden><td colspan="8" class="text-center text-muted py-4">لا يوجد موظف مطابق للبحث.</td></tr>
       </tbody>
     </table>
   </div>
@@ -382,6 +394,7 @@
         {% set carry_rows = namespace(count=0) %}
         {% for item in items %}
           {% set details = details_by_item.get(item.id, {}) %}
+          {% set employee_search = ((item.user.full_name or item.user.name or '') ~ ' ' ~ (item.user.email or ''))|lower %}
           {% set source_summary = details.get('source_summary') or {} %}
           {% set departure_carry = (source_summary.get('DEPARTURES') or {}).get('carry_out_minutes') %}
           {% if departure_carry is none %}{% set departure_carry = item.carry_departure_minutes or 0 %}{% endif %}
@@ -392,7 +405,7 @@
           {% set total_carry = (departure_carry|int) + (late_carry|int) + (early_carry|int) %}
           {% if total_carry > 0 %}
             {% set carry_rows.count = carry_rows.count + 1 %}
-            <tr>
+            <tr class="deduction-employee-row" data-deduction-employee="{{ item.id }}" data-employee-search="{{ employee_search|e }}">
               <td style="min-width:170px"><div class="fw-bold">{{ employee_label(item.user) }}</div><div class="text-muted small">{{ item.user.email or '' }}</div></td>
               <td>{{ duration_pair(departure_carry) }}</td>
               <td>{{ duration_pair(late_carry) }}</td>
@@ -435,4 +448,57 @@
   </div>
 </form>
 {% endif %}
+<script>
+  document.addEventListener('DOMContentLoaded', function () {
+    const filter = document.getElementById('deductionEmployeeFilter');
+    const clearButton = document.getElementById('clearDeductionEmployeeFilter');
+    const status = document.getElementById('deductionEmployeeFilterStatus');
+    const noResults = document.getElementById('deductionNoEmployeeResults');
+    const rows = Array.from(document.querySelectorAll('[data-deduction-employee]'));
+    if (!filter || !status || !rows.length) return;
+
+    const groups = new Map();
+    rows.forEach(function (row) {
+      const employeeId = row.dataset.deductionEmployee;
+      if (!groups.has(employeeId)) {
+        groups.set(employeeId, {
+          rows: [],
+          search: row.dataset.employeeSearch || '',
+        });
+      }
+      groups.get(employeeId).rows.push(row);
+    });
+
+    const normalize = function (value) {
+      return (value || '').toLocaleLowerCase().trim().replace(/\s+/g, ' ');
+    };
+
+    const applyFilter = function () {
+      const query = normalize(filter.value);
+      let visibleCount = 0;
+      groups.forEach(function (group) {
+        const visible = !query || normalize(group.search).includes(query);
+        group.rows.forEach(function (row) {
+          row.hidden = !visible;
+        });
+        if (visible) visibleCount += 1;
+      });
+
+      if (noResults) noResults.hidden = !query || visibleCount !== 0;
+      status.textContent = query
+        ? (visibleCount ? `الموظفون الظاهرون: ${visibleCount}` : 'لا يوجد موظف مطابق')
+        : `يظهر جميع الموظفين: ${visibleCount}`;
+    };
+
+    filter.addEventListener('input', applyFilter);
+    if (clearButton) {
+      clearButton.addEventListener('click', function () {
+        filter.value = '';
+        applyFilter();
+        filter.focus();
+      });
+    }
+    applyFilter();
+  });
+</script>
 {% endblock %}
