@@ -11,6 +11,7 @@ class HRPrintViewTests(unittest.TestCase):
         "attendance_events.html",
         "attendance_absence.html",
         "reports_delay.html",
+        "reports_departure_analysis.html",
         "work_schedule_all.html",
     )
 
@@ -35,6 +36,7 @@ class HRPrintViewTests(unittest.TestCase):
             "attendance_events.html",
             "attendance_absence.html",
             "reports_delay.html",
+            "reports_departure_analysis.html",
             "work_schedule.html",
         )
         for filename in templates:
@@ -42,6 +44,16 @@ class HRPrintViewTests(unittest.TestCase):
                 template = (self.ROOT / "templates/portal/hr" / filename).read_text(encoding="utf-8")
                 self.assertIn("print=1", template)
                 self.assertIn('target="_blank"', template)
+
+    def test_departure_analysis_print_preserves_visible_filters(self):
+        template = (self.ROOT / "templates/portal/hr/reports_departure_analysis.html").read_text(encoding="utf-8")
+        print_template = (self.ROOT / "templates/portal/hr/print/reports_departure_analysis.html").read_text(encoding="utf-8")
+
+        self.assertIn("departure_kind=selected_departure_kind or none, print=1", template)
+        self.assertIn('target="_blank"', template)
+        self.assertIn("selected_departure_kind", print_template)
+        self.assertIn("summaries", print_template)
+        self.assertIn("rows", print_template)
 
     def test_all_employee_schedule_prints_both_weeks(self):
         template = (self.ROOT / "templates/portal/hr/print/work_schedule_all.html").read_text(encoding="utf-8")

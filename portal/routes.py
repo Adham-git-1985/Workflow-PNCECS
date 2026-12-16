@@ -15282,6 +15282,9 @@ def hr_report_departure_analysis():
     employee_id = int(employee_id) if employee_id.isdigit() else None
     from_date = _parse_yyyy_mm_dd(request.args.get('from') or request.args.get('from_date'))
     to_date = _parse_yyyy_mm_dd(request.args.get('to') or request.args.get('to_date'))
+    selected_departure_kind = (request.args.get('departure_kind') or '').strip().upper()
+    if selected_departure_kind not in {'PRIVATE', 'OFFICIAL'}:
+        selected_departure_kind = ''
 
     users = _list_hr_users(exclude_attendance_exempt=True)
     rows_view = []
@@ -15342,11 +15345,15 @@ def hr_report_departure_analysis():
                     decision_user = users_by_id.get(int(step.decided_by_id))
                 if decision_user is not None:
                     decision_users_by_permission_id[request_id] = decision_user
-        rows_view = _departure_analysis_rows(
+        all_rows_view = _departure_analysis_rows(
             records,
             users_by_id,
             permissions_by_id,
             decision_users_by_permission_id,
+        )
+        rows_view = _filter_departure_analysis_rows(
+            all_rows_view,
+            selected_departure_kind,
         )
         summaries = _departure_analysis_summary(rows_view, user_ids, users_by_id)
     elif from_date and to_date and not range_error:
@@ -15414,6 +15421,25 @@ def hr_report_departure_analysis():
             )],
         )
 
+    print_view = (request.args.get('print') or '').strip().lower() in {'1', 'true', 'yes'}
+    if print_view:
+        selected_user = users_by_id.get(employee_id) if employee_id else None
+        return render_template(
+            'portal/hr/print/reports_departure_analysis.html',
+            rows=rows_view,
+            summaries=summaries,
+            totals=totals,
+            from_date=from_date.strftime('%Y-%m-%d') if from_date else '',
+            to_date=to_date.strftime('%Y-%m-%d') if to_date else '',
+            selected_departure_kind=selected_departure_kind,
+            selected_employee_label=(
+                _departure_analysis_user_name(selected_user)
+                if selected_user else 'جميع الموظفين'
+            ),
+            print_title='تقرير تحليل المغادرات',
+            print_orientation='landscape',
+        )
+
     return render_template(
         'portal/hr/reports_departure_analysis.html',
         rows=rows_view,
@@ -15424,6 +15450,7 @@ def hr_report_departure_analysis():
         from_date=from_date.strftime('%Y-%m-%d') if from_date else '',
         to_date=to_date.strftime('%Y-%m-%d') if to_date else '',
         range_error=range_error,
+        selected_departure_kind=selected_departure_kind,
         can_export=current_user.has_perm(HR_REPORTS_EXPORT),
     )
 
@@ -42395,6 +42422,13 @@ def _departure_analysis_rows(
         duration_minutes = max(0, int(record.get('minutes') or 0)) if complete else 0
         kind = 'OFFICIAL' if record.get('kind') == 'OFFICIAL' else 'PRIVATE'
         kind_label = 'مغادرة رسمية' if kind == 'OFFICIAL' else 'مغادرة شخصية'
+        # Keep the report count aligned with the daily summary: every visible
+        # movement counts as a departure, including an incomplete clock pair.
+        # A rejected system-only request is not visible in the daily summary,
+        # so it must not inflate the report count.
+        summary_counted = not (
+            approval_code == 'REJECTED' and source == 'SYSTEM'
+        )
 
         notes = []
         if fingerprint_only:
@@ -42430,7 +42464,7 @@ def _departure_analysis_rows(
             'duration_minutes': duration_minutes,
             'duration_hours': round(duration_minutes / 60, 2),
             'complete': complete,
-            'summary_counted': complete,
+            'summary_counted': summary_counted,
             'approval_code': approval_code,
             'approval_status': approval_status,
             'approval_label': approval_label,
@@ -42457,6 +42491,14 @@ def _departure_analysis_rows(
         ),
         reverse=True,
     )
+
+
+def _filter_departure_analysis_rows(rows, selected_departure_kind: str = '') -> list[dict]:
+    """Filter departure-analysis detail rows by personal/official kind."""
+    selected = (selected_departure_kind or '').strip().upper()
+    if selected not in {'PRIVATE', 'OFFICIAL'}:
+        return list(rows or [])
+    return [row for row in (rows or []) if row.get('kind') == selected]
 
 
 def _departure_analysis_summary(rows, user_ids, users_by_id) -> list[dict]:
@@ -47341,6 +47383,73 @@ def _attendance_refresh_summaries_after_approved_permissions(attendance_rows) ->
     return _attendance_recompute_summaries_for_keys(stale_keys)
 
 
+def _attendance_refresh_summaries_after_active_permissions(attendance_rows) -> int:
+    """Backfill cached summaries for active departure requests.
+
+    The daily page can outlive the summary that was calculated before a
+    departure was submitted (or before the departure-checkout rule changed).
+    The departure details are attached to the page independently, so the
+    duration can be visible while ``last_out`` remains empty.  Recompute an
+    arriving employee's stale/incomplete summary when an active request can
+    provide the effective checkout.  Clock-only C/D/E/F movements still stay
+    excluded by ``_latest_effective_system_departure_checkout``.
+    """
+    rows = [
+        row for row in (attendance_rows or [])
+        if getattr(row, "user_id", None) and getattr(row, "day", None)
+    ]
+    if not rows:
+        return 0
+
+    summary_by_key = {
+        (int(row.user_id), str(row.day)): row
+        for row in rows
+    }
+    user_ids = sorted({key[0] for key in summary_by_key})
+    days = sorted({key[1] for key in summary_by_key})
+    if not user_ids or not days:
+        return 0
+
+    active_permissions = (
+        HRPermissionRequest.query
+        .filter(HRPermissionRequest.user_id.in_(user_ids))
+        .filter(HRPermissionRequest.day.in_(days))
+        .filter(HRPermissionRequest.status.in_(("APPROVED", "SUBMITTED", "PENDING")))
+        .all()
+    )
+    if not active_permissions:
+        return 0
+
+    stale_keys = set()
+    for permission in active_permissions:
+        key = (int(permission.user_id), str(permission.day))
+        summary = summary_by_key.get(key)
+        if summary is None:
+            continue
+
+        # A request can be visible in the departure columns even when the
+        # cached summary was produced earlier.  Only backfill rows that have
+        # an actual arrival; a request by itself must not turn an absent day
+        # into a present day.
+        if getattr(summary, "first_in", None) and not getattr(summary, "last_out", None):
+            stale_keys.add(key)
+            continue
+
+        changed_at = (
+            getattr(permission, "updated_at", None)
+            or getattr(permission, "decided_at", None)
+            or getattr(permission, "submitted_at", None)
+            or getattr(permission, "created_at", None)
+        )
+        computed_at = getattr(summary, "computed_at", None)
+        if changed_at and (computed_at is None or changed_at > computed_at):
+            stale_keys.add(key)
+
+    if not stale_keys:
+        return 0
+    return _attendance_recompute_summaries_for_keys(stale_keys)
+
+
 def _sort_and_number_attendance_daily_rows(rows):
     """Group summaries by day and number present employees by first check-in."""
     ordered_rows = list(rows)
@@ -47468,6 +47577,7 @@ def _attendance_daily_dashboard_rows(
         .all()
     )
     _attendance_refresh_summaries_after_approved_permissions(summaries)
+    _attendance_refresh_summaries_after_active_permissions(summaries)
     _attach_reconciled_departures(summaries, include_pending=True)
     summary_by_key = {
         (int(summary.user_id), summary.day): summary

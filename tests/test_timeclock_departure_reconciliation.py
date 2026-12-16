@@ -11,6 +11,7 @@ from portal.routes import (
     _departure_display_lines,
     _departure_analysis_rows,
     _departure_analysis_summary,
+    _filter_departure_analysis_rows,
     _departure_records_match,
     _parse_timeclock_line,
     _reconciled_departure_records,
@@ -248,7 +249,7 @@ class TimeclockDepartureReconciliationTests(unittest.TestCase):
         self.assertEqual(departure_row.event_dt, datetime(2026, 9, 1, 13, 45))
         self.assertTrue(departure_row.departure_is_pending)
 
-    def test_departure_analysis_adds_approval_actor_and_summarizes_completed_rows(self):
+    def test_departure_analysis_adds_approval_actor_and_summarizes_visible_rows(self):
         employee = SimpleNamespace(
             id=7,
             name='موظف الاختبار',
@@ -325,10 +326,55 @@ class TimeclockDepartureReconciliationTests(unittest.TestCase):
         fingerprint_only = next(row for row in rows if row['source'] == 'CLOCK' and row['kind'] == 'OFFICIAL')
         self.assertEqual(approved['approver_name'], 'المعتمد')
         self.assertEqual(fingerprint_only['approval_code'], 'FINGERPRINT_ONLY')
-        self.assertEqual(summary['private_count'], 1)
+        self.assertEqual(summary['private_count'], 2)
         self.assertEqual(summary['private_minutes'], 60)
         self.assertEqual(summary['official_count'], 1)
         self.assertEqual(summary['official_minutes'], 30)
+
+    def test_departure_analysis_counts_visible_incomplete_movements(self):
+        employee = SimpleNamespace(
+            id=7,
+            name='موظف الاختبار',
+            full_name=None,
+            email='employee@example.test',
+            employee_file=SimpleNamespace(employee_no='E-7', full_name_quad='موظف الاختبار'),
+        )
+        rows = _departure_analysis_rows(
+            [{
+                'user_id': 7,
+                'day': '2026-11-15',
+                'kind': 'OFFICIAL',
+                'source': 'CLOCK',
+                'from_dt': datetime(2026, 11, 15, 12, 0),
+                'to_dt': None,
+                'minutes': 0,
+                'complete': False,
+            }],
+            {7: employee},
+            {},
+        )
+
+        summary = _departure_analysis_summary(rows, [7], {7: employee})[0]
+
+        self.assertEqual(summary['official_count'], 1)
+        self.assertEqual(summary['official_minutes'], 0)
+
+    def test_departure_analysis_kind_filter_returns_only_requested_kind(self):
+        rows = [
+            {'kind': 'PRIVATE', 'day': '2026-11-01'},
+            {'kind': 'OFFICIAL', 'day': '2026-11-02'},
+            {'kind': 'OFFICIAL', 'day': '2026-11-03'},
+        ]
+
+        self.assertEqual(
+            _filter_departure_analysis_rows(rows, 'OFFICIAL'),
+            rows[1:],
+        )
+        self.assertEqual(
+            _filter_departure_analysis_rows(rows, 'PRIVATE'),
+            rows[:1],
+        )
+        self.assertEqual(_filter_departure_analysis_rows(rows, ''), rows)
 
     def test_submitted_system_departure_is_marked_pending_in_the_event_log(self):
         record = {

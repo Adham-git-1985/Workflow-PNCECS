@@ -15,6 +15,10 @@
   .departure-stat.private { border-right-color: #0d6e8a; }
   .departure-stat.official { border-right-color: #198754; }
   .departure-stat.total { border-right-color: #6f42c1; }
+  .departure-stat-link { color: inherit; text-decoration: none; display: block; height: 100%; }
+  .departure-stat-link:hover,
+  .departure-stat-link:focus-visible { color: inherit; }
+  .departure-stat.is-active { box-shadow: 0 .25rem .75rem rgba(33, 37, 41, .16); }
 </style>
 
 <div class="p-4 bg-white rounded-3 shadow-sm mb-3">
@@ -26,10 +30,13 @@
     <div class="d-flex gap-2">
       <a class="btn btn-outline-secondary" href="{{ url_for('portal.hr_reports_home') }}"><i class="bi bi-arrow-right"></i> رجوع</a>
       {% if can_export %}
-        <a class="btn btn-outline-success" href="{{ url_for('portal.hr_report_departure_analysis', user_id=selected_user_id, from_date=from_date, to_date=to_date, export='xlsx') }}">
+        <a class="btn btn-outline-success" href="{{ url_for('portal.hr_report_departure_analysis', user_id=selected_user_id, from_date=from_date, to_date=to_date, departure_kind=selected_departure_kind or none, export='xlsx') }}">
           <i class="bi bi-file-earmark-excel"></i> تصدير Excel
         </a>
       {% endif %}
+      <a class="btn btn-outline-dark" target="_blank" rel="noopener" href="{{ url_for('portal.hr_report_departure_analysis', user_id=selected_user_id, from_date=from_date, to_date=to_date, departure_kind=selected_departure_kind or none, print=1) }}">
+        <i class="bi bi-printer"></i> طباعة الصفحة الظاهرة
+      </a>
     </div>
   </div>
 </div>
@@ -67,27 +74,41 @@
 {% if from_date and to_date and not range_error %}
 <div class="row g-3 mb-3">
   <div class="col-12 col-md-4">
-    <div class="departure-stat total bg-white rounded-3 shadow-sm p-3 h-100">
-      <div class="text-muted small">إجمالي المغادرات المكتملة</div>
-      <div class="fs-4 fw-bold">{{ totals.total_count }}</div>
-      <div class="small text-muted">{{ totals.total_minutes }} دقيقة — {{ '%.2f'|format(totals.total_hours) }} ساعة</div>
-    </div>
+    <a class="departure-stat-link" href="{{ url_for('portal.hr_report_departure_analysis', user_id=selected_user_id, from_date=from_date, to_date=to_date) }}">
+      <div class="departure-stat total bg-white rounded-3 shadow-sm p-3 h-100 {% if not selected_departure_kind %}is-active{% endif %}">
+        <div class="text-muted small">إجمالي المغادرات</div>
+        <div class="fs-4 fw-bold">{{ totals.total_count }}</div>
+        <div class="small text-muted">{{ totals.total_minutes }} دقيقة مكتملة — {{ '%.2f'|format(totals.total_hours) }} ساعة</div>
+      </div>
+    </a>
   </div>
   <div class="col-12 col-md-4">
-    <div class="departure-stat private bg-white rounded-3 shadow-sm p-3 h-100">
-      <div class="text-muted small">المغادرات الشخصية</div>
-      <div class="fs-4 fw-bold">{{ totals.private_count }}</div>
-      <div class="small text-muted">{{ totals.private_minutes }} دقيقة — {{ '%.2f'|format(totals.private_hours) }} ساعة</div>
-    </div>
+    <a class="departure-stat-link" href="{{ url_for('portal.hr_report_departure_analysis', user_id=selected_user_id, from_date=from_date, to_date=to_date, departure_kind='PRIVATE') }}">
+      <div class="departure-stat private bg-white rounded-3 shadow-sm p-3 h-100 {% if selected_departure_kind == 'PRIVATE' %}is-active{% endif %}">
+        <div class="text-muted small">المغادرات الشخصية</div>
+        <div class="fs-4 fw-bold">{{ totals.private_count }}</div>
+        <div class="small text-muted">{{ totals.private_minutes }} دقيقة مكتملة — {{ '%.2f'|format(totals.private_hours) }} ساعة</div>
+      </div>
+    </a>
   </div>
   <div class="col-12 col-md-4">
-    <div class="departure-stat official bg-white rounded-3 shadow-sm p-3 h-100">
-      <div class="text-muted small">المغادرات الرسمية</div>
-      <div class="fs-4 fw-bold">{{ totals.official_count }}</div>
-      <div class="small text-muted">{{ totals.official_minutes }} دقيقة — {{ '%.2f'|format(totals.official_hours) }} ساعة</div>
-    </div>
+    <a class="departure-stat-link" href="{{ url_for('portal.hr_report_departure_analysis', user_id=selected_user_id, from_date=from_date, to_date=to_date, departure_kind='OFFICIAL') }}">
+      <div class="departure-stat official bg-white rounded-3 shadow-sm p-3 h-100 {% if selected_departure_kind == 'OFFICIAL' %}is-active{% endif %}">
+        <div class="text-muted small">المغادرات الرسمية</div>
+        <div class="fs-4 fw-bold">{{ totals.official_count }}</div>
+        <div class="small text-muted">{{ totals.official_minutes }} دقيقة مكتملة — {{ '%.2f'|format(totals.official_hours) }} ساعة</div>
+      </div>
+    </a>
   </div>
 </div>
+
+{% if selected_departure_kind %}
+<div class="alert alert-info py-2">
+  يعرض التقرير الآن المغادرات
+  <strong>{{ 'الرسمية' if selected_departure_kind == 'OFFICIAL' else 'الشخصية' }}</strong> فقط.
+  <a class="ms-2" href="{{ url_for('portal.hr_report_departure_analysis', user_id=selected_user_id, from_date=from_date, to_date=to_date) }}">إظهار جميع الأنواع</a>
+</div>
+{% endif %}
 
 <div class="bg-white rounded-3 shadow-sm p-3 mb-3">
   <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
@@ -138,7 +159,7 @@
 <div class="bg-white rounded-3 shadow-sm p-3">
   <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
     <h5 class="mb-0"><i class="bi bi-list-ul"></i> تفاصيل المغادرات</h5>
-    <span class="text-muted small">عدد السجلات: {{ rows|length }} — الحركات غير المكتملة لا تدخل في الإجماليات.</span>
+    <span class="text-muted small">عدد السجلات: {{ rows|length }} — الحركات غير المكتملة تدخل في العدد ولا تدخل في مجموع الدقائق.</span>
   </div>
   <div class="table-responsive">
     <table class="table table-sm table-hover departure-analysis-table">

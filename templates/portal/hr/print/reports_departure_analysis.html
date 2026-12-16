@@ -1,0 +1,125 @@
+{% extends "portal/hr/print/base.html" %}
+{% set kind_label = 'الرسمية' if selected_departure_kind == 'OFFICIAL' else ('الشخصية' if selected_departure_kind == 'PRIVATE' else 'كل الأنواع') %}
+{% block head %}
+<style>
+  .departure-print-summary { width: 100%; table-layout: fixed; margin-bottom: 5mm; }
+  .departure-print-summary th,
+  .departure-print-summary td { text-align: center; padding: 2mm 1mm; }
+  .departure-print-summary .total { background: #eee8fb; }
+  .departure-print-summary .private { background: #e5f5fa; }
+  .departure-print-summary .official { background: #e5f7ed; }
+  .departure-print-table { font-size: 7pt; }
+  .departure-print-table th,
+  .departure-print-table td { padding: 1.3mm .9mm; white-space: normal; overflow-wrap: anywhere; }
+  .departure-print-table .employee-cell,
+  .departure-print-table .note-cell { min-width: 25mm; }
+</style>
+{% endblock %}
+{% block report %}
+<header class="report-header">
+  <div>
+    <h1>{{ print_title }}</h1>
+    <div class="report-subtitle">
+      الفترة: {{ from_date or '—' }} — {{ to_date or '—' }}<br>
+      الموظف: {{ selected_employee_label }} — النوع: {{ kind_label }}
+    </div>
+  </div>
+  <div class="report-count"><strong>{{ rows|length }}</strong><span>سجل</span></div>
+</header>
+
+<div class="report-note">
+  <strong>الملخص:</strong>
+  {{ totals.total_count }} مغادرة — {{ totals.private_count }} شخصية — {{ totals.official_count }} رسمية —
+  {{ totals.total_minutes }} دقيقة مكتملة.
+</div>
+
+<table class="departure-print-summary compact">
+  <thead>
+    <tr>
+      <th class="total">الإجمالي</th>
+      <th class="private">الشخصية</th>
+      <th class="official">الرسمية</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td class="total"><strong>{{ totals.total_count }}</strong> سجل<br>{{ totals.total_minutes }} دقيقة مكتملة</td>
+      <td class="private"><strong>{{ totals.private_count }}</strong> سجل<br>{{ totals.private_minutes }} دقيقة مكتملة</td>
+      <td class="official"><strong>{{ totals.official_count }}</strong> سجل<br>{{ totals.official_minutes }} دقيقة مكتملة</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>الملخص حسب الموظف</h2>
+<table class="departure-print-table compact">
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>الرقم الوظيفي</th>
+      <th>الموظف</th>
+      <th>الشخصية: العدد</th>
+      <th>الشخصية: الدقائق</th>
+      <th>الرسمية: العدد</th>
+      <th>الرسمية: الدقائق</th>
+      <th>الإجمالي: العدد</th>
+      <th>الإجمالي: الدقائق</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for summary in summaries %}
+    <tr>
+      <td class="center">{{ loop.index }}</td>
+      <td>{{ summary.employee_no or '—' }}</td>
+      <td class="employee-cell">{{ summary.name or '—' }}</td>
+      <td class="center">{{ summary.private_count }}</td>
+      <td class="center">{{ summary.private_minutes }}</td>
+      <td class="center">{{ summary.official_count }}</td>
+      <td class="center">{{ summary.official_minutes }}</td>
+      <td class="center">{{ summary.total_count }}</td>
+      <td class="center">{{ summary.total_minutes }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="9" class="center muted">لا توجد بيانات.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<h2>تفاصيل المغادرات</h2>
+<div class="report-note small">الحركات غير المكتملة تدخل في العدد ولا تدخل في مجموع الدقائق.</div>
+<table class="departure-print-table compact">
+  <thead>
+    <tr>
+      <th>التاريخ</th>
+      <th>الموظف</th>
+      <th>نوع المغادرة</th>
+      <th>نوع الطلب</th>
+      <th>الخروج</th>
+      <th>العودة</th>
+      <th>المدة</th>
+      <th>المصدر</th>
+      <th>حالة الاعتماد</th>
+      <th>المعتمد / صاحب القرار</th>
+      <th class="note-cell">ملاحظات</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td class="center">{{ row.day or '—' }}</td>
+      <td class="employee-cell">{{ row.name or '—' }}{% if row.employee_no %}<br><span class="muted small">{{ row.employee_no }}</span>{% endif %}</td>
+      <td>{{ row.kind_label }}</td>
+      <td>{{ row.permission_type or '—' }}</td>
+      <td class="center">{{ row.from_time or '—' }}</td>
+      <td class="center">{{ row.to_time or '—' }}</td>
+      <td class="center">{{ row.duration_minutes }} د<br><span class="muted small">{{ '%.2f'|format(row.duration_hours) }} س</span></td>
+      <td>{{ row.source_label }}</td>
+      <td>{{ row.approval_label }}</td>
+      <td>{{ row.approver_name or row.decision_actor_name or '—' }}</td>
+      <td class="note-cell">{% if row.analysis_note %}{{ row.analysis_note }}{% endif %}{% if row.note %}<br><span class="muted">{{ row.note }}</span>{% endif %}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="11" class="center muted">لا توجد مغادرات أو بصمات مطابقة في الفترة المحددة.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}
