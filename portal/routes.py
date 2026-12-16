@@ -280,6 +280,7 @@ from models import (
     TroubleTicketComment,
     TroubleTicketAttachment,
     PortalCircular,
+    PortalCircularAudience,
     PortalCircularAttachment,
     PortalMeeting,
     PortalMeetingPermission,
@@ -414,10 +415,11 @@ from services.circulars import (
     CIRCULAR_SCOPE_ALL,
     CIRCULAR_SCOPE_DEPARTMENT,
     CIRCULAR_SCOPE_DIRECTORATE,
+    CIRCULAR_SCOPE_USERS,
     CIRCULAR_SCOPES,
     can_user_view_circular,
+    circular_has_global_audience,
     circular_recipient_user_ids,
-    normalize_circular_scope,
     visible_circulars_query,
 )
 from services.hr_request_workflow import (
@@ -6291,6 +6293,7 @@ def index():
                     Department.id,
                     Department.name_ar,
                 ),
+                selectinload(PortalCircular.audiences),
                 noload(PortalCircular.attachments),
             )
             .order_by(PortalCircular.created_at.desc(), PortalCircular.id.desc())
@@ -7726,7 +7729,7 @@ def _send_circular_to_whatsapp(row: PortalCircular) -> tuple[str, str]:
         return "warning", "تكامل واتساب غير مفعل من صفحة التكاملات."
     if not cfg.get("ready"):
         return "warning", "إعدادات واتساب غير مكتملة، لذلك لم يتم إرسال نسخة واتساب."
-    if normalize_circular_scope(getattr(row, "target_scope", None)) != CIRCULAR_SCOPE_ALL:
+    if not circular_has_global_audience(row):
         return (
             "warning",
             "لم يتم إرسال نسخة واتساب لأن إعداد واتساب الحالي موجّه إلى مجموعة/قائمة عامة، "
@@ -8101,6 +8104,11 @@ def circular_new():
         .order_by(Department.name_ar.asc(), Department.id.asc())
         .all()
     )
+    users = (
+        User.query
+        .order_by(User.name.asc().nullslast(), User.email.asc().nullslast(), User.id.asc())
+        .all()
+    )
 
     def render_form(**values):
         return render_template(
@@ -8109,6 +8117,7 @@ def circular_new():
             email_config=email_config,
             directorates=directorates,
             departments=departments,
+            users=users,
             **values,
         )
 
@@ -8125,9 +8134,12 @@ def circular_new():
                 is_active=True,
                 send_whatsapp=False,
                 send_email=False,
-                target_scope=CIRCULAR_SCOPE_ALL,
-                selected_directorate_id=None,
-                selected_department_id=None,
+                audience_rows=[{
+                    "type": CIRCULAR_SCOPE_ALL,
+                    "directorate_id": None,
+                    "department_id": None,
+                    "user_ids": [],
+                }],
             )
         title = (request.form.get("title") or "").strip()
         body = (request.form.get("body") or "").strip()
@@ -8138,17 +8150,66 @@ def circular_new():
         if not is_active:
             send_whatsapp = False
             send_email = False
-        target_scope = (request.form.get("target_scope") or "").strip().upper()
+        def form_list(field: str) -> list[str]:
+            values = request.form.getlist(field)
+            if not values:
+                values = request.form.getlist(f"{field}[]")
+            return values
 
-        def parse_target_id(field: str) -> int | None:
+        def parse_target_id(value) -> int | None:
             try:
-                value = int(request.form.get(field) or 0)
-                return value if value > 0 else None
+                parsed = int(value or 0)
+                return parsed if parsed > 0 else None
             except (TypeError, ValueError):
                 return None
 
-        selected_directorate_id = parse_target_id("target_directorate_id")
-        selected_department_id = parse_target_id("target_department_id")
+        def parse_target_ids(values) -> list[int]:
+            parsed_ids = []
+            seen_ids = set()
+            for value in values or []:
+                target_id = parse_target_id(value)
+                if target_id and target_id not in seen_ids:
+                    seen_ids.add(target_id)
+                    parsed_ids.append(target_id)
+            return parsed_ids
+
+        audience_types = form_list("audience_type")
+        audience_directorate_ids = (
+            form_list("audience_directorate_id")
+            or form_list("target_directorate_id")
+        )
+        audience_department_ids = (
+            form_list("audience_department_id")
+            or form_list("target_department_id")
+        )
+        selected_user_ids = parse_target_ids(
+            form_list("audience_user_ids")
+            or form_list("target_user_ids")
+            or form_list("audience_user_id")
+            or form_list("target_user_id")
+        )
+
+        # Accept the previous single-scope field while old clients or saved
+        # forms are still in use. New forms submit audience_type rows.
+        if not audience_types:
+            legacy_scopes = form_list("target_scope")
+            if legacy_scopes:
+                audience_types = legacy_scopes
+
+        audience_rows = []
+        for index, raw_type in enumerate(audience_types):
+            normalized_type = (raw_type or "").strip().upper()
+            audience_rows.append({
+                "type": normalized_type,
+                "directorate_id": parse_target_id(
+                    audience_directorate_ids[index] if index < len(audience_directorate_ids) else None
+                ),
+                "department_id": parse_target_id(
+                    audience_department_ids[index] if index < len(audience_department_ids) else None
+                ),
+                "user_ids": selected_user_ids if normalized_type == CIRCULAR_SCOPE_USERS else [],
+            })
+
         form_values = {
             "title": title,
             "body": body,
@@ -8156,10 +8217,18 @@ def circular_new():
             "is_active": is_active,
             "send_whatsapp": send_whatsapp,
             "send_email": send_email,
-            "target_scope": target_scope or CIRCULAR_SCOPE_ALL,
-            "selected_directorate_id": selected_directorate_id,
-            "selected_department_id": selected_department_id,
+            "audience_rows": audience_rows,
         }
+        # Keep the old variables populated for compatibility with clients that
+        # still post one target_scope value. The complete audience list is
+        # validated immediately before the circular is created.
+        target_scope = (audience_types[0] if audience_types else "").strip().upper()
+        selected_directorate_id = parse_target_id(
+            audience_directorate_ids[0] if audience_directorate_ids else None
+        )
+        selected_department_id = parse_target_id(
+            audience_department_ids[0] if audience_department_ids else None
+        )
 
         if not title:
             flash("عنوان التعميم مطلوب.", "danger")
@@ -8193,6 +8262,93 @@ def circular_new():
                 return render_form(**form_values)
             target_department_id = target_department.id
 
+        if not audience_types:
+            flash("يرجى إضافة نطاق واحد على الأقل للتعميم.", "danger")
+            return render_form(**form_values)
+
+        audience_specs: list[tuple[str, int | None]] = []
+        seen_specs: set[tuple[str, int | None]] = set()
+        for index, raw_type in enumerate(audience_types):
+            scope_type = (raw_type or "").strip().upper()
+            if scope_type not in CIRCULAR_SCOPES:
+                flash("يرجى اختيار نوع نطاق صحيح للتعميم.", "danger")
+                return render_form(**form_values)
+
+            if scope_type == CIRCULAR_SCOPE_ALL:
+                spec = (scope_type, None)
+                if spec not in seen_specs:
+                    seen_specs.add(spec)
+                    audience_specs.append(spec)
+                continue
+
+            if scope_type == CIRCULAR_SCOPE_DIRECTORATE:
+                selected_id = parse_target_id(
+                    audience_directorate_ids[index] if index < len(audience_directorate_ids) else None
+                )
+                target_directorate = db.session.get(Directorate, selected_id) if selected_id else None
+                if not target_directorate or not target_directorate.is_active:
+                    flash("يرجى اختيار الإدارة المعنية.", "danger")
+                    return render_form(**form_values)
+                spec = (scope_type, int(target_directorate.id))
+                if spec not in seen_specs:
+                    seen_specs.add(spec)
+                    audience_specs.append(spec)
+                continue
+
+            if scope_type == CIRCULAR_SCOPE_DEPARTMENT:
+                selected_id = parse_target_id(
+                    audience_department_ids[index] if index < len(audience_department_ids) else None
+                )
+                target_department = db.session.get(Department, selected_id) if selected_id else None
+                if not target_department or not target_department.is_active:
+                    flash("يرجى اختيار الدائرة المستهدفة.", "danger")
+                    return render_form(**form_values)
+                spec = (scope_type, int(target_department.id))
+                if spec not in seen_specs:
+                    seen_specs.add(spec)
+                    audience_specs.append(spec)
+                continue
+
+            if scope_type == CIRCULAR_SCOPE_USERS:
+                if not selected_user_ids:
+                    flash("يرجى اختيار مستخدم واحد على الأقل للنطاق المحدد.", "danger")
+                    return render_form(**form_values)
+                valid_user_ids = {
+                    int(user.id)
+                    for user in users
+                    if getattr(user, "id", None)
+                }
+                if any(user_id not in valid_user_ids for user_id in selected_user_ids):
+                    flash("يوجد مستخدم محدد غير صالح.", "danger")
+                    return render_form(**form_values)
+                for user_id in selected_user_ids:
+                    spec = (scope_type, user_id)
+                    if spec not in seen_specs:
+                        seen_specs.add(spec)
+                        audience_specs.append(spec)
+
+        if not audience_specs:
+            flash("يرجى إضافة نطاق واحد على الأقل للتعميم.", "danger")
+            return render_form(**form_values)
+        if any(scope_type == CIRCULAR_SCOPE_ALL for scope_type, _ in audience_specs) and len(audience_specs) > 1:
+            flash("لا يمكن جمع نطاق جميع اللجنة الوطنية مع نطاقات أخرى.", "danger")
+            return render_form(**form_values)
+
+        # Keep the legacy columns populated when the new selection is still
+        # representable by one old-style scope. The audience rows are the
+        # source of truth for all new circulars.
+        target_scope = CIRCULAR_SCOPE_ALL
+        target_directorate_id = None
+        target_department_id = None
+        if len(audience_specs) == 1:
+            target_scope, target_id = audience_specs[0]
+            if target_scope == CIRCULAR_SCOPE_DIRECTORATE:
+                target_directorate_id = target_id
+            elif target_scope == CIRCULAR_SCOPE_DEPARTMENT:
+                target_department_id = target_id
+            elif target_scope == CIRCULAR_SCOPE_USERS:
+                target_scope = CIRCULAR_SCOPE_ALL
+
         saved_paths: list[Path] = []
         attachment_count = 0
         try:
@@ -8209,6 +8365,15 @@ def circular_new():
             )
             db.session.add(circ)
             db.session.flush()  # get circ.id
+            for scope_type, target_id in audience_specs:
+                db.session.add(PortalCircularAudience(
+                    circular=circ,
+                    scope_type=scope_type,
+                    target_directorate_id=target_id if scope_type == CIRCULAR_SCOPE_DIRECTORATE else None,
+                    target_department_id=target_id if scope_type == CIRCULAR_SCOPE_DEPARTMENT else None,
+                    target_user_id=target_id if scope_type == CIRCULAR_SCOPE_USERS else None,
+                ))
+            db.session.flush()
 
             attachment_count, saved_paths = _save_circular_attachments(
                 circ,
@@ -8253,6 +8418,7 @@ def circular_new():
                 f"title={title[:120]} scope={target_scope} "
                 f"target_directorate_id={target_directorate_id} "
                 f"target_department_id={target_department_id} "
+                f"audience_count={len(audience_specs)} "
                 f"is_active={int(bool(is_active))} "
                 f"attachments={attachment_count} "
                 f"notifications={len(user_ids)} internal_messages={internal_count}",
@@ -8349,9 +8515,12 @@ def circular_new():
         is_active=True,
         send_whatsapp=False,
         send_email=False,
-        target_scope=CIRCULAR_SCOPE_ALL,
-        selected_directorate_id=None,
-        selected_department_id=None,
+        audience_rows=[{
+            "type": CIRCULAR_SCOPE_ALL,
+            "directorate_id": None,
+            "department_id": None,
+            "user_ids": [],
+        }],
     )
 
 

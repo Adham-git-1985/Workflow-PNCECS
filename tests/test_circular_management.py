@@ -8,7 +8,15 @@ from flask_login import LoginManager
 from jinja2 import ChoiceLoader, DictLoader
 
 from extensions import db
-from models import PortalCircular, PortalCircularAttachment, SystemSetting, User, UserPermission
+from models import (
+    Notification,
+    PortalCircular,
+    PortalCircularAudience,
+    PortalCircularAttachment,
+    SystemSetting,
+    User,
+    UserPermission,
+)
 from portal import portal_bp
 from workflow import workflow_bp
 
@@ -175,6 +183,40 @@ class CircularManagementRouteTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 302)
         send_email.assert_called_once()
+
+    def test_new_circular_accepts_multiple_named_users_as_one_audience(self):
+        with self.app.test_client() as client:
+            self._login(client, self.admin.id)
+            response = client.post(
+                "/portal/circulars/new",
+                data={
+                    "title": "Multiple named users",
+                    "body": "Circular body",
+                    "is_active": "1",
+                    "audience_type": "USERS",
+                    "audience_user_ids": [str(self.admin.id), str(self.employee.id)],
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        circular = (
+            PortalCircular.query
+            .filter(PortalCircular.title == "Multiple named users")
+            .order_by(PortalCircular.id.desc())
+            .first()
+        )
+        self.assertIsNotNone(circular)
+        self.assertEqual(
+            {
+                row.target_user_id
+                for row in PortalCircularAudience.query.filter_by(circular_id=circular.id).all()
+            },
+            {self.admin.id, self.employee.id},
+        )
+        self.assertEqual(
+            {notification.user_id for notification in Notification.query.filter_by(source="portal").all()},
+            {self.admin.id, self.employee.id},
+        )
 
 
 if __name__ == "__main__":

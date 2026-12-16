@@ -7089,9 +7089,39 @@ class PortalCircular(db.Model):
         lazy="selectin",
         order_by="PortalCircularAttachment.id",
     )
+    audiences = db.relationship(
+        "PortalCircularAudience",
+        back_populates="circular",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="PortalCircularAudience.id",
+    )
 
     @property
     def audience_label(self) -> str:
+        audiences = list(getattr(self, "audiences", None) or [])
+        if audiences:
+            labels = []
+            user_labels = []
+            for audience in audiences:
+                scope = (getattr(audience, "scope_type", None) or "").strip().upper()
+                if scope == "USERS":
+                    user = getattr(audience, "target_user", None)
+                    user_label = (
+                        getattr(user, "name", None)
+                        or getattr(user, "email", None)
+                        or (f"مستخدم #{getattr(audience, 'target_user_id', '')}" if getattr(audience, "target_user_id", None) else "مستخدم محدد")
+                    )
+                    user_labels.append(str(user_label))
+                else:
+                    label = getattr(audience, "label", None)
+                    if label:
+                        labels.append(str(label))
+            if user_labels:
+                labels.append(f"مستخدمون: {', '.join(user_labels)}")
+            if labels:
+                return "، ".join(labels)
+
         scope = (self.target_scope or "ALL").strip().upper()
         if scope == "DIRECTORATE":
             name = getattr(self.target_directorate, "name_ar", None)
@@ -7099,6 +7129,88 @@ class PortalCircular(db.Model):
         if scope == "DEPARTMENT":
             name = getattr(self.target_department, "name_ar", None)
             return f"الدائرة: {name}" if name else "دائرة معينة"
+        return "جميع اللجنة الوطنية"
+
+
+class PortalCircularAudience(db.Model):
+    """One audience scope attached to a portal circular.
+
+    A USERS scope is stored as one row per selected user.  Keeping the rows
+    normalized makes visibility queries and recipient deduplication reliable
+    when a circular combines departments, directorates and named users.
+    """
+
+    __tablename__ = "portal_circular_audiences"
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "circular_id",
+            "scope_type",
+            "target_directorate_id",
+            "target_department_id",
+            "target_user_id",
+            name="uq_portal_circular_audience_target",
+        ),
+        db.Index("ix_portal_circular_audiences_circular", "circular_id", "id"),
+        db.Index("ix_portal_circular_audiences_user", "target_user_id", "scope_type"),
+        db.CheckConstraint(
+            "scope_type IN ('ALL','DIRECTORATE','DEPARTMENT','USERS')",
+            name="ck_portal_circular_audience_scope_type",
+        ),
+        db.CheckConstraint(
+            "(scope_type='ALL' AND target_directorate_id IS NULL AND target_department_id IS NULL AND target_user_id IS NULL) OR "
+            "(scope_type='DIRECTORATE' AND target_directorate_id IS NOT NULL AND target_department_id IS NULL AND target_user_id IS NULL) OR "
+            "(scope_type='DEPARTMENT' AND target_directorate_id IS NULL AND target_department_id IS NOT NULL AND target_user_id IS NULL) OR "
+            "(scope_type='USERS' AND target_directorate_id IS NULL AND target_department_id IS NULL AND target_user_id IS NOT NULL)",
+            name="ck_portal_circular_audience_target_fields",
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    circular_id = db.Column(
+        db.Integer,
+        db.ForeignKey("portal_circulars.id"),
+        nullable=False,
+        index=True,
+    )
+    scope_type = db.Column(db.String(20), nullable=False)
+    target_directorate_id = db.Column(
+        db.Integer,
+        db.ForeignKey("directorates.id"),
+        nullable=True,
+        index=True,
+    )
+    target_department_id = db.Column(
+        db.Integer,
+        db.ForeignKey("departments.id"),
+        nullable=True,
+        index=True,
+    )
+    target_user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id"),
+        nullable=True,
+        index=True,
+    )
+
+    circular = db.relationship("PortalCircular", back_populates="audiences", lazy="joined")
+    target_directorate = db.relationship("Directorate", foreign_keys=[target_directorate_id], lazy="joined")
+    target_department = db.relationship("Department", foreign_keys=[target_department_id], lazy="joined")
+    target_user = db.relationship("User", foreign_keys=[target_user_id], lazy="joined")
+
+    @property
+    def label(self) -> str:
+        scope = (self.scope_type or "").strip().upper()
+        if scope == "DIRECTORATE":
+            name = getattr(self.target_directorate, "name_ar", None)
+            return f"الإدارة: {name}" if name else "إدارة معنية"
+        if scope == "DEPARTMENT":
+            name = getattr(self.target_department, "name_ar", None)
+            return f"الدائرة: {name}" if name else "دائرة معينة"
+        if scope == "USERS":
+            user = self.target_user
+            name = getattr(user, "name", None) or getattr(user, "email", None)
+            return f"مستخدم: {name}" if name else "مستخدم محدد"
         return "جميع اللجنة الوطنية"
 
 

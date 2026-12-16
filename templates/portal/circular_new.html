@@ -4,10 +4,75 @@
 {% block content %}
 {% set wa = whatsapp_config|default({'enabled': false, 'ready': false, 'mode': 'webhook', 'group_id': '', 'recipients': []}, true) %}
 {% set mail_cfg = email_config|default({'enabled': false, 'ready': false, 'recipient_count': 0}, true) %}
+{% set audience_rows = audience_rows|default([{'type': 'ALL', 'directorate_id': None, 'department_id': None, 'user_ids': []}], true) %}
+
+{% macro audience_row(row) %}
+  {% set row_type = row.get('type', 'ALL') %}
+  {% set row_directorate_id = row.get('directorate_id') %}
+  {% set row_department_id = row.get('department_id') %}
+  {% set row_user_ids = row.get('user_ids') or [] %}
+  <div class="audience-row border rounded-3 p-3 mb-2" data-audience-row>
+    <div class="row g-2 align-items-end">
+      <div class="col-lg-3">
+        <label class="form-label">نوع النطاق</label>
+        <select class="form-select" name="audience_type" data-audience-type required>
+          <option value="ALL" {% if row_type == 'ALL' %}selected{% endif %}>جميع اللجنة الوطنية</option>
+          <option value="DIRECTORATE" {% if row_type == 'DIRECTORATE' %}selected{% endif %}>إدارة</option>
+          <option value="DEPARTMENT" {% if row_type == 'DEPARTMENT' %}selected{% endif %}>دائرة</option>
+          <option value="USERS" {% if row_type == 'USERS' %}selected{% endif %}>مستخدمون محددون</option>
+        </select>
+      </div>
+
+      <div class="col-lg-3" data-audience-target="DIRECTORATE">
+        <label class="form-label">الإدارة</label>
+        <select class="form-select" name="audience_directorate_id" data-audience-directorate>
+          <option value="">— اختر الإدارة —</option>
+          {% for directorate in directorates %}
+            <option value="{{ directorate.id }}" {% if row_directorate_id == directorate.id %}selected{% endif %}>
+              {{ directorate.name_ar }}{% if directorate.code %} ({{ directorate.code }}){% endif %}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-lg-3" data-audience-target="DEPARTMENT">
+        <label class="form-label">الدائرة</label>
+        <select class="form-select" name="audience_department_id" data-audience-department>
+          <option value="">— اختر الدائرة —</option>
+          {% for department in departments %}
+            <option value="{{ department.id }}" {% if row_department_id == department.id %}selected{% endif %}>
+              {{ department.name_ar }}
+              {% if department.directorate %} — {{ department.directorate.name_ar }}{% elif department.unit %} — {{ department.unit.name_ar }}{% endif %}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-lg-3" data-audience-target="USERS">
+        <label class="form-label">المستخدمون</label>
+        <select class="form-select" name="audience_user_ids" data-audience-users multiple size="4">
+          {% for user in users %}
+            <option value="{{ user.id }}" {% if user.id in row_user_ids %}selected{% endif %}>
+              {{ user.name or user.email or ('مستخدم #' ~ user.id) }}{% if user.email and user.name %} — {{ user.email }}{% endif %}
+            </option>
+          {% endfor %}
+        </select>
+        <div class="form-text">استخدم Ctrl أو ⌘ لاختيار أكثر من مستخدم.</div>
+      </div>
+
+      <div class="col-lg-1 text-lg-end">
+        <button type="button" class="btn btn-outline-danger w-100" data-remove-audience title="حذف النطاق">
+          <i class="bi bi-trash"></i><span class="d-lg-none ms-1">حذف</span>
+        </button>
+      </div>
+    </div>
+  </div>
+{% endmacro %}
+
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
   <div>
     <h4 class="mb-1"><i class="bi bi-plus-circle"></i> إصدار تعميم</h4>
-    <div class="text-muted">يمكن نشر التعميم مباشرة أو حفظه كغير مفعّل دون إظهاره أو إرسال إشعاراته للمستخدمين.</div>
+    <div class="text-muted">يمكن نشر التعميم مباشرة أو حفظه كغير مفعّل قبل إظهاره للمستخدمين.</div>
   </div>
   <a class="btn btn-outline-secondary" href="{{ url_for('portal.circulars_list') }}"><i class="bi bi-arrow-right"></i> رجوع</a>
 </div>
@@ -49,51 +114,34 @@
       </div>
 
       <div class="border rounded-3 p-3 mb-3">
-        <div class="fw-semibold mb-3"><i class="bi bi-people"></i> الجهة المستهدفة</div>
-        <div class="row g-3">
-          <div class="col-md-6">
-            <label class="form-label" for="targetScope">نطاق التعميم</label>
-            <select class="form-select" name="target_scope" id="targetScope" required>
-              <option value="ALL" {% if target_scope|default('ALL') == 'ALL' %}selected{% endif %}>جميع اللجنة الوطنية</option>
-              <option value="DIRECTORATE" {% if target_scope == 'DIRECTORATE' %}selected{% endif %}>إدارة معنية</option>
-              <option value="DEPARTMENT" {% if target_scope == 'DEPARTMENT' %}selected{% endif %}>دائرة معينة</option>
-            </select>
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+          <div>
+            <div class="fw-semibold"><i class="bi bi-people"></i> نطاق التعميم</div>
+            <div class="small text-muted">أضف نطاقًا واحدًا أو أكثر. يمكن الجمع بين إدارات ودوائر ومستخدمين محددين.</div>
           </div>
-
-          <div class="col-md-6" id="directorateTargetWrap" hidden>
-            <label class="form-label" for="targetDirectorate">الإدارة المعنية</label>
-            <select class="form-select" name="target_directorate_id" id="targetDirectorate">
-              <option value="">— اختر الإدارة —</option>
-              {% for directorate in directorates %}
-                <option value="{{ directorate.id }}" {% if selected_directorate_id == directorate.id %}selected{% endif %}>
-                  {{ directorate.name_ar }}{% if directorate.code %} ({{ directorate.code }}){% endif %}
-                </option>
-              {% endfor %}
-            </select>
-          </div>
-
-          <div class="col-md-6" id="departmentTargetWrap" hidden>
-            <label class="form-label" for="targetDepartment">الدائرة المستهدفة</label>
-            <select class="form-select" name="target_department_id" id="targetDepartment">
-              <option value="">— اختر الدائرة —</option>
-              {% for department in departments %}
-                <option value="{{ department.id }}" {% if selected_department_id == department.id %}selected{% endif %}>
-                  {{ department.name_ar }}
-                  {% if department.directorate %} — {{ department.directorate.name_ar }}{% elif department.unit %} — {{ department.unit.name_ar }}{% endif %}
-                </option>
-              {% endfor %}
-            </select>
-          </div>
+          <button type="button" class="btn btn-outline-primary btn-sm" id="addAudience">
+            <i class="bi bi-plus-circle"></i> إضافة نطاق آخر
+          </button>
         </div>
+
+        <div id="audienceRows">
+          {% for row in audience_rows %}
+            {{ audience_row(row) }}
+          {% endfor %}
+        </div>
+
+        <template id="audienceRowTemplate">
+          {{ audience_row({'type': 'DIRECTORATE', 'directorate_id': None, 'department_id': None, 'user_ids': []}) }}
+        </template>
         <div class="form-text mt-2">
-          لن يظهر التعميم ولن تُرسل إشعاراته أو مراسلاته أو بريده إلا لموظفي الجهة المختارة.
+          لن يظهر التعميم ولن تُرسل إشعاراته أو مراسلاته أو بريده إلا للمستخدمين الناتجين عن النطاقات المختارة. النطاقات المكررة تُدمج تلقائيًا.
         </div>
       </div>
 
       <div class="form-check mb-3">
         <input class="form-check-input" type="checkbox" name="is_urgent" value="1" id="urgent" {% if is_urgent %}checked{% endif %}>
         <label class="form-check-label" for="urgent">مستعجل</label>
-        <div class="small text-muted mt-1">إذا ألغيت الخيار، فسيكون الإشعار من نوع «معلومة».</div>
+        <div class="small text-muted mt-1">إذا ألغي الخيار، فسيكون الإشعار من نوع «معلومة».</div>
       </div>
 
       <div class="border rounded-3 p-3 mb-3">
@@ -132,7 +180,7 @@
                      data-ready="{{ '1' if mail_cfg.ready else '0' }}"
                      {% if mail_cfg.ready %}checked{% endif %}
                      disabled>
-              <label class="form-check-label" for="sendEmail">إرسال البريد الإلكتروني تلقائياً</label>
+              <label class="form-check-label" for="sendEmail">إرسال البريد الإلكتروني تلقائيًا</label>
             </div>
           </div>
         </div>
@@ -150,22 +198,22 @@
                   <span class="text-danger">الإعدادات غير مكتملة.</span>
                 {% endif %}
                 <span class="text-warning d-none" id="targetedWhatsappNotice">
-                  واتساب متاح فقط عند اختيار جميع اللجنة لأن إعداداته الحالية عامة.
+                  واتساب متاح فقط عند اختيار جميع اللجنة الوطنية لأنه مضبوط حاليًا كقناة عامة.
                 </span>
               {% else %}
-                واتساب غير مفعل.
+                واتساب غير مفعّل.
               {% endif %}
             </div>
           </div>
           <div class="col-md-6">
             <div class="form-text">
               {% if mail_cfg.enabled %}
-                البريد: {{ mail_cfg.recipient_count or 0 }} عنوان مستخدم مسجل، ويُرسل تلقائياً إلى الجهة المختارة عند تفعيل التعميم.
+                البريد: {{ mail_cfg.recipient_count or 0 }} عنوان مستخدم مسجل، ويُرسل تلقائيًا إلى المستخدمين الناتجين عن النطاقات عند تفعيل التعميم.
                 {% if not mail_cfg.ready %}
                   <span class="text-danger">الإعدادات غير مكتملة.</span>
                 {% endif %}
               {% else %}
-                البريد الإلكتروني غير مفعل.
+                البريد الإلكتروني غير مفعّل.
               {% endif %}
             </div>
           </div>
@@ -188,11 +236,9 @@
 {% block scripts %}
 <script>
   document.addEventListener('DOMContentLoaded', function () {
-    var scope = document.getElementById('targetScope');
-    var directorateWrap = document.getElementById('directorateTargetWrap');
-    var departmentWrap = document.getElementById('departmentTargetWrap');
-    var directorate = document.getElementById('targetDirectorate');
-    var department = document.getElementById('targetDepartment');
+    var audienceRows = document.getElementById('audienceRows');
+    var audienceTemplate = document.getElementById('audienceRowTemplate');
+    var addAudience = document.getElementById('addAudience');
     var whatsapp = document.getElementById('sendWhatsapp');
     var email = document.getElementById('sendEmail');
     var circularActive = document.getElementById('circularActive');
@@ -200,18 +246,45 @@
     var attachmentInputs = Array.prototype.slice.call(document.querySelectorAll('[data-circular-attachment-input]'));
     var attachmentSummary = document.getElementById('circularAttachmentSummary');
 
-    function syncAudienceFields() {
-      var value = scope.value;
-      var isDirectorate = value === 'DIRECTORATE';
-      var isDepartment = value === 'DEPARTMENT';
-      directorateWrap.hidden = !isDirectorate;
-      departmentWrap.hidden = !isDepartment;
-      directorate.required = isDirectorate;
-      department.required = isDepartment;
+    function rows() {
+      return Array.prototype.slice.call(audienceRows.querySelectorAll('[data-audience-row]'));
+    }
 
+    function syncAudienceRow(row) {
+      var type = row.querySelector('[data-audience-type]');
+      var directorateWrap = row.querySelector('[data-audience-target="DIRECTORATE"]');
+      var departmentWrap = row.querySelector('[data-audience-target="DEPARTMENT"]');
+      var usersWrap = row.querySelector('[data-audience-target="USERS"]');
+      var directorate = row.querySelector('[data-audience-directorate]');
+      var department = row.querySelector('[data-audience-department]');
+      var users = row.querySelector('[data-audience-users]');
+      var value = type ? type.value : 'ALL';
+
+      directorateWrap.hidden = value !== 'DIRECTORATE';
+      departmentWrap.hidden = value !== 'DEPARTMENT';
+      usersWrap.hidden = value !== 'USERS';
+      directorate.required = value === 'DIRECTORATE';
+      department.required = value === 'DEPARTMENT';
+      users.required = false;
+    }
+
+    function isGlobalAudienceOnly() {
+      var currentRows = rows();
+      return currentRows.length === 1 &&
+        currentRows[0].querySelector('[data-audience-type]').value === 'ALL';
+    }
+
+    function syncAudience() {
+      rows().forEach(syncAudienceRow);
+      rows().forEach(function (row) {
+        var remove = row.querySelector('[data-remove-audience]');
+        remove.disabled = rows().length === 1;
+      });
+
+      var global = isGlobalAudienceOnly();
       if (whatsapp) {
-        var targeted = value !== 'ALL';
         var inactive = circularActive && !circularActive.checked;
+        var targeted = !global;
         whatsapp.disabled = inactive || targeted || whatsapp.dataset.ready !== '1';
         if (inactive || targeted) whatsapp.checked = false;
         if (whatsappNotice) whatsappNotice.classList.toggle('d-none', !targeted);
@@ -222,9 +295,19 @@
       }
     }
 
-    scope.addEventListener('change', syncAudienceFields);
-    if (circularActive) circularActive.addEventListener('change', syncAudienceFields);
-    syncAudienceFields();
+    audienceRows.addEventListener('change', syncAudience);
+    audienceRows.addEventListener('click', function (event) {
+      var remove = event.target.closest('[data-remove-audience]');
+      if (!remove || rows().length === 1) return;
+      remove.closest('[data-audience-row]').remove();
+      syncAudience();
+    });
+    addAudience.addEventListener('click', function () {
+      audienceRows.appendChild(audienceTemplate.content.cloneNode(true));
+      syncAudience();
+    });
+    if (circularActive) circularActive.addEventListener('change', syncAudience);
+    syncAudience();
 
     function syncAttachmentSummary() {
       var count = attachmentInputs.reduce(function (total, input) {

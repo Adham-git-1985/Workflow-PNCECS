@@ -8,6 +8,7 @@ from models import (
     Directorate,
     Organization,
     PortalCircular,
+    PortalCircularAudience,
     PortalCircularAttachment,
     User,
 )
@@ -37,6 +38,7 @@ class CircularTargetingTests(unittest.TestCase):
         cls.context.pop()
 
     def setUp(self):
+        db.session.query(PortalCircularAudience).delete()
         db.session.query(PortalCircularAttachment).delete()
         db.session.query(PortalCircular).delete()
         db.session.query(User).delete()
@@ -207,6 +209,43 @@ class CircularTargetingTests(unittest.TestCase):
 
         self.assertFalse(can_user_view_circular(invalid, self.user_a1))
         self.assertEqual(circular_recipient_user_ids(invalid), [])
+
+    def test_multiple_audiences_union_visibility_and_recipients(self):
+        circular = PortalCircular(
+            title="Ù†Ø·Ø§Ù‚Ø§Øª Ù…ØªØ¹Ø¯Ø¯Ø©",
+            body="Ù„Ù…Ø¬Ù…ÙˆØ¹Ø© Ù…ØªØ¹Ø¯Ø¯Ø©",
+            target_scope="ALL",
+        )
+        db.session.add(circular)
+        db.session.flush()
+        db.session.add_all([
+            PortalCircularAudience(
+                circular_id=circular.id,
+                scope_type="DIRECTORATE",
+                target_directorate_id=self.directorate_a.id,
+            ),
+            PortalCircularAudience(
+                circular_id=circular.id,
+                scope_type="DEPARTMENT",
+                target_department_id=self.department_b1.id,
+            ),
+            PortalCircularAudience(
+                circular_id=circular.id,
+                scope_type="USERS",
+                target_user_id=self.admin.id,
+            ),
+        ])
+        db.session.commit()
+
+        self.assertTrue(can_user_view_circular(circular, self.user_a1))
+        self.assertTrue(can_user_view_circular(circular, self.user_b1))
+        self.assertTrue(can_user_view_circular(circular, self.admin))
+        self.assertFalse(can_user_view_circular(circular, self.directorate_b))
+        self.assertEqual(
+            set(circular_recipient_user_ids(circular)),
+            {self.user_a1.id, self.user_a2.id, self.director_a.id, self.user_b1.id, self.admin.id},
+        )
+        self.assertIn("مستخدمون", circular.audience_label)
 
 
 if __name__ == "__main__":
