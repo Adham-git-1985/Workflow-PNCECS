@@ -32,6 +32,7 @@ from portal.routes import (
     _attendance_daily_without_absences,
     _attendance_absence_candidates,
     _attendance_event_date_range,
+    _attendance_refresh_summaries_after_active_permissions,
     _attendance_refresh_summaries_after_approved_permissions,
     _hr_can_approve_attendance_edit,
     _hr_can_edit_attendance,
@@ -667,6 +668,80 @@ class AttendanceManualEditPermissionTests(unittest.TestCase):
         self.assertEqual(refreshed, 1)
         self.assertEqual(summary.early_leave_minutes, 0)
         self.assertEqual(summary.last_out, datetime(2026, 9, 9, 13, 3))
+
+    def test_submitted_permission_backfills_checkout_in_a_stale_daily_summary(self):
+        employee = User(
+            email="submitted-checkout@example.test",
+            name="Submitted Checkout",
+            password_hash="x",
+            role="USER",
+        )
+        permission_type = HRPermissionType(
+            code="SUBMITTED_CHECKOUT",
+            name_ar="مغادرة شخصية",
+            counts_as_work=False,
+        )
+        db.session.add_all((employee, permission_type))
+        db.session.flush()
+        db.session.add(EmployeeFile(user_id=employee.id, full_name_quad="Submitted Checkout"))
+        db.session.add_all((
+            AttendanceEvent(
+                user_id=employee.id,
+                event_dt=datetime(2026, 9, 10, 8, 14),
+                event_type="I",
+            ),
+            HRPermissionRequest(
+                user_id=employee.id,
+                permission_type_id=permission_type.id,
+                day="2026-09-10",
+                from_time="12:00",
+                to_time="14:00",
+                status="SUBMITTED",
+                submitted_at=datetime(2026, 9, 10, 9, 0),
+                updated_at=datetime(2026, 9, 10, 9, 0),
+            ),
+            # This summary was calculated before the new checkout rule was
+            # available, so its timestamp is newer than the request.
+            AttendanceDailySummary(
+                user_id=employee.id,
+                day="2026-09-10",
+                first_in=datetime(2026, 9, 10, 8, 14),
+                last_out=None,
+                status="INCOMPLETE",
+                computed_at=datetime(2026, 9, 11, 8, 0),
+            ),
+        ))
+        db.session.commit()
+
+        summary = AttendanceDailySummary.query.filter_by(
+            user_id=employee.id,
+            day="2026-09-10",
+        ).one()
+        schedule = SimpleNamespace(
+            id=None,
+            kind="FIXED",
+            start_time="08:00",
+            end_time="15:00",
+            break_minutes=0,
+            grace_minutes=15,
+            start_grace_minutes=15,
+            end_grace_minutes=15,
+            overtime_threshold_minutes=0,
+        )
+        with patch("portal.routes._effective_schedule_for_user", return_value=schedule):
+            refreshed = _attendance_refresh_summaries_after_active_permissions([summary])
+
+        self.assertEqual(refreshed, 1)
+        self.assertEqual(summary.last_out, datetime(2026, 9, 10, 12, 0))
+        self.assertEqual(summary.status, "OK")
+
+        with patch("portal.routes._effective_schedule_for_user", return_value=schedule):
+            dashboard_rows = _attendance_daily_dashboard_rows(
+                date(2026, 9, 10),
+                date(2026, 9, 10),
+                user_ids=[employee.id],
+            )
+        self.assertEqual(dashboard_rows[0]["last_out"], datetime(2026, 9, 10, 12, 0))
 
     def test_approved_maternity_departure_does_not_create_early_leave_deduction(self):
         employee = User(email="maternity@example.test", name="Maternity Employee", password_hash="x", role="USER")
