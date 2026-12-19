@@ -1,0 +1,61 @@
+{% macro detail(label, value) %}
+{% if value %}<p><strong>{{ label }} — </strong>{{ value }}</p>{% endif %}
+{% endmacro %}
+<style>
+  @page {
+    size: A4 portrait;
+    margin: 14mm 14mm 18mm;
+    @bottom-center { content: counter(page) " / " counter(pages); direction:ltr; font: 10pt Arial; color:#475569; }
+  }
+  .nr-print { font: 12pt/1.6 Tahoma, Arial, sans-serif; overflow-wrap:anywhere; color:#172438; }
+  .nr-print header { border-bottom:2pt solid #245478; padding-bottom:3mm; display:flex; justify-content:space-between; align-items:center; break-after:avoid; }
+  .nr-print h1 { font-size:21pt; margin:0; color:#163953; }
+  .nr-print small, .nr-print time { font-size:10.5pt; color:#3d5265; }
+  .nr-print time { direction:ltr; unicode-bidi:isolate; white-space:nowrap; }
+  .nr-print h2 { font-size:14pt; background:#eef4f8; color:#163953; border-right:3pt solid #245478; padding:1.5mm 3mm; margin:6mm 0 2mm; break-after:avoid; }
+  .nr-print h2 span { font-size:10.5pt; font-weight:normal; margin-right:3mm; }
+  .nr-print th { background:#eef4f8; }
+  .nr-print td, .nr-print th { font-size:11pt; padding:1.5mm 2mm; }
+  .nr-print article { padding:3mm 1mm; border-bottom:1pt solid #b8c8d4; break-inside:avoid; }
+  .nr-print h3 { margin:0 0 1mm; font-size:13pt; break-after:avoid; }
+  .nr-print h3 small { font-weight:normal; margin-right:3mm; }
+  .nr-print p { margin:1mm 0; white-space:pre-wrap; orphans:2; widows:2; }
+  .nr-print strong { color:#1e4765; }
+  .nr-print .recommendation { padding:3mm; border:1px solid #acbfcc; border-radius:2mm; }
+  .nr-print .blank { height:20mm; background:repeating-linear-gradient(transparent 0 9mm,#bbc9d4 9mm 9.3mm); break-inside:avoid; }
+</style>
+<section class="nr-print">
+  <header>
+    <div><small>الشؤون الإدارية · تقارير الدوام</small><h1>{{ report_title }}</h1></div>
+    <div>{{ 'التاريخ' if filters.from_date == filters.to_date else 'الفترة' }}<br>
+      <time>{{ filters.from_date }}</time>{% if filters.from_date != filters.to_date %} إلى <time>{{ filters.to_date }}</time>{% endif %}
+    </div>
+  </header>
+  <h2>أولاً · الغياب دون عذر <span>عدد الأيام المدرجة {{ absent|length }}</span></h2>
+  {% if absent %}
+  <table>
+    <thead><tr><th>م</th><th>الموظف</th><th>التاريخ</th><th>الحالة</th><th class="center">العدّاد التراكمي</th></tr></thead>
+    <tbody>
+    {% for r in absent %}
+      <tr><td>{{ loop.index }}</td><td>{{ r.name }}</td><td><time>{{ r.day }}</time></td>
+        <td>{{ 'محتسب' if r.review and r.review.counted else 'للمراجعة' }}</td><td class="center">{{ r.total }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p><strong>التوصية — </strong>اعتبار الأيام المؤكدة إجازة دون عذر ومراجعة التكرار وفق النظام المعمول به.</p>
+  {% else %}<p>لا توجد حالات غياب ضمن الفترة.</p>{% endif %}
+  <h2>ثانياً · المتأخرون <span>عدد الحالات {{ late|length }}</span></h2>
+  {% for r in late %}
+  <article>
+    <h3>{{ loop.index }}. {{ r.name }} <small><time>{{ r.day }}</time> · {{ r.minutes }} دقيقة تأخير</small></h3>
+    {{ detail('الحالة', r.status) }}
+    {{ detail('تبرير الموظف', r.reply) }}
+    {{ detail('الرد المنقول', r.review.reply) }}
+    {{ detail('إفادة الشؤون الإدارية', r.review.note or 'لم تُسجّل بعد') }}
+    {{ detail('التصرف المقترح', options.get(r.review.proposal)) }}
+    {% if r.case %}{{ detail('الإجراء الرسمي', r.case.administrative_action_note) }}{% endif %}
+  </article>
+  {% else %}<p>لا توجد حالات تأخير ضمن الفترة.</p>{% endfor %}
+  <h2>ثالثاً · توصياتكم</h2>
+  <div class="recommendation">{% if recommendation.note %}<p>{{ recommendation.note }}</p>{% else %}<div class="blank"></div>{% endif %}</div>
+</section>

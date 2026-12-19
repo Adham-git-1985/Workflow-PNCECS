@@ -1,7 +1,7 @@
 {% extends "portal/hr/print/base.html" if printing else "portal/hr/base.html" %}
 {% set print_title = report_title %}
 {% block title %}{{ report_title }}{% endblock %}
-{% block report %}{{ content_report() }}{% endblock %}
+{% block report %}{% include "portal/hr/print/nonresponse.html" %}{% endblock %}
 {% block hr_content %}{{ content_report() }}{% endblock %}
 
 {% macro hidden(key, record) %}
