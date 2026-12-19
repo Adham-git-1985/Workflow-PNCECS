@@ -4751,6 +4751,22 @@ class AttendanceDailySummary(db.Model):
     )
 
 
+class AttendanceFollowup(db.Model):
+    """One review per employee/day, or one recommendation per report scope."""
+    __tablename__ = "attendance_followup"
+    key = db.Column(db.String(90), primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("users.id"))
+    day = db.Column(db.String(10))
+    counted = db.Column(db.Boolean, nullable=False, default=False)
+    reply = db.Column(db.Text)
+    note = db.Column(db.Text)
+    proposal = db.Column(db.String(32))
+    editor_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    version = db.Column(db.Integer, nullable=False)
+    __mapper_args__ = {"version_id_col": version}
+
+
 class AttendanceReportAssignment(db.Model):
     """Independent placement of an employee in the printed attendance report.
 

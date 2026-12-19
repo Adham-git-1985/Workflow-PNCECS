@@ -588,6 +588,20 @@ HR_LEAVE_ADMIN_ENTRY = "HR_LEAVE_ADMIN_ENTRY"
 HR_LEAVE_APPROVED_DELETE = "HR_LEAVE_APPROVED_DELETE"
 HR_ABSENCE_BOARD_VIEW = "HR_ABSENCE_BOARD_VIEW"
 
+# The non-response report intentionally reuses the existing attendance-delay
+# workflow.  These short action labels give Administrative Affairs a clear,
+# consistent choice while the free-text field keeps the actual case note.
+ATTENDANCE_NONRESPONSE_REPORT_TITLE = "تقرير عدم الاستجابة"
+ATTENDANCE_NONRESPONSE_ACTIONS = (
+    ("REQUEST_RESPONSE", "التواصل مع الموظف وطلب التبرير"),
+    ("ACCEPT_JUSTIFICATION", "اعتماد التبرير المقدم"),
+    ("UNJUSTIFIED", "اعتبار التأخير غير مبرر وتسجيله حسب النظام"),
+    ("DEDUCT", "تطبيق الخصم أو الإجراء المقرر وفق النظام"),
+    ("REFER_SECRETARY", "رفع الحالة إلى الأمين العام لاتخاذ الإجراء"),
+    ("OTHER", "إجراء آخر"),
+)
+ATTENDANCE_NONRESPONSE_ACTION_LABELS = dict(ATTENDANCE_NONRESPONSE_ACTIONS)
+
 LEAVE_APPROVED_DELETE_STATUS_CODES = frozenset({
     "APPROVED",
     "APPROVED_BY_MANAGER",
@@ -13639,6 +13653,109 @@ def _attendance_delay_report_cases():
     )
 
 
+def _nonresponse_rows(start, end, ids):
+    from models import AttendanceFollowup as Review
+
+    rows = _administrative_affairs_daily_rows(start, end, user_ids=ids, review_only=True)
+    cases = HRAttendanceDelayRequest.query.options(
+        lazyload("*"), selectinload(HRAttendanceDelayRequest.workflow_request)
+        .selectinload(WorkflowRequest.workflow_instance)
+    ).join(WorkflowRequest, WorkflowRequest.id == HRAttendanceDelayRequest.workflow_request_id).filter(
+        HRAttendanceDelayRequest.employee_id.in_(ids),
+        HRAttendanceDelayRequest.delay_day.between(start.isoformat(), end.isoformat()),
+    )
+    by_day = {(c.employee_id, c.delay_day): c for c in cases}
+    legacy = [c for c in by_day.values() if c.workflow_request.workflow_instance]
+    stages = {r["case_id"]: r["reached_label"] for r in attendance_delay_report_data(legacy)} if legacy else {}
+    reviews = {r.key: r for r in Review.query.filter(
+        Review.employee_id.in_(ids), Review.day.between(start.isoformat(), end.isoformat())
+    )}
+    totals = dict(db.session.query(Review.employee_id, func.count(Review.key)).filter(
+        Review.employee_id.in_(ids), Review.counted.is_(True)
+    ).group_by(Review.employee_id).all())
+    absent, late = [], []
+    now = datetime.now(app_timezone())
+    for row in rows:
+        uid, day = row["user_id"], row["day"]
+        if day > now.date().isoformat():
+            continue
+        summary = row["review_summary"]
+        schedule = row["review_schedule"]
+        case = by_day.get((uid, day))
+        if row["category"] == "PRESENT" and summary and summary.late_minutes > 0:
+            status = "لم يُرسل طلب التبرير"
+            reply = ""
+            if case:
+                status = attendance_delay_case_status_label(case.case_status)
+                if case.workflow_request.workflow_instance:
+                    status = stages[case.id]
+                if case.employee_responded_at:
+                    status = "تم إرسال التبرير — " + status
+                    payload = case.response_payload()
+                    reply = payload.get("reason") or payload.get("note") or ""
+            row.update(status=status, reply=reply, case=case, minutes=summary.late_minutes,
+                       summary_id=summary.id, key=f"late:{uid}:{day}")
+            late.append(row)
+        elif (row["category"] in {"MISSING_PUNCH", "UNSCHEDULED"} or row["review_auto"]) and (
+            _attendance_schedule_day_kind(schedule) == "WORK"
+            or (not schedule and summary and summary.status == "ABSENT")
+        ) and not row["review_excluded"] and _attendance_auto_leave_cutoff_reached(
+            date.fromisoformat(day), now, schedule
+        ):
+            row.update(key=f"absence:{uid}:{day}", total=totals.get(uid, 0))
+            absent.append(row)
+        else:
+            continue
+        row["review"] = reviews.get(row["key"])
+    # A later punch or approved leave must not hide the option to undo a confirmation.
+    confirmed = {r.key: r for r in reviews.values() if r.counted}
+    for item in absent:
+        confirmed.pop(item["key"], None)
+    corrections = []
+    if confirmed:
+        for row in rows:
+            key = f"absence:{row['user_id']}:{row['day']}"
+            if key in confirmed:
+                corrections.append(dict(row, key=key, review=confirmed[key]))
+    return absent, late, corrections
+
+
+def _save_nonresponse(targets, scope):
+    from models import AttendanceFollowup as Review
+    from sqlalchemy.orm.exc import StaleDataError
+
+    key = request.form.get("key")
+    row = targets.get(key)
+    if row is None:
+        abort(409, "تغيّرت الحالة، حدّث التقرير.")
+    review = row["review"]
+    if request.form.get("version", type=int) != (review.version if review else 0):
+        abort(409, "تم تعديل السجل، حدّث التقرير.")
+    if not review:
+        review = Review(key=key, employee_id=row.get("user_id"), day=row.get("day"))
+        db.session.add(review)
+    review.editor_id = current_user.id
+    review.updated_at = datetime.utcnow()
+    if key.startswith("absence:"):
+        if request.form.get("count") not in ("0", "1"):
+            abort(400)
+        review.counted = request.form["count"] == "1"
+    else:
+        review.note = request.form.get("note", "").strip()
+        if len(review.note) > 2000:
+            abort(400)
+        if key != scope:
+            review.reply = request.form.get("reply", "").strip()
+            review.proposal = request.form.get("proposal", "")
+            if len(review.reply) > 1000 or (review.proposal and review.proposal not in ATTENDANCE_NONRESPONSE_ACTION_LABELS):
+                abort(400)
+    try:
+        db.session.commit()
+    except (IntegrityError, StaleDataError):
+        db.session.rollback()
+        abort(409, "تغيّر السجل، حدّث التقرير.")
+    flash("تم حفظ المتابعة.", "success")
+
 def _attendance_delay_case_is_secretary(case, user_id: int | None = None) -> bool:
     if _is_super_admin():
         return True
@@ -13926,6 +14043,65 @@ def hr_report_attendance_delay_workflow():
         selected_status=(request.args.get("status") or "").strip().upper(),
         selected_response_state=(request.args.get("response_state") or "").strip().upper(),
         report_title=ATTENDANCE_DELAY_REPORT_TITLE,
+    )
+
+
+@portal_bp.route('/hr/reports/attendance/nonresponse', methods=['GET', 'POST'])
+@login_required
+@_attendance_delay_perm
+def hr_report_attendance_nonresponse():
+    from models import AttendanceFollowup as Review
+
+    editable = _is_super_admin() or _attendance_delay_admin_action_allowed() or current_user.has_perm(HR_ATT_EDIT)
+    if request.method == "POST" and not editable:
+        abort(403)
+    start = _parse_yyyy_mm_dd(request.args.get("from_date")) or datetime.now(app_timezone()).date()
+    end = _parse_yyyy_mm_dd(request.args.get("to_date")) or start
+    start, end = sorted((start, end))
+    if (end - start).days > 30 or end == date.max:
+        abort(400, "اختر فترة لا تتجاوز 31 يوماً.")
+    employee = request.args.get("user_id", type=int)
+    ids = _filtered_user_ids(employee_id=employee, exclude_attendance_exempt=True)
+    absent, late, corrections = _nonresponse_rows(start, end, ids)
+    scope = f"report:{employee or 0}:{start}:{end}"
+    recommendation = db.session.get(Review, scope)
+    filters = dict(from_date=start.isoformat(), to_date=end.isoformat(), user_id=employee or "")
+    if request.method == "POST":
+        targets = {r["key"]: r for r in absent + late}
+        if request.form.get("count") == "0":
+            targets.update({r["key"]: r for r in corrections})
+        targets[scope] = dict(review=recommendation)
+        _save_nonresponse(targets, scope)
+        return redirect(url_for(request.endpoint, **filters, _anchor=request.form["key"]))
+    options = ATTENDANCE_NONRESPONSE_ACTION_LABELS
+    if request.args.get("export") == "xlsx":
+        if not current_user.has_perm(HR_REPORTS_EXPORT):
+            abort(403)
+
+        def safe(value):
+            value = value or ""
+            return "'" + value if value.startswith("=") else value
+
+        return _export_xlsx(
+            "attendance_nonresponse.xlsx", ["الموظف", "اليوم", "الحالة", "العداد التراكمي"],
+            [[safe(r["name"]), r["day"], "محتسب" if r["review"] and r["review"].counted else "للمراجعة",
+              r["total"]] for r in absent],
+            extra_sheets=[
+                ("التأخير", ["الموظف", "اليوم", "الدقائق", "الحالة", "التبرير", "رد منقول", "الإفادة", "المقترح"],
+                 [[safe(r["name"]), r["day"], r["minutes"], safe(r["status"]), safe(r["reply"]),
+                   safe(getattr(r["review"], "reply", "")), safe(getattr(r["review"], "note", "")),
+                   options.get(getattr(r["review"], "proposal", ""), "")] for r in late]),
+                ("التوصيات", ["توصياتكم"], [[safe(recommendation.note if recommendation else "")]]),
+            ],
+        )
+    printing = request.args.get("print") == "1"
+    return render_template(
+        "portal/hr/reports_attendance_nonresponse.html",
+        report_title=ATTENDANCE_NONRESPONSE_REPORT_TITLE, filters=filters,
+        users=[] if printing else _list_hr_users(exclude_attendance_exempt=True),
+        absent=absent, late=late, corrections=corrections, options=options, scope=scope, recommendation=recommendation,
+        editable=editable and not printing, printing=printing,
+        can_export=current_user.has_perm(HR_REPORTS_EXPORT),
     )
 
 
@@ -16103,6 +16279,7 @@ def _administrative_affairs_daily_rows(
     end_day: date,
     *,
     user_ids: list[int] | None = None,
+    review_only: bool = False,
 ) -> list[dict]:
     """Combine every employee's clock, leave, and approved schedule per day."""
     employee_query = User.query.join(EmployeeFile, EmployeeFile.user_id == User.id)
@@ -16317,7 +16494,7 @@ def _administrative_affairs_daily_rows(
                     category_label = "دوام مكتبي بلا بصمة"
                     detail = "بانتظار الاحتساب التلقائي أو المعالجة"
                     source_label = "جدول الدوام"
-                else:
+                elif not review_only:
                     effective_schedule = _effective_schedule_for_user(employee.id, day_text)
                     effective_schedule_kind = (
                         getattr(effective_schedule, "kind", None) or ""
@@ -16368,6 +16545,13 @@ def _administrative_affairs_daily_rows(
                 "leave_request_id": leave.id if leave else None,
                 "conflict_note": conflict_note,
             })
+            if review_only:
+                report_rows[-1].update(
+                    review_schedule=schedule_day, review_summary=summary,
+                    review_auto=bool(leave and leave.source == ATTENDANCE_AUTO_LEAVE_SOURCE),
+                    review_excluded=bool(exemption or pending_leave or _is_general_secretary(employee)
+                                         or (leave and leave.source != ATTENDANCE_AUTO_LEAVE_SOURCE)),
+                )
     return report_rows
 
 
@@ -52440,6 +52624,13 @@ def _portal_admin_hr_report_shortcut_definitions():
             ),
         },
         {
+            "title": "تقرير عدم الاستجابة",
+            "desc": "الغياب بدون عذر، والمتأخرون، والتبرير، وإفادة الشؤون الإدارية.",
+            "icon": "bi-person-exclamation",
+            "endpoint": "portal.hr_report_attendance_nonresponse",
+            "permissions": (HR_REPORTS_VIEW,),
+        },
+        {
             "title": "تقرير المغادرات مع البصمة",
             "desc": "مطابقة طلبات المغادرة في مسار مع حركات المغادرة والعودة المسجلة على ساعة الدوام.",
             "icon": "bi-fingerprint",
@@ -52510,7 +52701,10 @@ def portal_admin_hr_report_shortcuts():
     shortcuts = []
     for definition in _portal_admin_hr_report_shortcut_definitions():
         try:
-            if not any(current_user.has_perm(key) for key in definition["permissions"]):
+            if definition["endpoint"] == "portal.hr_report_attendance_nonresponse":
+                if not _attendance_delay_access_allowed():
+                    continue
+            elif not any(current_user.has_perm(key) for key in definition["permissions"]):
                 continue
             shortcuts.append({
                 "title": definition["title"],

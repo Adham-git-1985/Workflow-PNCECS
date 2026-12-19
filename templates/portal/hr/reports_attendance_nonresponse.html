@@ -1,0 +1,109 @@
+{% extends "portal/hr/print/base.html" if printing else "portal/hr/base.html" %}
+{% set print_title = report_title %}
+{% block title %}{{ report_title }}{% endblock %}
+{% block report %}{{ content_report() }}{% endblock %}
+{% block hr_content %}{{ content_report() }}{% endblock %}
+
+{% macro hidden(key, record) %}
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="key" value="{{ key }}">
+<input type="hidden" name="version" value="{{ record.version if record else 0 }}">
+{% endmacro %}
+
+{% macro content_report() %}
+<style>
+.nr {max-width:960px;margin:auto;overflow-wrap:anywhere}
+.nr article {padding:1rem 0;border-bottom:1px solid #ccd6e0;break-inside:avoid}
+.nr h5 {margin:1.5rem 0 .5rem;color:#214d72}
+.nr p {white-space:pre-wrap;margin:.4rem 0}
+</style>
+<div class="nr bg-white p-4 rounded-3" dir="rtl">
+<h4>{{ report_title }}</h4>
+{% if printing %}
+<p>{{ filters.from_date }} — {{ filters.to_date }}</p>
+{% else %}
+<form class="d-flex gap-2 flex-wrap align-items-end">
+  <label>من<input class="form-control" type="date" name="from_date" value="{{ filters.from_date }}" required></label>
+  <label>إلى<input class="form-control" type="date" name="to_date" value="{{ filters.to_date }}" required></label>
+  <label>الموظف<select name="user_id" class="form-select">
+    <option value="">الكل</option>
+    {% for u in users %}<option value="{{ u.id }}" {% if filters.user_id == u.id %}selected{% endif %}>{{ u.full_name }}</option>{% endfor %}
+  </select></label>
+  <button class="btn btn-primary">عرض</button>
+  <a class="btn btn-outline-dark" target="_blank" rel="noopener" href="{{ url_for(request.endpoint, print=1, **filters) }}">طباعة</a>
+  {% if can_export %}<a class="btn btn-outline-success" href="{{ url_for(request.endpoint, export='xlsx', **filters) }}">Excel</a>{% endif %}
+</form>
+<small>الفترة حتى 31 يوماً. احفظ كل حالة قبل الطباعة أو تغيير الفترة.</small>
+{% endif %}
+<h5>أولاً — الغياب دون عذر · {{ absent|length }} يوم</h5>
+{% for r in absent %}
+{% set counted = r.review and r.review.counted %}
+<article id="{{ r.key }}">
+  <b>{{ loop.index }}. {{ r.name }}</b> · {{ r.day }} · {{ 'محتسب' if counted else 'للمراجعة' }} · العداد التراكمي {{ r.total }}
+  {% if editable %}
+  <form class="d-inline" method="post">
+    {{ hidden(r.key, r.review) }}
+    <button class="btn btn-sm btn-outline-primary" name="count" value="{{ 0 if counted else 1 }}">{{ 'إلغاء الاحتساب' if counted else 'تأكيد الغياب وإضافة اليوم للعداد' }}</button>
+  </form>
+  {% endif %}
+</article>
+{% else %}لا توجد حالات.{% endfor %}
+{% if absent %}<p>نوصي باعتبار الأيام المؤكدة إجازة دون عذر ومراجعة التكرار وفق النظام المعمول به.</p>{% endif %}
+{% if corrections and not printing %}
+<aside class="alert alert-warning mt-3">أيام ما زالت في العداد بعد تغيّر بيانات الدوام
+  {% for r in corrections %}
+  <form method="post" id="{{ r.key }}">
+    {{ r.name }} · {{ r.day }} · {{ r.category_label }}
+    {% if editable %}{{ hidden(r.key, r.review) }}
+    <button class="btn btn-sm btn-outline-danger" name="count" value="0">إلغاء الاحتساب</button>{% endif %}
+  </form>
+  {% endfor %}
+</aside>
+{% endif %}
+<h5>ثانياً — المتأخرون · {{ late|length }} حالة</h5>
+{% for r in late %}
+{% set rec = r.review %}
+<article id="{{ r.key }}">
+  <b>{{ loop.index }}. {{ r.name }}</b> · {{ r.day }} · {{ r.minutes }} دقيقة
+  <p>الحالة — {{ r.status }}</p>
+  {% if r.reply %}<p>تبرير الموظف — {{ r.reply }}</p>{% endif %}
+  {% if r.case and r.case.administrative_action_note %}<p>الإجراء الرسمي — {{ r.case.administrative_action_note }}</p>{% endif %}
+  {% if not printing %}
+    {% if r.case %}
+    <a href="{{ url_for('portal.hr_attendance_delay_case', case_id=r.case.id) }}">فتح معاملة التأخير</a>
+    {% elif editable %}
+    <form method="post" action="{{ url_for('portal.hr_attendance_delay_start', summary_id=r.summary_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-sm btn-outline-primary">إرسال طلب التبرير للموظف</button>
+    </form>
+    {% endif %}
+  {% endif %}
+  {% if editable %}
+  <form method="post" class="mt-2">
+    {{ hidden(r.key, rec) }}
+    <label class="w-100">رد الموظف المنقول بعد التواصل<input class="form-control" name="reply" maxlength="1000" value="{{ rec.reply or '' }}"></label>
+    <label class="w-100">إفادة الشؤون الإدارية<textarea class="form-control" name="note" maxlength="2000">{{ rec.note or '' }}</textarea></label>
+    <label>التصرف المقترح<select class="form-select" name="proposal">
+      <option value="">لم يحدد</option>
+      {% for code, label in options.items() %}<option value="{{ code }}" {% if rec.proposal == code %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></label>
+    <button class="btn btn-primary">حفظ المتابعة</button>
+    <small>لا ينفّذ الحفظ خصماً أو إحالة.</small>
+  </form>
+  {% else %}
+    {% if rec.reply %}<p>رد منقول — {{ rec.reply }}</p>{% endif %}
+    <p>إفادة الشؤون الإدارية — {{ rec.note or '—' }}</p>
+    {% if rec.proposal %}<p>التصرف المقترح — {{ options.get(rec.proposal) }}</p>{% endif %}
+  {% endif %}
+</article>
+{% else %}لا توجد حالات.{% endfor %}
+<h5 id="{{ scope }}">ثالثاً — توصياتكم</h5>
+{% if editable %}
+<form method="post">
+  {{ hidden(scope, recommendation) }}
+  <textarea class="form-control mb-2" name="note" maxlength="2000" aria-label="توصياتكم">{{ recommendation.note or '' }}</textarea>
+  <button class="btn btn-primary">حفظ توصيات الفترة والموظف المحدد</button>
+</form>
+{% else %}<p>{{ recommendation.note or '—' }}</p>{% endif %}
+</div>
+{% endmacro %}

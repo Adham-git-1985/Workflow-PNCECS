@@ -1906,6 +1906,59 @@ class AdministrativeAffairsAttendanceTests(unittest.TestCase):
         for column in ("التاريخ", "الموظف", "الحالة", "الدخول", "الخروج", "الساعات"):
             self.assertIn(column, print_view)
 
+    def test_nonresponse_review(self):
+        from portal.routes import hr_report_attendance_nonresponse
+        from models import AttendanceFollowup
+        from jinja2 import ChoiceLoader, DictLoader
+        from werkzeug.exceptions import Conflict
+
+        actor = self._user("review@example.test", "HR", "SUPER_ADMIN", employee_file=False)
+        absent = self._user("missing@example.test", "Absent")
+        late = self._user("late@example.test", "Late")
+        self._user("unknown@example.test", "Unknown")
+        day = "2026-09-14"
+        self._final_schedule_day(absent, day, "WORK")
+        db.session.add(AttendanceDailySummary(user_id=late.id, day=day,
+                       first_in=datetime(2026, 9, 14, 9), late_minutes=30))
+        db.session.commit()
+        path = "/portal/hr/reports/attendance/nonresponse?from_date=" + day
+
+        def call(data=None, suffix=""):
+            with self.app.test_request_context(path + suffix, method="POST" if data else "GET", data=data):
+                login_user(actor)
+                try:
+                    with patch("portal.routes.render_template", side_effect=lambda name, **kw: kw):
+                        return hr_report_attendance_nonresponse()
+                finally:
+                    logout_user()
+
+        result = call()
+        self.assertEqual([row["user_id"] for row in result["absent"]], [absent.id])
+        key = result["absent"][0]["key"]
+        form = dict(key=key, version=0, count="1")
+        self.assertEqual(call(form).status_code, 302)
+        with self.assertRaises(Conflict):
+            call(form)
+        self.assertEqual(call()["absent"][0]["total"], 1)
+        call(dict(key=key, version=1, count="0"))
+        self.assertEqual(call()["absent"][0]["total"], 0)
+        call(dict(key=result["late"][0]["key"], version=0, reply="phone", note="reviewed", proposal="OTHER"))
+        call(dict(key=result["scope"], version=0, note="recommendation"))
+        self.assertEqual(AttendanceFollowup.query.count(), 3)
+        env = self.app.jinja_env.overlay(loader=ChoiceLoader([
+            DictLoader({"portal/hr/base.html": "{% block hr_content %}{% endblock %}"}),
+            self.app.jinja_env.loader,
+        ]))
+        template = env.get_template("portal/hr/reports_attendance_nonresponse.html")
+        for suffix in ("", "&print=1"):
+            context = call(suffix=suffix)
+            with self.app.test_request_context(path):
+                html = template.render(**context, csrf_token=lambda: "test", request=type("Request", (), {
+                    "endpoint": "portal.hr_report_attendance_nonresponse"}))
+                for value in ("phone", "reviewed", "recommendation"):
+                    self.assertIn(value, html)
+                self.assertEqual("<form" in html, not suffix)
+
     def test_report_shortcuts_include_absence_matching(self):
         shortcut = next(
             item
