@@ -52513,7 +52513,7 @@ def portal_admin_dashboard():
     add_card(HR_PERF_MANAGE, "الأداء والتقييم", "نماذج ودورات وتكليفات 360.", "bi-clipboard2-check", "portal.portal_admin_hr_perf_dashboard")
     add_card(
         HR_ADMIN_REPORT_SHORTCUTS_READ,
-        "اختصارات تقارير الشؤون الإدارية",
+        "التقرير المفضلة للشؤون الإدارية",
         "وصول سريع إلى أرصدة الإجازات وتقارير الدوام والشؤون الإدارية وتقارير مسار.",
         "bi-lightning-charge",
         "portal.portal_admin_hr_report_shortcuts",
