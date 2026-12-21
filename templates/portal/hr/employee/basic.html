@@ -400,9 +400,9 @@
                   إلى {{ record.effective_to or 'حتى الآن' }}
                 </span>
               </div>
-              {% if item.values %}
+              {% if item["values"] %}
                 <dl class="row mb-0">
-                  {% for field in item.values %}
+                  {% for field in item["values"] %}
                     <div class="col-md-4 col-lg-3 mb-2">
                       <dt class="small text-muted">{{ field.label }}</dt>
                       <dd class="mb-0">{{ field.value }}</dd>
