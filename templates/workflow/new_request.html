@@ -733,6 +733,22 @@
           </div>
 
           {% if schedule_change_form %}
+            {% if schedule_change_form.approval_route_error %}
+              <div class="alert alert-warning py-2" role="status">
+                <strong>تعذّر تحديد مسار الاعتماد:</strong>
+                {{ schedule_change_form.approval_route_error }}
+              </div>
+            {% elif schedule_change_form.approval_route_steps %}
+              <div class="alert alert-info py-2" role="status">
+                <strong>مسار اعتماد هذا الطلب:</strong>
+                <ol class="mb-0 mt-2 pe-4">
+                  {% for step in schedule_change_form.approval_route_steps %}
+                    <li><strong>{{ step.label }}</strong> — {{ step.approver_name }}</li>
+                  {% endfor %}
+                </ol>
+              </div>
+            {% endif %}
+
             <input class="schedule-change-field" type="hidden" name="schedule_change_period_start"
                    value="{{ schedule_change_form.period_start }}" disabled>
 
@@ -1377,7 +1393,11 @@
     function renderPredefinedPreview(){
       if (!predefinedPreview || !predefinedPreviewSteps || !templateSelect) return;
       const steps = predefinedTemplateSteps[String(templateSelect.value || '')] || [];
-      predefinedPreview.classList.toggle('d-none', !steps.length || isDynamic());
+      const selectedOption = templateSelect.options[templateSelect.selectedIndex];
+      const isScheduleChange = Boolean(
+        selectedOption && selectedOption.dataset.scheduleChange === '1'
+      );
+      predefinedPreview.classList.toggle('d-none', !steps.length || isDynamic() || isScheduleChange);
       predefinedPreviewSteps.innerHTML = '';
       steps.forEach(function(step, index){
         if (index > 0) {

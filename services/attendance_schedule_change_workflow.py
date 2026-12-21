@@ -356,12 +356,42 @@ def schedule_change_form_context(
         )
         for work_day in selected_days
     ]
+    approval_route_steps = []
+    approval_route_error = None
+    try:
+        approvers = resolve_schedule_change_approvers(employee)
+        runtime_steps = schedule_change_runtime_steps(approvers)
+        approver_ids = {
+            int(step["approver_user_id"])
+            for step in runtime_steps
+            if step.get("approver_user_id")
+        }
+        approver_names = {
+            int(user.id): user.full_name
+            for user in User.query.filter(User.id.in_(approver_ids)).all()
+        } if approver_ids else {}
+        approval_route_steps = [
+            {
+                "step_order": int(step["step_order"]),
+                "label": step["label"],
+                "approver_name": approver_names.get(
+                    int(step["approver_user_id"]),
+                    f"مستخدم #{int(step['approver_user_id'])}",
+                ),
+            }
+            for step in runtime_steps
+        ]
+    except ScheduleChangeConfigurationError as exc:
+        approval_route_error = str(exc)
+
     return {
         "period_start": selected_start.isoformat(),
         "period_end": (selected_start + timedelta(days=ATTENDANCE_SCHEDULE_PERIOD_DAYS - 1)).isoformat(),
         "source_plan_id": int(source_plan.id) if source_plan else None,
         "current_rows": current_rows,
         "requested_rows": deepcopy(current_rows),
+        "approval_route_steps": approval_route_steps,
+        "approval_route_error": approval_route_error,
         "schedule_options": _active_schedule_options(),
         "day_types": [
             {"value": value, "label": label}
@@ -548,6 +578,13 @@ def resolve_schedule_change_approvers(employee: User) -> dict[str, int]:
         exclude_ids={int(manager.id)},
     )
     if not general_director:
+        # A department head may report directly to the general director. In
+        # that case the same person fills both roles, so one approval should
+        # cover both stages instead of treating the director as missing.
+        same_person_director = resolve_general_director(employee_id)
+        if same_person_director and int(same_person_director.id) == int(manager.id):
+            general_director = same_person_director
+    if not general_director:
         raise ScheduleChangeConfigurationError(
             "لا يمكن إرسال الطلب قبل تحديد المدير العام المسؤول عن جهة الموظف."
         )
@@ -589,27 +626,38 @@ def resolve_schedule_change_approvers(employee: User) -> dict[str, int]:
 
 
 def schedule_change_runtime_steps(approvers: dict[str, int]) -> list[dict]:
-    return [
+    same_approver = int(approvers["manager_user_id"]) == int(
+        approvers["general_director_user_id"]
+    )
+    step_specs = [
         {
-            "step_order": 1,
             "mode": "SEQUENTIAL",
             "approver_kind": "USER",
             "approver_user_id": approvers["manager_user_id"],
-            "label": "المدير المباشر",
-            "reason": "مراجعة المدير المباشر لطلب الموظف.",
+            "label": (
+                "المدير المباشر والمدير العام"
+                if same_approver
+                else "المدير المباشر"
+            ),
+            "reason": (
+                "مراجعة المدير المباشر والمدير العام لطلب الموظف باعتماد واحد."
+                if same_approver
+                else "مراجعة المدير المباشر لطلب الموظف."
+            ),
             "sla_days": 3,
         },
-        {
-            "step_order": 2,
+    ]
+    if not same_approver:
+        step_specs.append({
             "mode": "SEQUENTIAL",
             "approver_kind": "USER",
             "approver_user_id": approvers["general_director_user_id"],
             "label": "المدير العام",
             "reason": "مراجعة المدير العام للجهة.",
             "sla_days": 3,
-        },
+        })
+    step_specs.extend([
         {
-            "step_order": 3,
             "mode": "SEQUENTIAL",
             "approver_kind": "USER",
             "approver_user_id": approvers["hr_approver_user_id"],
@@ -618,7 +666,6 @@ def schedule_change_runtime_steps(approvers: dict[str, int]) -> list[dict]:
             "sla_days": 3,
         },
         {
-            "step_order": 4,
             "mode": "SEQUENTIAL",
             "approver_kind": "USER",
             "approver_user_id": approvers["secretary_general_user_id"],
@@ -626,6 +673,10 @@ def schedule_change_runtime_steps(approvers: dict[str, int]) -> list[dict]:
             "reason": "الاعتماد النهائي الذي يجعل التعديل نافذاً.",
             "sla_days": 3,
         },
+    ])
+    return [
+        {"step_order": step_order, **step}
+        for step_order, step in enumerate(step_specs, start=1)
     ]
 
 
@@ -824,8 +875,25 @@ def activate_schedule_change_request(
     now = decided_at or datetime.utcnow()
     steps = _approval_step_times(int(workflow_request_id))
     manager_step = steps.get(1)
-    director_step = steps.get(2)
-    hr_step = steps.get(3)
+    same_approver = bool(
+        record.manager_user_id
+        and record.general_director_user_id
+        and int(record.manager_user_id) == int(record.general_director_user_id)
+    )
+    second_step = steps.get(2)
+    collapsed_manager_director_steps = bool(
+        same_approver
+        and second_step
+        and _clean_text(getattr(second_step, "routing_label", "")) == "الشؤون البشرية"
+    )
+    if collapsed_manager_director_steps:
+        director_step = manager_step
+        hr_step = second_step
+    else:
+        # Keep correct attribution for requests created before the combined
+        # manager/director stage was introduced.
+        director_step = second_step
+        hr_step = steps.get(3)
     plan = HRAttendanceSchedulePlan(
         user_id=int(record.employee_id),
         manager_user_id=record.manager_user_id,
