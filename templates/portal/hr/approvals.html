@@ -327,9 +327,9 @@
           <tbody>
           {% for r in attendance_delay_reqs %}
             {% set delay_standalone = r.is_standalone_delay|default(false) %}
-            {% set delay_status = ((r.case_status or '') if delay_standalone else (r.workflow_request.status or ''))|upper %}
+            {% set delay_status = ((r.final_status or r.case_status or '') if delay_standalone else (r.workflow_request.status or ''))|upper %}
             {% set delay_badge = 'warning' if delay_status in ['IN_PROGRESS', 'PENDING_EMPLOYEE', 'PENDING_SECRETARY_GENERAL', 'ASSIGNED_ADMIN_FINANCE', 'RETURNED_TO_SECRETARY_GENERAL'] else ('success' if delay_status in ['APPROVED', 'CLOSED'] else ('danger' if delay_status == 'REJECTED' else 'secondary')) %}
-            {% set delay_status_label = 'بانتظار الإجراء' if delay_status in ['IN_PROGRESS', 'PENDING_EMPLOYEE', 'PENDING_SECRETARY_GENERAL', 'ASSIGNED_ADMIN_FINANCE', 'RETURNED_TO_SECRETARY_GENERAL'] else ('معتمد' if delay_status in ['APPROVED', 'CLOSED'] else ('مرفوض' if delay_status == 'REJECTED' else delay_status)) %}
+            {% set delay_status_label = 'بانتظار الإجراء' if delay_status in ['IN_PROGRESS', 'PENDING_EMPLOYEE', 'PENDING_SECRETARY_GENERAL', 'ASSIGNED_ADMIN_FINANCE', 'RETURNED_TO_SECRETARY_GENERAL'] else ('مقبول' if delay_status == 'APPROVED' else ('منتهية' if delay_status == 'CLOSED' else ('مرفوض' if delay_status == 'REJECTED' else delay_status))) %}
             <tr>
               <td class="text-muted">{{ r.workflow_request.id if r.workflow_request else r.id }}</td>
               <td class="fw-semibold">

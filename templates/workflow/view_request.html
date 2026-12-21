@@ -97,7 +97,7 @@
   <div>
     <h3 class="mb-1">📄 الطلب #{{ req.id }}</h3>
     <small class="text-muted">
-      الحالة: <span class="badge {{ 'bg-secondary' if req.status == 'CLOSED' else ('bg-success' if req.status == 'APPROVED' else ('bg-danger' if req.status == 'REJECTED' else 'bg-primary')) }}">{{ req.status|workflow_status_label }}</span>
+      الحالة: <span class="badge {{ 'bg-secondary' if req.status == 'CLOSED' else ('bg-success' if req.status == 'APPROVED' else ('bg-danger' if req.status == 'REJECTED' else 'bg-primary')) }}">{% if attendance_delay_case and req.status in ['APPROVED', 'REJECTED'] %}{{ 'مقبول' if req.status == 'APPROVED' else 'مرفوض' }}{% else %}{{ req.status|workflow_status_label }}{% endif %}</span>
       · الأولوية: <span class="badge {{ 'text-bg-danger' if req.priority == 'URGENT' else ('text-bg-warning' if req.priority == 'HIGH' else 'text-bg-light border') }}">{{ req.priority|ui_label }}</span>
       {% if inst %} · الخطوة الحالية: <strong>{{ inst.current_step_order }}</strong>{% endif %}
       {% if cycle_count > 1 %} · الدورة الحالية: <strong>{{ req.cycle_number or 1 }}</strong>{% endif %}
@@ -529,6 +529,13 @@
             <div class="alert alert-danger mt-2 mb-0 py-2 small">
               <strong>تنبيه تأخر الرد:</strong>
               مضت أكثر من ساعتين دون تزويد التبرير؛ قد تُتخذ إجراءات إدارية بحق الموظف، وتم تبليغ الشؤون البشرية والشؤون الإدارية.
+            </div>
+          {% endif %}
+          {% if attendance_delay_case.final_status == 'REJECTED' and attendance_delay_case.disciplinary_recommendation and current_user.has_perm('HR_DISCIPLINE_MANAGE') %}
+            <div class="alert alert-danger mt-2 mb-0 py-2 small">
+              توصية الشؤون الإدارية: <strong>{{ attendance_delay_case.disciplinary_recommendation }}</strong>
+              · {{ attendance_delay_case.rejection_year_count }} حالات رفض في {{ attendance_delay_case.delay_day[:4] }}.
+              <a class="btn btn-sm btn-outline-primary ms-2" href="{{ url_for('portal.hr_discipline_new', employee_id=attendance_delay_case.employee_id, attendance_delay_case_id=attendance_delay_case.id, category='WARNING', title=('توصية ' ~ attendance_delay_case.disciplinary_recommendation ~ ' بشأن تكرار رفض التبرير'), description=('مراجعة تبرير التأخير #' ~ attendance_delay_case.id ~ '؛ عدد حالات الرفض خلال ' ~ attendance_delay_case.delay_day[:4] ~ ': ' ~ attendance_delay_case.rejection_year_count)) }}">تسجيلها في ملف الموظف</a>
             </div>
           {% endif %}
         {% endif %}
@@ -1465,10 +1472,10 @@
 
           <div class="d-flex gap-2">
             {% if execution_can_approve|default(true) %}
-              <button class="btn btn-success w-100" name="decision" value="APPROVED">متابعة</button>
+              <button class="btn btn-success w-100" name="decision" value="APPROVED">{{ 'مقبول' if attendance_delay_secretary_decision else 'متابعة' }}</button>
             {% endif %}
             {% if execution_can_reject|default(true) %}
-              <button class="btn btn-danger w-100" name="decision" value="REJECTED">توقيف المسار</button>
+              <button class="btn btn-danger w-100" name="decision" value="REJECTED">{{ 'مرفوض' if attendance_delay_case else 'توقيف المسار' }}</button>
             {% endif %}
           </div>
         </form>

@@ -256,7 +256,9 @@ from services.workflow_report_email import (
 )
 from services.attendance_delay_workflow import (
     ATTENDANCE_DELAY_RESPONSE_LABEL,
+    attendance_delay_admin_finance_user_ids,
     attendance_delay_participant_user_ids,
+    attendance_delay_secretary_user_ids,
     archive_delay_workflow_snapshot,
     can_user_reopen_attendance_delay_workflow,
     get_delay_case_for_request,
@@ -267,6 +269,7 @@ from services.notification_email import (
     enqueue_notification_email,
 )
 from services.hr_request_workflow import (
+    administrative_affairs_manager_user_ids,
     resolve_responsible_managers,
     secretary_general_user_ids,
 )
@@ -4205,6 +4208,22 @@ def _user_can_view_request(user, req: WorkflowRequest) -> bool:
     # open the linked conversation.
     try:
         if user_id in attendance_delay_participant_user_ids(req):
+            return True
+    except Exception:
+        pass
+
+    # Administrative Affairs receives the final outcome for review and needs
+    # read access to the linked delay record even when it was not assigned an
+    # earlier workflow step.
+    try:
+        if is_attendance_delay_workflow(req) and user_id in {
+            int(value)
+            for value in (
+                *attendance_delay_admin_finance_user_ids(),
+                *administrative_affairs_manager_user_ids(),
+            )
+            if value
+        }:
             return True
     except Exception:
         pass
@@ -8176,6 +8195,7 @@ def view_request(request_id):
     steps = []
     current_step = None
     can_decide = False
+    attendance_delay_secretary_decision = False
     execution_can_approve = True
     execution_can_reject = True
     can_escalate = False
@@ -8198,6 +8218,11 @@ def view_request(request_id):
         current_step = next((s for s in steps if s.step_order == inst.current_step_order), None)
         if current_step and current_step.status == "PENDING":
             can_decide = any(_user_can_act_on_step(u, current_step) for u in actor_users)
+            if attendance_delay_case and can_decide:
+                try:
+                    attendance_delay_secretary_decision = int(current_user.id) in attendance_delay_secretary_user_ids()
+                except (TypeError, ValueError):
+                    attendance_delay_secretary_decision = False
             if execution.get("execution_context") != "SELF":
                 execution_can_approve = can_execute_action(
                     "APPROVE",
@@ -9416,6 +9441,7 @@ def view_request(request_id):
             else execution
         ),
         attendance_delay_case=attendance_delay_case,
+        attendance_delay_secretary_decision=attendance_delay_secretary_decision,
         attendance_schedule_change=attendance_schedule_change,
         attendance_delay_direct_managers=attendance_delay_direct_managers,
         attendance_delay_employee=attendance_delay_employee,

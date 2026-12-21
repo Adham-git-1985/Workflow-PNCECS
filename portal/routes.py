@@ -481,6 +481,7 @@ from services.attendance_delay_workflow import (
     ATTENDANCE_DELAY_CASE_ADMIN_ACTION,
     ATTENDANCE_DELAY_CASE_CLOSED,
     ATTENDANCE_DELAY_CASE_CLOSED_EVENT,
+    ATTENDANCE_DELAY_CASE_FINAL_DECISION,
     ATTENDANCE_DELAY_CASE_EMPLOYEE_SUBMITTED,
     ATTENDANCE_DELAY_CASE_NOTICE,
     ATTENDANCE_DELAY_CASE_PENDING_EMPLOYEE,
@@ -505,6 +506,7 @@ from services.attendance_delay_workflow import (
     json_payload,
     notify_attendance_delay_case,
     purge_orphan_delay_cases,
+    update_attendance_delay_rejection_recommendation,
 )
 from services.attendance_delay_report import (
     REPORT_TITLE as ATTENDANCE_DELAY_REPORT_TITLE,
@@ -711,9 +713,9 @@ def _attendance_delay_access_allowed():
 
     The existing HR report permission remains the primary control.  The
     attendance-delay procedure is also an Administrative Affairs action, so
-    explicitly assigned Administrative Affairs managers and the supported HR
-    roles must be able to open the report even when their installation has not
-    granted the generic HR_REPORTS_VIEW key.
+    Administrative Affairs staff resolved for delay notices, managers, and the
+    supported HR roles must be able to open the report even when their
+    installation has not granted the generic HR_REPORTS_VIEW key.
     """
     if not current_user.is_authenticated:
         return False
@@ -742,6 +744,13 @@ def _attendance_delay_access_allowed():
         }:
             return True
     except Exception:
+        pass
+    try:
+        if int(current_user.id) in {
+            int(user_id) for user_id in attendance_delay_admin_finance_user_ids()
+        }:
+            return True
+    except (TypeError, ValueError):
         pass
     try:
         return int(current_user.id) in {
@@ -13717,7 +13726,7 @@ def hr_report_delay():
     )
 
 
-def _attendance_delay_report_cases():
+def _attendance_delay_report_cases(*, page: int | None = None):
     """Return delay workflows matching the administrative report filters."""
     query = (
         HRAttendanceDelayRequest.query
@@ -13764,12 +13773,13 @@ def _attendance_delay_report_cases():
     elif response_state == "PENDING":
         query = query.filter(HRAttendanceDelayRequest.employee_responded_at.is_(None))
 
-    return (
-        query
-        .order_by(HRAttendanceDelayRequest.delay_day.desc(), HRAttendanceDelayRequest.id.desc())
-        .limit(500)
-        .all()
+    query = query.order_by(
+        HRAttendanceDelayRequest.delay_day.desc(),
+        HRAttendanceDelayRequest.id.desc(),
     )
+    if page is not None:
+        return query.paginate(page=max(1, int(page)), per_page=100, error_out=False)
+    return query.limit(500).all()
 
 
 def _nonresponse_rows(start, end, ids):
@@ -14061,7 +14071,22 @@ def hr_attendance_delay_case(case_id):
         .all()
     )
     payload = case.response_payload()
+    recorded_discipline_case = HRDisciplinaryCase.query.filter_by(
+        attendance_delay_case_id=case.id,
+    ).first()
     status = (getattr(case, "case_status", None) or ATTENDANCE_DELAY_CASE_PENDING_EMPLOYEE).upper()
+    final_decision = (getattr(case, "final_status", None) or "").strip().upper()
+    decision_label = {
+        "APPROVED": "مقبول",
+        "REJECTED": "مرفوض",
+    }.get(final_decision)
+    display_stage_label = (
+        "تم قبول التبرير"
+        if final_decision == "APPROVED"
+        else "تم رفض التبرير"
+        if final_decision == "REJECTED"
+        else attendance_delay_case_stage_label(status)
+    )
     assignments = _attendance_delay_assignment_rows(case)
     current_round = _attendance_delay_current_round(case)
     current_round_assignments = (
@@ -14116,8 +14141,10 @@ def hr_attendance_delay_case(case_id):
         request_row=req_row,
         payload=payload,
         status=status,
-        status_label=attendance_delay_case_status_label(status),
-        stage_label=attendance_delay_case_stage_label(status),
+        status_label=decision_label or attendance_delay_case_status_label(status),
+        stage_label=display_stage_label,
+        decision_label=decision_label,
+        recorded_discipline_case=recorded_discipline_case,
         attachments=attachments,
         audit_rows=audit_rows,
         assignments=assignments,
@@ -14151,10 +14178,14 @@ def hr_attendance_delay_case(case_id):
 @_attendance_delay_perm
 def hr_report_attendance_delay_workflow():
     """Show the delay + justification workflow report in the HR reports area."""
-    cases = _attendance_delay_report_cases()
+    pagination = _attendance_delay_report_cases(
+        page=request.args.get("page", 1, type=int) or 1,
+    )
+    cases = pagination.items
     return render_template(
         'portal/hr/reports_attendance_delay_workflow.html',
         rows=attendance_delay_report_data(cases),
+        pagination=pagination,
         users=_list_hr_users(exclude_attendance_exempt=True),
         from_date=(request.args.get("from_date") or request.args.get("from") or "").strip(),
         to_date=(request.args.get("to_date") or request.args.get("to") or "").strip(),
@@ -14626,7 +14657,7 @@ def hr_attendance_delay_respond(case_id):
 @portal_bp.route('/hr/attendance/delay/<int:case_id>/secretary-action', methods=['POST'])
 @login_required
 def hr_attendance_delay_secretary_action(case_id):
-    """Finish a notice or assign it to one or more Administrative/Financial employees."""
+    """Record the Secretary-General decision or assign an administrative review."""
     case = HRAttendanceDelayRequest.query.get_or_404(case_id)
     req_row = case.workflow_request
     if WorkflowInstance.query.filter_by(request_id=req_row.id).first():
@@ -14732,7 +14763,12 @@ def hr_attendance_delay_secretary_action(case_id):
                 event_suffix=f"ASSIGNED_ROUND_{round_no}",
             )
             flash("تمت إعادة إرسال المعاملة إلى الأشخاص المحددين في الشؤون الإدارية والمالية.", "success")
-        elif action == "CLOSE":
+        elif action in {"APPROVE", "REJECT", "CLOSE"}:
+            decision = {
+                "APPROVE": "APPROVED",
+                "REJECT": "REJECTED",
+                "CLOSE": "CLOSED",
+            }[action]
             for assignment in _attendance_delay_assignment_rows(case):
                 if (getattr(assignment, "status", "") or "").upper() == "PENDING":
                     assignment.status = "CANCELLED"
@@ -14741,30 +14777,76 @@ def hr_attendance_delay_secretary_action(case_id):
             case.secretary_general_action_at = now
             case.secretary_general_action_by_id = current_user.id
             case.case_status = ATTENDANCE_DELAY_CASE_CLOSED
-            case.final_status = "CLOSED"
+            case.final_status = decision
             case.final_decision_at = now
             case.final_decision_by_id = current_user.id
-            req_row.status = "CLOSED"
-            req_row.current_role = "ATTENDANCE_DELAY_CLOSED"
+            req_row.status = decision
+            req_row.current_role = f"ATTENDANCE_DELAY_{decision}"
+            rejection_summary = (
+                update_attendance_delay_rejection_recommendation(case)
+                if decision == "REJECTED"
+                else None
+            )
+            decision_label = {
+                "APPROVED": "مقبول",
+                "REJECTED": "مرفوض",
+                "CLOSED": "منتهية",
+            }[decision]
+            audit_note = (
+                f"قرار الأمين العام: {decision_label}."
+                if decision != "CLOSED"
+                else "تم إنهاء إشعار التأخير من الأمين العام."
+            )
+            if note:
+                audit_note += f"\n{note}"
             _attendance_delay_case_audit(
                 case,
-                action=ATTENDANCE_DELAY_CASE_CLOSED_EVENT,
+                action=ATTENDANCE_DELAY_CASE_FINAL_DECISION,
                 old_status=old_status,
                 new_status=case.case_status,
-                note=note or "تم إنهاء إشعار التأخير من الأمين العام.",
+                note=audit_note,
                 actor_id=current_user.id,
             )
             archive_delay_workflow_snapshot(req_row, owner_id=current_user.id)
-            recipients = {int(case.employee_id), int(case.initiated_by_id)}
+            recipients = {
+                int(case.employee_id),
+                int(case.initiated_by_id),
+                *attendance_delay_admin_finance_user_ids(),
+                *administrative_affairs_manager_user_ids(),
+            }
+            decision_message = (
+                f"نتيجة الأمين العام لتبرير التأخير #{case.id} للموظف "
+                f"{getattr(case.employee, 'full_name', case.employee_id)}: {decision_label}."
+            )
+            if rejection_summary:
+                decision_message += (
+                    f" التكرار خلال {rejection_summary['year']}: "
+                    f"{rejection_summary['count']}."
+                )
+                if rejection_summary["recommendation"]:
+                    decision_message += (
+                        f" توصية إدارية: {rejection_summary['recommendation']}."
+                    )
             notify_attendance_delay_case(
                 case,
-                f"تم إنهاء إشعار تأخير الدوام #{case.id} من الأمين العام.",
+                decision_message,
                 user_ids=recipients,
-                notification_type=ATTENDANCE_DELAY_CASE_CLOSED_EVENT,
+                notification_type=(
+                    ATTENDANCE_DELAY_CASE_CLOSED_EVENT
+                    if decision == "CLOSED"
+                    else ATTENDANCE_DELAY_CASE_FINAL_DECISION
+                ),
                 actor_id=current_user.id,
-                event_suffix="CLOSED",
+                event_suffix="CLOSED" if decision == "CLOSED" else f"FINAL_{decision}",
             )
-            flash("تم إنهاء إشعار التأخير.", "success")
+            flash(
+                (
+                    "تم إنهاء إشعار التأخير."
+                    if decision == "CLOSED"
+                    else f"تم حفظ القرار: {decision_label}، وإبلاغ الشؤون الإدارية للاطلاع."
+                ),
+                "success",
+            )
         else:
             flash("الإجراء المطلوب غير صالح.", "warning")
             return redirect(url_for('portal.hr_attendance_delay_case', case_id=case.id))
@@ -17661,7 +17743,7 @@ def _attendance_analysis_delay_approved_by_secretary(case, *, secretary_ids=None
     if final_status in {"APPROVED", "CLOSED"} and (
         actor_ids.intersection(secretary_ids)
         or (
-            final_status == "CLOSED"
+            final_status in {"APPROVED", "CLOSED"}
             and getattr(case, "secretary_general_action_by_id", None)
         )
     ):
@@ -56718,6 +56800,7 @@ def hr_discipline_home():
 def hr_discipline_new():
     if request.method == "POST":
         employee_id = int(request.form.get("employee_id") or 0)
+        attendance_delay_case_id = request.form.get("attendance_delay_case_id", type=int)
         title = (request.form.get("title") or "").strip()
         category = (request.form.get("category") or "VIOLATION").strip()
         severity = (request.form.get("severity") or "LOW").strip()
@@ -56727,8 +56810,25 @@ def hr_discipline_new():
             flash("الموظف والعنوان مطلوبان.", "danger")
             return redirect(url_for("portal.hr_discipline_new"))
 
+        source_delay_case = None
+        if attendance_delay_case_id:
+            source_delay_case = HRAttendanceDelayRequest.query.filter_by(
+                id=attendance_delay_case_id,
+                employee_id=employee_id,
+                final_status="REJECTED",
+            ).first()
+            if not source_delay_case or not source_delay_case.disciplinary_recommendation:
+                abort(400)
+            existing_record = HRDisciplinaryCase.query.filter_by(
+                attendance_delay_case_id=source_delay_case.id,
+            ).first()
+            if existing_record:
+                flash("سُجلت هذه التوصية في ملف الموظف مسبقاً.", "info")
+                return redirect(url_for("portal.hr_discipline_view", case_id=existing_record.id))
+
         c = HRDisciplinaryCase(
             employee_id=employee_id,
+            attendance_delay_case_id=(source_delay_case.id if source_delay_case else None),
             title=title,
             category=category,
             severity=severity,
@@ -56749,7 +56849,18 @@ def hr_discipline_new():
         .order_by(func.lower(func.coalesce(name_expr, User.email)).asc(), User.id.asc())
         .all()
     )
-    return render_template("portal/hr/discipline_new.html", users=users)
+    initial_category = (request.args.get("category") or "VIOLATION").strip().upper()
+    if initial_category not in {"VIOLATION", "WARNING", "INVESTIGATION"}:
+        initial_category = "VIOLATION"
+    return render_template(
+        "portal/hr/discipline_new.html",
+        users=users,
+        selected_employee_id=request.args.get("employee_id", type=int),
+        attendance_delay_case_id=request.args.get("attendance_delay_case_id", type=int),
+        initial_category=initial_category,
+        initial_title=(request.args.get("title") or "").strip()[:200],
+        initial_description=(request.args.get("description") or "").strip()[:4000],
+    )
 
 
 @portal_bp.route("/hr/discipline/<int:case_id>")

@@ -3686,6 +3686,11 @@ class HRDisciplinaryCase(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     employee_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    attendance_delay_case_id = db.Column(
+        db.Integer,
+        db.ForeignKey("hr_attendance_delay_request.id"),
+        nullable=True,
+    )
     category = db.Column(db.String(30), nullable=False, default="VIOLATION")  # VIOLATION/WARNING/INVESTIGATION
     severity = db.Column(db.String(10), nullable=False, default="LOW")  # LOW/MED/HIGH
     status = db.Column(db.String(20), nullable=False, default="OPEN")  # OPEN/UNDER_REVIEW/CLOSED
@@ -3708,6 +3713,14 @@ class HRDisciplinaryCase(db.Model):
     work_governorate = db.relationship("HRLookupItem", foreign_keys=[work_governorate_lookup_id], lazy="joined")
     work_location = db.relationship("HRLookupItem", foreign_keys=[work_location_lookup_id], lazy="joined")
     assigned_to = db.relationship("User", foreign_keys=[assigned_to_id], lazy="joined")
+
+    __table_args__ = (
+        db.Index(
+            "uq_hr_disciplinary_case_attendance_delay_case",
+            "attendance_delay_case_id",
+            unique=True,
+        ),
+    )
 
 
 class HRDisciplinaryAction(db.Model):
@@ -4888,6 +4901,8 @@ class HRAttendanceDelayRequest(db.Model):
     final_status = db.Column(db.String(20), nullable=True, index=True)
     final_decision_at = db.Column(db.DateTime, nullable=True)
     final_decision_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+    rejection_year_count = db.Column(db.Integer, nullable=True)
+    disciplinary_recommendation = db.Column(db.String(30), nullable=True)
 
     notice_archived_file_id = db.Column(db.Integer, db.ForeignKey("archived_file.id"), nullable=True)
     blank_justification_archived_file_id = db.Column(db.Integer, db.ForeignKey("archived_file.id"), nullable=True)

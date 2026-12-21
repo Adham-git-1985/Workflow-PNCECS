@@ -18,6 +18,7 @@
         <div><span class="text-muted">العنوان:</span> {{ c.title }}</div>
         <div><span class="text-muted">الخطورة:</span> {{ c.severity }}</div>
         <div><span class="text-muted">الوصف:</span> {{ c.description or '-' }}</div>
+        {% if c.attendance_delay_case_id %}<div><span class="text-muted">مصدر التوصية:</span> تبرير التأخير #{{ c.attendance_delay_case_id }}</div>{% endif %}
       </div>
     </div>
 

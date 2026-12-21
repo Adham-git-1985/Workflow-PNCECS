@@ -22,6 +22,7 @@ from models import (
     AuditLog,
     Department,
     Directorate,
+    HRDisciplinaryCase,
     HRAttendanceDelayAssignment,
     HRAttendanceDelayRequest,
     Notification,
@@ -65,6 +66,7 @@ ATTENDANCE_DELAY_CASE_EMPLOYEE_SUBMITTED = "ATTENDANCE_DELAY_EMPLOYEE_SUBMITTED"
 ATTENDANCE_DELAY_CASE_ASSIGNED = "ATTENDANCE_DELAY_ASSIGNED"
 ATTENDANCE_DELAY_CASE_ADMIN_ACTION = "ATTENDANCE_DELAY_ADMIN_ACTION"
 ATTENDANCE_DELAY_CASE_CLOSED_EVENT = "ATTENDANCE_DELAY_CLOSED"
+ATTENDANCE_DELAY_CASE_FINAL_DECISION = "ATTENDANCE_DELAY_FINAL_DECISION"
 ATTENDANCE_DELAY_ADMIN_ACTION_PERMISSION = "HR_ATTENDANCE_DELAY_ADMIN_ACTION"
 logger = logging.getLogger(__name__)
 
@@ -739,6 +741,88 @@ def mark_delay_case_final(
     return case
 
 
+def update_attendance_delay_rejection_recommendation(
+    case: HRAttendanceDelayRequest | None,
+) -> dict | None:
+    """Store the employee's yearly rejected-justification count and next HR recommendation.
+
+    The first recommendation is a warning after three rejected justifications.
+    A reprimand recommendation waits for the warning to be recorded in the
+    employee's discipline record, then requires three more rejected cases.
+    """
+    if not case or (getattr(case, "final_status", None) or "").strip().upper() != "REJECTED":
+        return None
+
+    delay_day = str(getattr(case, "delay_day", "") or "").strip()
+    year = delay_day[:4]
+    if len(year) != 4 or not year.isdigit():
+        return None
+
+    db.session.flush()
+    year_start = f"{year}-01-01"
+    year_end = f"{year}-12-31"
+    employee_id = int(case.employee_id)
+    rejected_cases = HRAttendanceDelayRequest.query.filter(
+        HRAttendanceDelayRequest.employee_id == employee_id,
+        HRAttendanceDelayRequest.final_status == "REJECTED",
+        HRAttendanceDelayRequest.delay_day >= year_start,
+        HRAttendanceDelayRequest.delay_day <= year_end,
+    )
+    rejected_count = int(rejected_cases.count() or 0)
+    recommendation = (getattr(case, "disciplinary_recommendation", None) or "").strip() or None
+    new_recommendation = False
+
+    if not recommendation and rejected_count >= 3:
+        previous_recommendation = (
+            HRAttendanceDelayRequest.query
+            .filter(
+                HRAttendanceDelayRequest.employee_id == employee_id,
+                HRAttendanceDelayRequest.delay_day >= year_start,
+                HRAttendanceDelayRequest.delay_day <= year_end,
+                HRAttendanceDelayRequest.final_status == "REJECTED",
+                HRAttendanceDelayRequest.id != int(case.id),
+                HRAttendanceDelayRequest.disciplinary_recommendation.isnot(None),
+            )
+            .order_by(
+                HRAttendanceDelayRequest.rejection_year_count.desc(),
+                HRAttendanceDelayRequest.final_decision_at.desc(),
+                HRAttendanceDelayRequest.id.desc(),
+            )
+            .first()
+        )
+        if previous_recommendation is None:
+            recommendation = "تنبيه"
+            new_recommendation = True
+        else:
+            recorded_action = HRDisciplinaryCase.query.filter_by(
+                attendance_delay_case_id=previous_recommendation.id,
+            ).first()
+            if recorded_action and recorded_action.created_at:
+                followup_rejections = int(
+                    HRAttendanceDelayRequest.query.filter(
+                        HRAttendanceDelayRequest.employee_id == employee_id,
+                        HRAttendanceDelayRequest.final_status == "REJECTED",
+                        HRAttendanceDelayRequest.final_decision_at > recorded_action.created_at,
+                        HRAttendanceDelayRequest.delay_day >= year_start,
+                        HRAttendanceDelayRequest.delay_day <= year_end,
+                    ).count()
+                    or 0
+                )
+                if followup_rejections >= 3:
+                    recommendation = "لفت نظر"
+                    new_recommendation = True
+
+    case.rejection_year_count = rejected_count
+    case.disciplinary_recommendation = recommendation
+    db.session.add(case)
+    return {
+        "year": year,
+        "count": rejected_count,
+        "recommendation": recommendation,
+        "new_recommendation": new_recommendation,
+    }
+
+
 def notify_delay_participants(
     req: WorkflowRequest | None,
     message: str,
@@ -791,22 +875,44 @@ def notify_delay_final_decision(req: WorkflowRequest, status: str, actor_id: int
     case = get_delay_case_for_request(req.id)
     if not case:
         return
+    normalized_status = (status or "").strip().upper()
+    rejection_summary = (
+        update_attendance_delay_rejection_recommendation(case)
+        if normalized_status == "REJECTED"
+        else None
+    )
+    try:
+        is_secretary_decision = int(actor_id or 0) in attendance_delay_secretary_user_ids()
+    except (TypeError, ValueError):
+        is_secretary_decision = False
+    decision_author = "الأمين العام" if is_secretary_decision else "المعتمد"
     notify_delay_participants(
         req,
-        f"تم اتخاذ قرار {status} بشأن تبرير التأخير عن العمل #{req.id}.",
+        f"قرار {decision_author} بشأن تبرير التأخير #{req.id}: {'مقبول' if normalized_status == 'APPROVED' else 'مرفوض'}.",
         user_ids={int(case.employee_id)},
-        notification_type="ATTENDANCE_DELAY_FINAL_DECISION",
+        notification_type=ATTENDANCE_DELAY_CASE_FINAL_DECISION,
         actor_id=actor_id,
         email_delivery_mode=ATTENDANCE_DELAY_EMAIL_MODE,
     )
     recipients = _as_ids((case.initiated_by_id,))
     recipients.update(hr_notification_user_ids())
-    status_label = "اعتماد نهائي" if status == "APPROVED" else "رفض نهائي"
+    recipients.update(attendance_delay_admin_finance_user_ids())
+    status_label = "مقبول" if normalized_status == "APPROVED" else "مرفوض"
+    message = (
+        f"نتيجة {decision_author} لتبرير التأخير #{req.id} للموظف "
+        f"{getattr(case.employee, 'full_name', case.employee_id)}: {status_label}."
+    )
+    if rejection_summary:
+        message += f" التكرار خلال {rejection_summary['year']}: {rejection_summary['count']}."
+        if rejection_summary["recommendation"]:
+            message += f" توصية إدارية: {rejection_summary['recommendation']}."
     notify_delay_participants(
         req,
-        f"{status_label} لمسار نموذج تأخير عن العمل #{req.id} للموظف {getattr(case.employee, 'full_name', case.employee_id)}.",
+        message,
         user_ids=recipients,
         actor_id=actor_id,
+        notification_type=ATTENDANCE_DELAY_CASE_FINAL_DECISION,
+        email_delivery_mode=ATTENDANCE_DELAY_EMAIL_MODE,
     )
 
 

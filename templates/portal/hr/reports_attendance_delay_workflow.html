@@ -68,7 +68,7 @@
 </div>
 
 <div class="alert alert-info small">
-  يعرض التقرير حتى 500 إشعار مطابق. النموذج Word المحدّث والملفات متاحة من صفحة الإشعار.
+  تُحفظ جميع السجلات وتُعرض على صفحات من 100 سجل. النموذج Word والملفات متاحة من صفحة الإشعار.
 </div>
 
 <div class="card shadow-sm">
@@ -109,7 +109,13 @@
             <div>{{ row.reached_label }}</div>
             <div class="small text-muted">{{ row.reached_target }}</div>
           </td>
-          <td><span class="badge {% if row.request_status == 'معتمد' %}text-bg-success{% elif row.request_status == 'مرفوض' %}text-bg-danger{% elif row.request_status == 'قيد المعالجة' %}text-bg-primary{% else %}text-bg-secondary{% endif %}">{{ row.request_status }}</span></td>
+          <td>
+            <span class="badge {% if row.request_status in ['معتمد', 'مقبول'] %}text-bg-success{% elif row.request_status == 'مرفوض' %}text-bg-danger{% elif row.request_status == 'قيد المعالجة' %}text-bg-primary{% else %}text-bg-secondary{% endif %}">{{ row.request_status }}</span>
+            {% if row.final_status == 'REJECTED' and row.rejection_year_count %}
+            <div class="small text-muted mt-1">{{ row.rejection_year_count }} خلال {{ row.delay_day[:4] }}</div>
+            {% if row.disciplinary_recommendation %}<div class="small fw-semibold text-warning-emphasis">توصية: {{ row.disciplinary_recommendation }}</div>{% endif %}
+            {% endif %}
+          </td>
           <td>
             {% set responders = [] %}
             {% for step in row.steps if step.responder != '—' %}
@@ -130,4 +136,28 @@
     </table>
   </div>
 </div>
+
+{% if pagination.pages > 1 %}
+<nav class="mt-3" aria-label="صفحات سجل تبريرات التأخير">
+  <ul class="pagination justify-content-center flex-wrap">
+    <li class="page-item {% if not pagination.has_prev %}disabled{% endif %}">
+      {% if pagination.has_prev %}
+      <a class="page-link" href="{{ url_for('portal.hr_report_attendance_delay_workflow', page=pagination.prev_num, from_date=from_date, to_date=to_date, user_id=selected_user_id, status=selected_status, response_state=selected_response_state) }}">السابق</a>
+      {% else %}<span class="page-link">السابق</span>{% endif %}
+    </li>
+    {% for page_number in pagination.iter_pages(left_edge=1, left_current=2, right_current=3, right_edge=1) %}
+      {% if page_number %}
+      <li class="page-item {% if page_number == pagination.page %}active{% endif %}">
+        <a class="page-link" href="{{ url_for('portal.hr_report_attendance_delay_workflow', page=page_number, from_date=from_date, to_date=to_date, user_id=selected_user_id, status=selected_status, response_state=selected_response_state) }}">{{ page_number }}</a>
+      </li>
+      {% else %}<li class="page-item disabled"><span class="page-link">…</span></li>{% endif %}
+    {% endfor %}
+    <li class="page-item {% if not pagination.has_next %}disabled{% endif %}">
+      {% if pagination.has_next %}
+      <a class="page-link" href="{{ url_for('portal.hr_report_attendance_delay_workflow', page=pagination.next_num, from_date=from_date, to_date=to_date, user_id=selected_user_id, status=selected_status, response_state=selected_response_state) }}">التالي</a>
+      {% else %}<span class="page-link">التالي</span>{% endif %}
+    </li>
+  </ul>
+</nav>
+{% endif %}
 {% endblock %}

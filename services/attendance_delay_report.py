@@ -351,9 +351,17 @@ def _build_case_data(
     else:
         attachment_names = attachment_names_by_request.get(request_id_for_attachments, [])
     notice_status = (getattr(case, "case_status", None) or "").strip().upper()
+    final_status = (getattr(case, "final_status", None) or "").strip().upper()
     report_status_label = _workflow_status_label(workflow_status)
+    if final_status == "APPROVED" or workflow_status == "APPROVED":
+        report_status_label = "مقبول"
+    elif final_status == "REJECTED" or workflow_status == "REJECTED":
+        report_status_label = "مرفوض"
     if not instance and notice_status:
-        report_status_label = _NOTICE_STATUS_LABELS.get(notice_status, "قيد المعالجة")
+        report_status_label = {
+            "APPROVED": "مقبول",
+            "REJECTED": "مرفوض",
+        }.get(final_status, _NOTICE_STATUS_LABELS.get(notice_status, "قيد المعالجة"))
         employee_name = _user_name(getattr(case, "employee_id", None), user_map)
         assigned_name = _user_name(getattr(case, "current_assignee_id", None), user_map)
         if notice_status == "PENDING_EMPLOYEE":
@@ -400,7 +408,12 @@ def _build_case_data(
             "order": 3,
             "label": "إجراء الأمين العام",
             "target": "الأمين العام",
-            "status": "تم الإنهاء" if notice_status == "CLOSED" else "بانتظار الإجراء",
+            "status": (
+                "مقبول" if final_status == "APPROVED"
+                else "مرفوض" if final_status == "REJECTED"
+                else "تم الإنهاء" if notice_status == "CLOSED"
+                else "بانتظار الإجراء"
+            ),
             "responder": _user_name(getattr(case, "secretary_general_action_by_id", None), user_map) if getattr(case, "secretary_general_action_by_id", None) else "—",
             "action_at": _date_time(getattr(case, "secretary_general_action_at", None)),
             "note": getattr(case, "secretary_general_note", None) or "—",
@@ -414,6 +427,9 @@ def _build_case_data(
         "request_status": report_status_label,
         "case_status": notice_status or workflow_status,
         "case_status_label": report_status_label,
+        "final_status": final_status,
+        "rejection_year_count": getattr(case, "rejection_year_count", None),
+        "disciplinary_recommendation": getattr(case, "disciplinary_recommendation", None),
         "created_at": _date_time(getattr(request_row, "created_at", None)),
         "employee_name": _user_name(employee),
         "employee_no": _employee_number(employee),

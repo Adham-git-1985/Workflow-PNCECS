@@ -27,7 +27,7 @@
             <h5 class="mb-1">{{ request_row.title }}</h5>
             <div class="small text-muted">أنشأه: {{ case.initiated_by.full_name if case.initiated_by else '—' }} · {{ request_row.created_at.strftime('%Y-%m-%d %H:%M') if request_row.created_at else '—' }}</div>
           </div>
-          <span class="badge {% if status == 'CLOSED' %}text-bg-success{% elif status == 'PENDING_EMPLOYEE' %}text-bg-warning{% else %}text-bg-primary{% endif %}">{{ status_label }}</span>
+          <span class="badge {% if decision_label == 'مقبول' %}text-bg-success{% elif decision_label == 'مرفوض' %}text-bg-danger{% elif status == 'PENDING_EMPLOYEE' %}text-bg-warning{% else %}text-bg-primary{% endif %}">{{ decision_label or status_label }}</span>
         </div>
         <div class="row g-2 small">
           <div class="col-md-6"><div class="border rounded p-2"><strong>الموظف:</strong> {{ case.employee.full_name if case.employee else '—' }}</div></div>
@@ -38,6 +38,28 @@
         </div>
       </div>
     </div>
+
+    {% if decision_label and (can_hr or can_secretary) %}
+    <div class="alert {% if decision_label == 'مقبول' %}alert-success{% else %}alert-danger{% endif %} shadow-sm mb-3">
+      <strong>قرار الأمين العام: {{ decision_label }}.</strong>
+      {% if decision_label == 'مرفوض' and case.rejection_year_count %}
+      <div class="small mt-1">مرات الرفض خلال {{ case.delay_day[:4] }}: {{ case.rejection_year_count }}.
+        {% if case.disciplinary_recommendation %}
+        توصية للشؤون الإدارية: <strong>{{ case.disciplinary_recommendation }}</strong>؛ تُراجع وتُسجل في ملف الموظف وفق الأنظمة المعتمدة.
+        {% if current_user.has_perm('HR_DISCIPLINE_MANAGE') %}
+        <div class="mt-2">
+          {% if recorded_discipline_case %}
+          <a class="btn btn-sm btn-outline-primary" href="{{ url_for('portal.hr_discipline_view', case_id=recorded_discipline_case.id) }}">عرض سجل الموظف</a>
+          {% else %}
+          <a class="btn btn-sm btn-outline-primary" href="{{ url_for('portal.hr_discipline_new', employee_id=case.employee_id, attendance_delay_case_id=case.id, category='WARNING', title=('توصية ' ~ case.disciplinary_recommendation ~ ' بشأن تكرار رفض التبرير'), description=('مراجعة تبرير التأخير #' ~ case.id ~ '؛ عدد حالات الرفض خلال ' ~ case.delay_day[:4] ~ ': ' ~ case.rejection_year_count)) }}">تسجيل التوصية في ملف الموظف</a>
+          {% endif %}
+        </div>
+        {% endif %}
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
 
     {% if can_employee and status == 'PENDING_EMPLOYEE' %}
     <div class="card shadow-sm border-0 mb-3">
@@ -112,9 +134,10 @@
               </select>
               <div class="form-text">اضغط Ctrl أو استخدم الاختيار المتعدد لتكليف أكثر من شخص؛ لكل شخص رد مستقل.</div>
             </div>
-            <div class="col-md-5 d-flex gap-2">
-              <button class="btn btn-outline-primary flex-fill" name="action" value="ASSIGN" type="submit">إعادة الإرسال للموظف</button>
-              <button class="btn btn-success flex-fill" name="action" value="CLOSE" type="submit" onclick="return confirm('هل تريد إنهاء إشعار التأخير؟');">إنهاء</button>
+            <div class="col-md-5 d-flex gap-2 flex-wrap">
+              <button class="btn btn-outline-primary flex-fill" name="action" value="ASSIGN" type="submit">إحالة للشؤون الإدارية</button>
+              <button class="btn btn-success flex-fill" name="action" value="APPROVE" type="submit" onclick="return confirm('تأكيد قبول التبرير؟');">مقبول</button>
+              <button class="btn btn-danger flex-fill" name="action" value="REJECT" type="submit" onclick="return confirm('تأكيد رفض التبرير؟');">مرفوض</button>
             </div>
           </div>
         </form>
