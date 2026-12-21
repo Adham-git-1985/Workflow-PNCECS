@@ -8060,6 +8060,48 @@ def view_request_as_user(request_id: int, user_id: int):
     return view_request(request_id)
 
 
+def _safe_schedule_change_view_context(req):
+    """Load optional schedule-change details without breaking legacy paths.
+
+    The schedule-change feature adds a one-to-one table that may be absent on
+    deployments where runtime schema sync is disabled or its migration has
+    not completed.  Every workflow request page is shared, so a missing
+    optional table must not prevent ordinary requests from opening.
+    """
+    title = (getattr(req, "title", "") or "").strip()
+    if title != SCHEDULE_CHANGE_TEMPLATE_NAME and not title.startswith(
+        f"{SCHEDULE_CHANGE_TEMPLATE_NAME} - "
+    ):
+        return None
+
+    table_name = "hr_attendance_schedule_change_request"
+    try:
+        record = getattr(req, "attendance_schedule_change_request", None)
+    except (OperationalError, ProgrammingError) as exc:
+        message = str(exc).casefold()
+        missing_table = table_name in message and any(
+            marker in message
+            for marker in (
+                "no such table",
+                "does not exist",
+                "doesn't exist",
+                "invalid object name",
+            )
+        )
+        if not missing_table:
+            raise
+
+        db.session.rollback()
+        current_app.logger.warning(
+            "Skipping optional schedule-change details for workflow request %s; table %s is missing",
+            getattr(req, "id", None),
+            table_name,
+        )
+        return None
+
+    return schedule_change_view_context(record)
+
+
 @workflow_bp.route("/request/<int:request_id>")
 @login_required
 def view_request(request_id):
@@ -8067,9 +8109,7 @@ def view_request(request_id):
     view_as_user = getattr(g, "_workflow_view_as_user", None)
     view_as_readonly = bool(view_as_user)
     attendance_delay_case = get_delay_case_for_request(req.id)
-    attendance_schedule_change = schedule_change_view_context(
-        getattr(req, "attendance_schedule_change_request", None)
-    )
+    attendance_schedule_change = _safe_schedule_change_view_context(req)
     attendance_delay_direct_managers = []
     if attendance_delay_case and getattr(attendance_delay_case, "employee_id", None):
         try:

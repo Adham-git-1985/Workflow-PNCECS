@@ -424,6 +424,28 @@ def _ensure_runtime_schema():
                     if not _col_exists(_corr_table, _corr_col):
                         _add_column_retry(_corr_table, _corr_col, _corr_type)
 
+            # Workflow request pages query attendance-delay cases whenever a
+            # request is opened. Keep new nullable columns in sync on older
+            # SQLite databases so a missing Alembic upgrade cannot break all
+            # workflow detail pages.
+            for _delay_col, _delay_type in (
+                ("rejection_year_count", "INTEGER"),
+                ("disciplinary_recommendation", "VARCHAR(30)"),
+            ):
+                if not _col_exists("hr_attendance_delay_request", _delay_col):
+                    _add_column_retry(
+                        "hr_attendance_delay_request",
+                        _delay_col,
+                        _delay_type,
+                    )
+
+            if not _col_exists("hr_disciplinary_case", "attendance_delay_case_id"):
+                _add_column_retry(
+                    "hr_disciplinary_case",
+                    "attendance_delay_case_id",
+                    "INTEGER",
+                )
+
             # Employee attachment classifications are introduced as an
             # independent nullable column so existing SQLite installations
             # can start safely before the Alembic migration is run.
