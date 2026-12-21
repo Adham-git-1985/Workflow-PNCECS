@@ -411,6 +411,19 @@ def _ensure_runtime_schema():
                         return False
                 return False
 
+            # The Workflow inbox reads correspondence competence targets too.
+            # Keep older SQLite databases in sync at startup so that route
+            # does not depend on visiting a correspondence page first.
+            for _corr_table in ("corr_inbound", "corr_outbound"):
+                for _corr_col, _corr_type in (
+                    ("competence_kind", "VARCHAR(30)"),
+                    ("competence_id", "INTEGER"),
+                    ("competence_label", "VARCHAR(255)"),
+                    ("competence_targets_json", "TEXT"),
+                ):
+                    if not _col_exists(_corr_table, _corr_col):
+                        _add_column_retry(_corr_table, _corr_col, _corr_type)
+
             # Employee attachment classifications are introduced as an
             # independent nullable column so existing SQLite installations
             # can start safely before the Alembic migration is run.
