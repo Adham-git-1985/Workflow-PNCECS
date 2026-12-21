@@ -284,6 +284,12 @@
                     </select>
                   </div>
 
+                  <div class="col-md-4">
+                    <label class="form-label" for="employment_effective_from">تاريخ سريان التغيير الوظيفي</label>
+                    <input type="date" id="employment_effective_from" name="employment_effective_from" class="form-control" value="{{ employment_effective_from }}">
+                    <div class="form-text">عند تغيير بيانات التوظيف، تنتهي الحالة السابقة في اليوم الذي يسبق هذا التاريخ.</div>
+                  </div>
+
                   <div class="col-md-3">
                     <label class="form-label">تاريخ التعيين</label>
                     <input type="date" name="hire_date" class="form-control" value="{{ (emp_file.hire_date if emp_file else '') or '' }}">
@@ -377,4 +383,41 @@
       </div>
     </div>
   </form>
+  <section class="card shadow-sm mb-3" aria-labelledby="employmentHistoryHeading">
+    <div class="card-header">
+      <h5 class="mb-0" id="employmentHistoryHeading">سجل حالات التوظيف</h5>
+    </div>
+    <div class="card-body">
+      {% if employment_history %}
+        <div class="list-group list-group-flush">
+          {% for item in employment_history %}
+            {% set record = item.record %}
+            <article class="list-group-item px-0">
+              <div class="d-flex flex-wrap justify-content-between gap-2 mb-2">
+                <strong>{% if not record.effective_to %}الحالة الحالية{% else %}حالة سابقة{% endif %}</strong>
+                <span class="text-muted small">
+                  من {{ record.effective_from or 'تاريخ غير محدد' }}
+                  إلى {{ record.effective_to or 'حتى الآن' }}
+                </span>
+              </div>
+              {% if item.values %}
+                <dl class="row mb-0">
+                  {% for field in item.values %}
+                    <div class="col-md-4 col-lg-3 mb-2">
+                      <dt class="small text-muted">{{ field.label }}</dt>
+                      <dd class="mb-0">{{ field.value }}</dd>
+                    </div>
+                  {% endfor %}
+                </dl>
+              {% else %}
+                <div class="text-muted small">لا توجد تفاصيل مسجلة لهذه الحالة.</div>
+              {% endif %}
+            </article>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p class="text-muted mb-0">تظهر هنا حالات التوظيف السابقة بعد تسجيل أول تغيير على بيانات التوظيف.</p>
+      {% endif %}
+    </div>
+  </section>
 {% endblock %}

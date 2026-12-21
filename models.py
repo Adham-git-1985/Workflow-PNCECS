@@ -3287,6 +3287,23 @@ class EmployeeFile(db.Model):
     direct_manager = db.relationship('User', foreign_keys=[direct_manager_user_id], lazy='joined')
 
 
+class EmployeeEmploymentHistory(db.Model):
+    """Dated snapshots of an employee's work and assignment information."""
+    __tablename__ = "employee_employment_history"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    effective_from = db.Column(db.String(10), nullable=True, index=True)
+    effective_to = db.Column(db.String(10), nullable=True, index=True)
+    snapshot_json = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    created_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+
+    __table_args__ = (
+        db.Index("ix_employee_employment_history_user_period", "user_id", "effective_from", "effective_to"),
+    )
+
+
 
 class EmployeeAttachment(db.Model):
     __tablename__ = "employee_attachment"

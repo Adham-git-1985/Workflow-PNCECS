@@ -197,6 +197,7 @@ from workflow.dynamic_paths import (
 from models import (
     User,
     EmployeeFile,
+    EmployeeEmploymentHistory,
     EmployeeAttachment,
     EmployeeEvaluationRun,
     HREmployeeAchievement,
@@ -35940,12 +35941,24 @@ def hr_employee_data_submission_apply(submission_id: int):
                     flash("لم يتم إنشاء قيم لأن الأخطاء المتبقية ليست قوائم مرجعية أو شُعبًا قابلة للإنشاء.", "warning")
                 return redirect(url_for("portal.hr_employee_data_submission_view", submission_id=row.id))
 
+        employee_file_before = EmployeeFile.query.filter_by(user_id=row.employee_user_id).first()
+        employment_before = _employee_employment_snapshot(employee_file_before)
         summary = apply_employee_import_payload(
             row.payload(),
             row.employee,
             current_user.id,
             create_missing_lookups=create_missing,
         )
+        employee_file_after = EmployeeFile.query.filter_by(user_id=row.employee_user_id).first()
+        employment_after = _employee_employment_snapshot(employee_file_after)
+        if employment_before != employment_after:
+            _record_employee_employment_transition(
+                row.employee_user_id,
+                employment_before,
+                employment_after,
+                date.today(),
+                current_user.id,
+            )
         row.status = "APPLIED"
         row.reviewed_by_id = current_user.id
         row.reviewed_at = datetime.utcnow()
@@ -36152,6 +36165,232 @@ def _to_str(v):
     return s or None
 
 
+EMPLOYEE_EMPLOYMENT_FIELDS = (
+    "work_governorate_lookup_id",
+    "work_location_lookup_id",
+    "employee_status_lookup_id",
+    "status_date",
+    "status_note",
+    "shift_lookup_id",
+    "hourly_number",
+    "organization_id",
+    "directorate_id",
+    "department_id",
+    "section_id",
+    "division_id",
+    "direct_manager_user_id",
+    "project_lookup_id",
+    "appointment_type_lookup_id",
+    "hire_date",
+    "last_promotion_date",
+    "job_category_lookup_id",
+    "job_grade_lookup_id",
+    "job_title_lookup_id",
+    "admin_title_lookup_id",
+)
+
+EMPLOYEE_EMPLOYMENT_FIELD_LABELS = (
+    ("work_governorate_lookup_id", "محافظة العمل", "lookup"),
+    ("work_location_lookup_id", "موقع العمل", "lookup"),
+    ("employee_status_lookup_id", "حالة الموظف", "lookup"),
+    ("status_date", "تاريخ الحالة", "text"),
+    ("status_note", "ملاحظة الحالة", "text"),
+    ("shift_lookup_id", "الوردية", "lookup"),
+    ("hourly_number", "الرقم في الساعة", "text"),
+    ("organization_id", "المؤسسة", "model"),
+    ("directorate_id", "الإدارة العامة", "model"),
+    ("department_id", "الدائرة", "model"),
+    ("section_id", "القسم", "model"),
+    ("division_id", "الشعبة", "model"),
+    ("direct_manager_user_id", "المسؤول المباشر", "user"),
+    ("project_lookup_id", "المشروع", "lookup"),
+    ("appointment_type_lookup_id", "نوع التعيين", "lookup"),
+    ("hire_date", "تاريخ التعيين", "text"),
+    ("last_promotion_date", "تاريخ آخر ترقية", "text"),
+    ("job_category_lookup_id", "الفئة", "lookup"),
+    ("job_grade_lookup_id", "الدرجة", "lookup"),
+    ("job_title_lookup_id", "المسمى الوظيفي", "lookup"),
+    ("admin_title_lookup_id", "المسمى الإداري", "lookup"),
+)
+
+
+def _employee_employment_snapshot(employee_file) -> dict:
+    snapshot = {}
+    id_fields = {
+        field for field in EMPLOYEE_EMPLOYMENT_FIELDS
+        if field.endswith("_lookup_id") or field.endswith("_id")
+    }
+    for field in EMPLOYEE_EMPLOYMENT_FIELDS:
+        value = getattr(employee_file, field, None) if employee_file else None
+        if field in id_fields:
+            snapshot[field] = _to_int(value)
+        elif field == "hourly_number":
+            snapshot[field] = _to_float(value)
+        else:
+            snapshot[field] = _to_str(value)
+    return snapshot
+
+
+def _employee_employment_snapshot_from_form(form, placement: dict) -> dict:
+    return {
+        "work_governorate_lookup_id": _to_int(form.get("work_governorate_lookup_id")),
+        "work_location_lookup_id": _to_int(form.get("work_location_lookup_id")),
+        "employee_status_lookup_id": _to_int(form.get("employee_status_lookup_id")),
+        "status_date": _to_str(form.get("status_date")),
+        "status_note": _to_str(form.get("status_note")),
+        "shift_lookup_id": _to_int(form.get("shift_lookup_id")),
+        "hourly_number": _to_float(form.get("hourly_number")),
+        "organization_id": _to_int(placement.get("organization_id")),
+        "directorate_id": _to_int(placement.get("directorate_id")),
+        "department_id": _to_int(placement.get("department_id")),
+        "section_id": _to_int(placement.get("section_id")),
+        "division_id": _to_int(placement.get("division_id")),
+        "direct_manager_user_id": _to_int(form.get("direct_manager_user_id")),
+        "project_lookup_id": _to_int(form.get("project_lookup_id")),
+        "appointment_type_lookup_id": _to_int(form.get("appointment_type_lookup_id")),
+        "hire_date": _to_str(form.get("hire_date")),
+        "last_promotion_date": _to_str(form.get("last_promotion_date")),
+        "job_category_lookup_id": _to_int(form.get("job_category_lookup_id")),
+        "job_grade_lookup_id": _to_int(form.get("job_grade_lookup_id")),
+        "job_title_lookup_id": _to_int(form.get("job_title_lookup_id")),
+        "admin_title_lookup_id": _to_int(form.get("admin_title_lookup_id")),
+    }
+
+
+def _employee_employment_history_display_rows(rows, lookup_by_id: dict) -> list[dict]:
+    snapshots = []
+    ids_by_model_field = {
+        "organization_id": set(),
+        "directorate_id": set(),
+        "department_id": set(),
+        "section_id": set(),
+        "division_id": set(),
+        "direct_manager_user_id": set(),
+    }
+    for row in rows:
+        try:
+            snapshot = json.loads(row.snapshot_json or "{}")
+        except (TypeError, ValueError):
+            snapshot = {}
+        snapshots.append((row, snapshot))
+        for field in ids_by_model_field:
+            value = _to_int(snapshot.get(field))
+            if value:
+                ids_by_model_field[field].add(value)
+
+    model_by_field = {
+        "organization_id": Organization,
+        "directorate_id": Directorate,
+        "department_id": Department,
+        "section_id": Section,
+        "division_id": Division,
+        "direct_manager_user_id": User,
+    }
+    labels_by_field = {}
+    for field, model in model_by_field.items():
+        values = ids_by_model_field[field]
+        if not values:
+            labels_by_field[field] = {}
+            continue
+        objects = model.query.filter(model.id.in_(values)).all()
+        if field == "direct_manager_user_id":
+            labels_by_field[field] = {
+                int(item.id): (item.name or item.email or f"مستخدم #{item.id}")
+                for item in objects
+            }
+        else:
+            labels_by_field[field] = {
+                int(item.id): (
+                    getattr(item, "name_ar", None)
+                    or getattr(item, "name", None)
+                    or f"#{item.id}"
+                )
+                for item in objects
+            }
+
+    display_rows = []
+    for row, snapshot in snapshots:
+        values = []
+        for field, label, kind in EMPLOYEE_EMPLOYMENT_FIELD_LABELS:
+            value = snapshot.get(field)
+            if value is None or value == "":
+                continue
+            if kind == "lookup":
+                try:
+                    display_value = lookup_by_id.get(int(value), f"#{value}")
+                except (TypeError, ValueError):
+                    display_value = str(value)
+            elif kind == "model" or kind == "user":
+                try:
+                    display_value = labels_by_field.get(field, {}).get(int(value), f"#{value}")
+                except (TypeError, ValueError):
+                    display_value = str(value)
+            else:
+                display_value = str(value)
+            values.append({"label": label, "value": display_value})
+        display_rows.append({"record": row, "values": values})
+    return display_rows
+
+
+def _record_employee_employment_transition(
+    user_id: int,
+    before: dict,
+    after: dict,
+    effective_day: date,
+    actor_id: int | None,
+    *,
+    history_rows=None,
+) -> None:
+    if before == after:
+        return
+    if history_rows is None:
+        history_rows = (
+            EmployeeEmploymentHistory.query
+            .filter_by(user_id=user_id)
+            .order_by(EmployeeEmploymentHistory.effective_from.desc(), EmployeeEmploymentHistory.id.desc())
+            .all()
+        )
+
+    effective_from = effective_day.isoformat()
+    active_history = next((row for row in history_rows if not row.effective_to), None)
+    if (
+        active_history
+        and active_history.effective_from
+        and effective_from < active_history.effective_from
+    ):
+        raise ValueError("تاريخ السريان يسبق بداية الحالة الحالية.")
+
+    if active_history and active_history.effective_from == effective_from:
+        active_history.snapshot_json = json.dumps(after, ensure_ascii=False)
+        return
+
+    if active_history:
+        active_history.effective_to = (effective_day - timedelta(days=1)).isoformat()
+    elif not history_rows and any(value not in (None, "") for value in before.values()):
+        old_start = before.get("hire_date")
+        try:
+            old_start_day = date.fromisoformat(old_start) if old_start else None
+        except ValueError:
+            old_start_day = None
+        if old_start_day and old_start_day >= effective_day:
+            old_start = None
+        db.session.add(EmployeeEmploymentHistory(
+            user_id=user_id,
+            effective_from=old_start,
+            effective_to=(effective_day - timedelta(days=1)).isoformat(),
+            snapshot_json=json.dumps(before, ensure_ascii=False),
+            created_by_id=actor_id,
+        ))
+
+    db.session.add(EmployeeEmploymentHistory(
+        user_id=user_id,
+        effective_from=effective_from,
+        effective_to=None,
+        snapshot_json=json.dumps(after, ensure_ascii=False),
+        created_by_id=actor_id,
+    ))
+
+
 def _resolve_employee_placement_ids(
     directorate_id=None,
     department_id=None,
@@ -36243,6 +36482,46 @@ def hr_employee_file(user_id: int):
         if not current_user.has_perm(HR_EMP_MANAGE):
             abort(403)
 
+        employment_before = _employee_employment_snapshot(emp_file)
+        placement = _resolve_employee_placement_ids(
+            directorate_id=request.form.get("directorate_id"),
+            department_id=request.form.get("department_id"),
+            section_id=request.form.get("section_id"),
+            division_id=request.form.get("division_id"),
+        )
+        employment_after = _employee_employment_snapshot_from_form(request.form, placement)
+        employment_changed = employment_before != employment_after
+        effective_day = None
+        history_rows = []
+        active_history = None
+        if employment_changed:
+            effective_from_raw = _to_str(request.form.get("employment_effective_from"))
+            try:
+                effective_day = date.fromisoformat(effective_from_raw) if effective_from_raw else None
+            except ValueError:
+                effective_day = None
+            if not effective_day:
+                flash("أدخل تاريخ سريان صحيحًا للتغيير الوظيفي.", "danger")
+                return redirect(request.url)
+            if effective_day > date.today():
+                flash("تاريخ سريان التغيير لا يمكن أن يكون في المستقبل.", "danger")
+                return redirect(request.url)
+
+            history_rows = (
+                EmployeeEmploymentHistory.query
+                .filter_by(user_id=user_id)
+                .order_by(EmployeeEmploymentHistory.effective_from.desc(), EmployeeEmploymentHistory.id.desc())
+                .all()
+            )
+            active_history = next((row for row in history_rows if not row.effective_to), None)
+            if (
+                active_history
+                and active_history.effective_from
+                and effective_day.isoformat() < active_history.effective_from
+            ):
+                flash("تاريخ السريان يجب أن يكون في تاريخ بداية الحالة الحالية أو بعده.", "danger")
+                return redirect(request.url)
+
         if not emp_file:
             emp_file = EmployeeFile(user_id=user_id, created_at=datetime.utcnow(), updated_at=datetime.utcnow())
             db.session.add(emp_file)
@@ -36280,37 +36559,31 @@ def hr_employee_file(user_id: int):
         emp_file.email = _to_str(request.form.get("email"))
 
         # (1) basic - work
-        emp_file.work_governorate_lookup_id = _to_int(request.form.get("work_governorate_lookup_id"))
-        emp_file.work_location_lookup_id = _to_int(request.form.get("work_location_lookup_id"))
-        emp_file.employee_status_lookup_id = _to_int(request.form.get("employee_status_lookup_id"))
-        emp_file.status_date = _to_str(request.form.get("status_date"))
-        emp_file.status_note = _to_str(request.form.get("status_note"))
-        emp_file.shift_lookup_id = _to_int(request.form.get("shift_lookup_id"))
-        emp_file.hourly_number = _to_float(request.form.get("hourly_number"))
+        emp_file.work_governorate_lookup_id = employment_after["work_governorate_lookup_id"]
+        emp_file.work_location_lookup_id = employment_after["work_location_lookup_id"]
+        emp_file.employee_status_lookup_id = employment_after["employee_status_lookup_id"]
+        emp_file.status_date = employment_after["status_date"]
+        emp_file.status_note = employment_after["status_note"]
+        emp_file.shift_lookup_id = employment_after["shift_lookup_id"]
+        emp_file.hourly_number = employment_after["hourly_number"]
 
         # (1) placement
-        placement = _resolve_employee_placement_ids(
-            directorate_id=request.form.get("directorate_id"),
-            department_id=request.form.get("department_id"),
-            section_id=request.form.get("section_id"),
-            division_id=request.form.get("division_id"),
-        )
         emp_file.organization_id = placement["organization_id"]
         emp_file.directorate_id = placement["directorate_id"]
         emp_file.department_id = placement["department_id"]
         emp_file.section_id = placement["section_id"]
         emp_file.division_id = placement["division_id"]
-        emp_file.direct_manager_user_id = _to_int(request.form.get("direct_manager_user_id"))
+        emp_file.direct_manager_user_id = employment_after["direct_manager_user_id"]
 
-        emp_file.project_lookup_id = _to_int(request.form.get("project_lookup_id"))
-        emp_file.appointment_type_lookup_id = _to_int(request.form.get("appointment_type_lookup_id"))
-        emp_file.hire_date = _to_str(request.form.get("hire_date"))
-        emp_file.last_promotion_date = _to_str(request.form.get("last_promotion_date"))
+        emp_file.project_lookup_id = employment_after["project_lookup_id"]
+        emp_file.appointment_type_lookup_id = employment_after["appointment_type_lookup_id"]
+        emp_file.hire_date = employment_after["hire_date"]
+        emp_file.last_promotion_date = employment_after["last_promotion_date"]
 
-        emp_file.job_category_lookup_id = _to_int(request.form.get("job_category_lookup_id"))
-        emp_file.job_grade_lookup_id = _to_int(request.form.get("job_grade_lookup_id"))
-        emp_file.job_title_lookup_id = _to_int(request.form.get("job_title_lookup_id"))
-        emp_file.admin_title_lookup_id = _to_int(request.form.get("admin_title_lookup_id"))
+        emp_file.job_category_lookup_id = employment_after["job_category_lookup_id"]
+        emp_file.job_grade_lookup_id = employment_after["job_grade_lookup_id"]
+        emp_file.job_title_lookup_id = employment_after["job_title_lookup_id"]
+        emp_file.admin_title_lookup_id = employment_after["admin_title_lookup_id"]
 
         # (1) bank
         emp_file.bank_lookup_id = _to_int(request.form.get("bank_lookup_id"))
@@ -36320,6 +36593,16 @@ def hr_employee_file(user_id: int):
 
         emp_file.updated_at = datetime.utcnow()
         emp_file.updated_by_id = current_user.id
+
+        if employment_changed:
+            _record_employee_employment_transition(
+                user_id,
+                employment_before,
+                employment_after,
+                effective_day,
+                current_user.id,
+                history_rows=history_rows,
+            )
 
         _portal_audit(
             action="HR_EMPLOYEE_UPDATE",
@@ -36363,6 +36646,16 @@ def hr_employee_file(user_id: int):
     }
 
     lookup_by_id = _lookup_label_by_id()
+    employment_history_records = (
+        EmployeeEmploymentHistory.query
+        .filter_by(user_id=user_id)
+        .order_by(EmployeeEmploymentHistory.effective_from.desc(), EmployeeEmploymentHistory.id.desc())
+        .all()
+    )
+    employment_history = _employee_employment_history_display_rows(
+        employment_history_records,
+        lookup_by_id,
+    )
 
     # org structure dropdowns
     dirs = Directorate.query.filter(Directorate.is_active.is_(True)).order_by(Directorate.name_ar.asc()).all()
@@ -36387,6 +36680,8 @@ def hr_employee_file(user_id: int):
         counts=counts,
         lookups=lookups,
         lookup_by_id=lookup_by_id,
+        employment_history=employment_history,
+        employment_effective_from=date.today().isoformat(),
         dirs=dirs,
         depts=depts,
         sections=sections,
