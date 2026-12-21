@@ -808,12 +808,7 @@ def resolve_direct_manager(user_id: int) -> User | None:
 
 
 def resolve_responsible_managers(user_id: int) -> list[User]:
-    """Resolve one responsible manager from every active org placement.
-
-    Leave approvals use all returned managers in parallel. Older employee data
-    that has no dynamic placement continues to use the existing direct-manager
-    resolution as a fallback.
-    """
+    """Resolve the active explicit manager group, or the automatic hierarchy."""
     explicit_assignments = (
         EmployeeResponsibleAssignment.query
         .filter_by(employee_user_id=int(user_id), is_active=True)

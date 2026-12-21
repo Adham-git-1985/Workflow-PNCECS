@@ -3094,8 +3094,8 @@ class EmployeeResponsibleAssignment(db.Model):
     """An explicit, auditable responsible-person override for an employee.
 
     The organizational chart remains the source of the employee's location and
-    manager chain.  When one or more active rows exist here, HR request routing
-    uses these people as the employee's effective responsible managers.
+    manager chain. Each row is one dated assignment period; a later assignment
+    deactivates the previous row without removing its history.
     """
 
     __tablename__ = "employee_responsible_assignment"
@@ -3128,11 +3128,6 @@ class EmployeeResponsibleAssignment(db.Model):
     updated_by = db.relationship("User", foreign_keys=[updated_by_id], lazy="joined")
 
     __table_args__ = (
-        db.UniqueConstraint(
-            "employee_user_id",
-            "responsible_user_id",
-            name="uq_employee_responsible_assignment_pair",
-        ),
         db.Index(
             "ix_employee_responsible_active_employee",
             "employee_user_id",

@@ -789,13 +789,13 @@ def _add_requester_manager_option(
 
 
 def requester_dynamic_manager_options(requester: User) -> list[dict]:
-    """Resolve every active responsible manager for a requester.
+    """Resolve the active direct manager group and organizational managers.
 
-    An explicit HR assignment is an auditable override: while it has active
-    rows, those people are the only effective manager choices for the employee.
-    Otherwise the result combines the employee-file manager, active
-    secondments, and manager/deputy assignments across all organizational
-    placements. Duplicate people are collapsed into one deterministic choice.
+    An explicit HR assignment is an auditable override: all active rows are the
+    effective manager choices for the employee. Otherwise the result combines
+    the employee-file manager, active secondments, and manager/deputy
+    assignments across all organizational placements. Duplicate people are
+    collapsed into one deterministic choice.
     """
     options_by_user_id: dict[int, dict] = {}
 

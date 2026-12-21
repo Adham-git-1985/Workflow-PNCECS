@@ -205,8 +205,8 @@
             <div class="card-body">
               <div class="d-flex align-items-start justify-content-between flex-wrap gap-2 mb-2">
                 <div>
-                  <h6 class="mb-1"><i class="bi bi-person-check"></i> مسؤولون مباشرون مخصصون للموظف</h6>
-                  <div class="small text-muted">عند وجود هذا التعيين، يستخدمه النظام للمسارات والاعتمادات الجديدة بدلاً من الاستخراج التلقائي من الهيكلية.</div>
+                  <h6 class="mb-1"><i class="bi bi-person-check"></i> المديرون المباشرون المخصصون للموظف</h6>
+                  <div class="small text-muted">يكون جميع المديرين المحددين في التعيين الجديد فعّالين للمسارات والاعتمادات، وتُحفظ المجموعة السابقة في السجل بتواريخها.</div>
                 </div>
                 {% if selected_effective_responsibles %}
                   <div class="d-flex flex-wrap gap-1">
@@ -223,7 +223,7 @@
                   <input type="hidden" name="employee_user_id" value="{{ selected_employee.id }}">
                   <input type="hidden" name="q" value="{{ employee_query_text or '' }}">
                   <div class="col-lg-6">
-                    <label class="form-label" for="employeeResponsibleUsers">المسؤولون <span class="text-danger">*</span></label>
+                    <label class="form-label" for="employeeResponsibleUsers">المديرون <span class="text-danger">*</span></label>
                     <select id="employeeResponsibleUsers" name="responsible_user_ids" class="form-select employee-responsible-select" multiple required>
                       {% for usr in users %}
                         {% if usr.id != selected_employee.id %}
@@ -231,29 +231,29 @@
                         {% endif %}
                       {% endfor %}
                     </select>
-                    <div class="form-text">يمكن اختيار أكثر من شخص بالضغط على Ctrl/Command أثناء الاختيار.</div>
+                    <div class="form-text">اختر المجموعة الجديدة كاملة؛ يصبح جميع أفرادها فعّالين ويُنقل التعيين السابق إلى السجل. استخدم Ctrl/Command لاختيار أكثر من مدير.</div>
                   </div>
                   <div class="col-lg-6">
                     <label class="form-label" for="employeeResponsibleReason">سبب التعيين <span class="text-danger">*</span></label>
-                    <textarea id="employeeResponsibleReason" name="reason" class="form-control" rows="6" maxlength="2000" required placeholder="اذكر سبب التعيين أو الاستثناء من التسلسل التلقائي.">{% if selected_responsible_rows %}{{ selected_responsible_rows[0].reason or '' }}{% endif %}</textarea>
-                    <div class="form-text">سيظهر السبب في سجل التدقيق، وتبقى التعيينات السابقة محفوظة كسجل غير فعّال.</div>
+                    <textarea id="employeeResponsibleReason" name="reason" class="form-control" rows="6" maxlength="2000" required placeholder="اذكر سبب التعيين أو الاستثناء من التسلسل التلقائي.">{{ selected_responsible_reason or '' }}</textarea>
+                    <div class="form-text">سيظهر السبب في سجل التدقيق، ويُحفظ كل تعيين سابق كسجل غير فعّال بتاريخ تعيينه.</div>
                   </div>
                   <div class="col-12 d-flex justify-content-end">
-                    <button class="btn btn-success" type="submit"><i class="bi bi-save"></i> حفظ المسؤولين والسبب</button>
+                    <button class="btn btn-success" type="submit"><i class="bi bi-save"></i> حفظ المديرين وسبب التعيين</button>
                   </div>
                 </form>
               {% endif %}
 
-              {% if can_manage_org and selected_responsible_rows %}
+              {% if can_manage_org and has_active_responsible %}
                 <div class="d-flex justify-content-end mt-3">
                   <form method="post" action="{{ url_for('portal.hr_org_employee_responsibles_clear') }}"
-                        onsubmit="return confirm('إلغاء جميع المسؤولين المخصصين والعودة إلى التعيين التلقائي؟');">
+                        onsubmit="return confirm('إلغاء جميع المديرين المخصصين والعودة إلى التعيين التلقائي؟');">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="employee_user_id" value="{{ selected_employee.id }}">
                     <input type="hidden" name="q" value="{{ employee_query_text or '' }}">
                     <button type="submit" class="btn btn-outline-danger">
                       <i class="bi bi-arrow-counterclockwise"></i>
-                      إلغاء جميع التعيينات والعودة للتلقائي
+                      إلغاء مجموعة المديرين والعودة للتلقائي
                     </button>
                   </form>
                 </div>
@@ -263,21 +263,24 @@
                 <div class="table-responsive mt-3">
                   <table class="table table-sm align-middle bg-white mb-0">
                     <thead>
-                      <tr><th>المسؤول</th><th>السبب</th><th>تاريخ التعيين</th>{% if can_manage_org %}<th></th>{% endif %}</tr>
+                      <tr><th>المدير</th><th>الحالة</th><th>السبب</th><th>تاريخ التعيين</th>{% if can_manage_org %}<th></th>{% endif %}</tr>
                     </thead>
                     <tbody>
                       {% for assignment in selected_responsible_rows %}
                         <tr>
                           <td class="fw-semibold">{{ assignment.responsible.full_name if assignment.responsible else '—' }}</td>
+                          <td>{% if assignment.is_active %}<span class="badge bg-success">فعّال</span>{% else %}<span class="badge bg-secondary">سابق</span>{% endif %}</td>
                           <td class="text-muted small">{{ assignment.reason }}</td>
                           <td class="text-muted small">{{ assignment.created_at|local_datetime if assignment.created_at else '—' }}</td>
                           {% if can_manage_org %}
                             <td class="text-end">
-                              <form method="post" action="{{ url_for('portal.hr_org_employee_responsible_remove', assignment_id=assignment.id) }}" onsubmit="return confirm('إلغاء هذا المسؤول؟');">
-                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                <input type="hidden" name="q" value="{{ employee_query_text or '' }}">
-                                <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-person-dash"></i> إلغاء</button>
-                              </form>
+                              {% if assignment.is_active %}
+                                <form method="post" action="{{ url_for('portal.hr_org_employee_responsible_remove', assignment_id=assignment.id) }}" onsubmit="return confirm('إلغاء هذا المسؤول؟');">
+                                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                  <input type="hidden" name="q" value="{{ employee_query_text or '' }}">
+                                  <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-person-dash"></i> إلغاء</button>
+                                </form>
+                              {% endif %}
                             </td>
                           {% endif %}
                         </tr>

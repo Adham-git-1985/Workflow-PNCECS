@@ -38992,7 +38992,7 @@ def _employee_responsible_rows(user_id: int, *, active_only: bool = True) -> lis
     query = EmployeeResponsibleAssignment.query.filter_by(employee_user_id=int(user_id))
     if active_only:
         query = query.filter_by(is_active=True)
-    return query.order_by(EmployeeResponsibleAssignment.id.asc()).all()
+    return query.order_by(EmployeeResponsibleAssignment.id.desc()).all()
 
 
 def _primary_org_node_assignment_for_user(user_id: int) -> OrgNodeAssignment | None:
@@ -39538,7 +39538,10 @@ def hr_org_structure():
             selected_employee,
             selected_org_assignment,
         )
-        selected_responsible_rows = _employee_responsible_rows(int(selected_employee.id))
+        selected_responsible_rows = _employee_responsible_rows(
+            int(selected_employee.id),
+            active_only=False,
+        )
         try:
             selected_effective_responsibles = resolve_responsible_managers(int(selected_employee.id))
         except Exception:
@@ -39587,8 +39590,15 @@ def hr_org_structure():
         selected_manual_placement=selected_manual_placement,
         selected_responsible_rows=selected_responsible_rows,
         selected_responsible_ids=[
-            int(row.responsible_user_id) for row in selected_responsible_rows
+            int(row.responsible_user_id)
+            for row in selected_responsible_rows
+            if row.is_active
         ],
+        selected_responsible_reason=next(
+            (row.reason for row in selected_responsible_rows if row.is_active),
+            "",
+        ),
+        has_active_responsible=any(row.is_active for row in selected_responsible_rows),
         selected_effective_responsibles=selected_effective_responsibles,
         manager_columns=manager_columns,
         org_tree=org_tree,
@@ -39602,11 +39612,7 @@ def hr_org_structure():
 @login_required
 @_perm_any(HR_ORG_MANAGE, HR_MASTERDATA_MANAGE)
 def hr_org_employee_responsibles_save():
-    """Replace the active direct-responsible set for one employee.
-
-    The historical rows are retained as inactive records.  This gives HR a
-    complete audit trail while keeping the active set unambiguous for routing.
-    """
+    """Replace the active manager group and retain previous assignments."""
     employee_id_raw = (request.form.get("employee_user_id") or "").strip()
     employee_id = int(employee_id_raw) if employee_id_raw.isdigit() else None
     q = (request.form.get("q") or "").strip()
@@ -39622,27 +39628,32 @@ def hr_org_employee_responsibles_save():
         flash("معرف الموظف غير صحيح.", "danger")
         return back()
 
-    employee = db.session.get(User, employee_id)
+    employee = User.query.filter_by(id=employee_id).with_for_update().first()
     if not employee:
         flash("الموظف غير موجود.", "danger")
         return back()
 
     raw_responsible_ids = request.form.getlist("responsible_user_ids")
+    if not raw_responsible_ids:
+        legacy_responsible_id = (request.form.get("responsible_user_id") or "").strip()
+        if legacy_responsible_id:
+            raw_responsible_ids = [legacy_responsible_id]
+
     responsible_ids: list[int] = []
     for raw_id in raw_responsible_ids:
         value = (raw_id or "").strip()
         if not value.isdigit():
             flash("قائمة المسؤولين تحتوي على قيمة غير صحيحة.", "danger")
             return back()
-        user_id = int(value)
-        if user_id == employee_id:
+        responsible_id = int(value)
+        if responsible_id == employee_id:
             flash("لا يمكن تعيين الموظف مسؤولاً عن نفسه.", "danger")
             return back()
-        if user_id not in responsible_ids:
-            responsible_ids.append(user_id)
+        if responsible_id not in responsible_ids:
+            responsible_ids.append(responsible_id)
 
     if not responsible_ids:
-        flash("اختر مسؤولاً واحداً على الأقل. لإلغاء مسؤول حالي استخدم زر الإلغاء بجانبه.", "warning")
+        flash("اختر مديراً واحداً على الأقل.", "warning")
         return back()
 
     responsible_users = {
@@ -39650,7 +39661,7 @@ def hr_org_employee_responsibles_save():
         for user in User.query.filter(User.id.in_(responsible_ids)).all()
     }
     if len(responsible_users) != len(responsible_ids):
-        flash("تعذر العثور على أحد المسؤولين المحددين.", "danger")
+        flash("تعذر العثور على أحد المديرين المحددين.", "danger")
         return back()
 
     reason = (request.form.get("reason") or "").strip()
@@ -39661,40 +39672,48 @@ def hr_org_employee_responsibles_save():
         flash("سبب التعيين طويل جداً (الحد الأقصى 2000 حرف).", "danger")
         return back()
 
-    existing_rows = (
+    active_rows = (
         EmployeeResponsibleAssignment.query
-        .filter_by(employee_user_id=employee_id)
+        .filter_by(employee_user_id=employee_id, is_active=True)
         .order_by(EmployeeResponsibleAssignment.id.asc())
+        .with_for_update()
         .all()
     )
-    existing_by_responsible = {
-        int(row.responsible_user_id): row for row in existing_rows
-    }
     selected_set = set(responsible_ids)
-    changes: list[tuple[str, str]] = []
+    current_set = {int(row.responsible_user_id) for row in active_rows}
     now = datetime.utcnow()
 
-    # Omitted active people are deactivated, while their previous reason stays
-    # available in the row and in the audit log.
-    for row in existing_rows:
-        responsible_id = int(row.responsible_user_id)
-        if row.is_active and responsible_id not in selected_set:
-            old_reason = (row.reason or "").strip()
+    if active_rows and current_set == selected_set:
+        if all((row.reason or "").strip() == reason for row in active_rows):
+            flash("هذه مجموعة المديرين معيّنة بالفعل ولا يوجد تغيير.", "info")
+            return back()
+        for row in active_rows:
+            row.reason = reason
+            row.updated_at = now
+            row.updated_by_id = current_user.id
+        _portal_audit(
+            "HR_EMPLOYEE_RESPONSIBLE_UPDATE",
+            f"تحديث سبب مجموعة المديرين المباشرين للموظف {employee.full_name}؛ السبب: {reason}",
+            target_type="EMPLOYEE_RESPONSIBILITY",
+            target_id=employee_id,
+        )
+    else:
+        for row in active_rows:
+            old_user = getattr(row, "responsible", None)
+            old_name = old_user.full_name if old_user else f"#{row.responsible_user_id}"
             row.is_active = False
             row.updated_at = now
             row.updated_by_id = current_user.id
-            old_user = getattr(row, "responsible", None)
-            old_name = old_user.full_name if old_user else f"#{responsible_id}"
-            changes.append((
+            _portal_audit(
                 "HR_EMPLOYEE_RESPONSIBLE_REMOVE",
-                f"إلغاء مسؤول مباشر للموظف {employee.full_name}: {old_name}؛ السبب السابق: {old_reason}",
-            ))
+                f"إنهاء تعيين المدير المباشر للموظف {employee.full_name}: {old_name}؛ السبب السابق: {(row.reason or '').strip()}",
+                target_type="EMPLOYEE_RESPONSIBILITY",
+                target_id=employee_id,
+            )
 
-    for responsible_id in responsible_ids:
-        row = existing_by_responsible.get(responsible_id)
-        responsible = responsible_users[responsible_id]
-        if row is None:
-            row = EmployeeResponsibleAssignment(
+        for responsible_id in responsible_ids:
+            responsible = responsible_users[responsible_id]
+            db.session.add(EmployeeResponsibleAssignment(
                 employee_user_id=employee_id,
                 responsible_user_id=responsible_id,
                 reason=reason,
@@ -39703,53 +39722,20 @@ def hr_org_employee_responsibles_save():
                 updated_at=now,
                 created_by_id=current_user.id,
                 updated_by_id=current_user.id,
-            )
-            db.session.add(row)
-            changes.append((
+            ))
+            _portal_audit(
                 "HR_EMPLOYEE_RESPONSIBLE_ADD",
-                f"تعيين مسؤول مباشر للموظف {employee.full_name}: {responsible.full_name}؛ السبب: {reason}",
-            ))
-            continue
-
-        was_active = bool(row.is_active)
-        old_reason = (row.reason or "").strip()
-        row.is_active = True
-        row.reason = reason
-        row.updated_at = now
-        row.updated_by_id = current_user.id
-        if not was_active:
-            action = "HR_EMPLOYEE_RESPONSIBLE_ADD"
-            verb = "إعادة تفعيل مسؤول مباشر"
-        elif old_reason != reason:
-            action = "HR_EMPLOYEE_RESPONSIBLE_UPDATE"
-            verb = "تحديث سبب مسؤول مباشر"
-        else:
-            action = None
-            verb = ""
-        if action:
-            changes.append((
-                action,
-                f"{verb} للموظف {employee.full_name}: {responsible.full_name}؛ السبب: {reason}",
-            ))
-
-    if not changes:
-        flash("لم يطرأ تغيير على المسؤولين المعيّنين.", "info")
-        return back()
-
-    for action, note in changes:
-        _portal_audit(
-            action,
-            note,
-            target_type="EMPLOYEE_RESPONSIBILITY",
-            target_id=employee_id,
-        )
+                f"تعيين مدير مباشر جديد للموظف {employee.full_name}: {responsible.full_name}؛ تاريخ السريان: {now:%Y-%m-%d %H:%M}؛ السبب: {reason}",
+                target_type="EMPLOYEE_RESPONSIBILITY",
+                target_id=employee_id,
+            )
 
     try:
         db.session.commit()
-        flash("تم حفظ المسؤولين المباشرين للموظف، وستنعكس التعديلات على المسارات والاعتمادات الجديدة.", "success")
+        flash("تم تفعيل المديرين المحددين بتاريخ التعيين، وحُفظت المجموعة السابقة في السجل.", "success")
     except Exception:
         db.session.rollback()
-        flash("تعذر حفظ المسؤولين المباشرين.", "danger")
+        flash("تعذر حفظ المديرين المباشرين.", "danger")
     return back()
 
 
