@@ -3320,8 +3320,15 @@ def preview_workflow_attachment(file_id):
         show_external_images = request.args.get("external_images") == "1"
         try:
             if os.path.getsize(file.file_path) > max_preview_bytes:
-                flash("ملف البريد كبير للمعاينة؛ يمكنك تنزيله وفتحه ببرنامج البريد.", "warning")
-                return redirect(url_for("workflow.download_workflow_attachment", file_id=file.id))
+                return render_template(
+                    "workflow/attachment_preview.html",
+                    file=file,
+                    mime=mime,
+                    request_obj=req,
+                    preview_error="ملف البريد أكبر من الحد المسموح للمعاينة. يمكنك تنزيله وفتحه ببرنامج البريد.",
+                    download_url=url_for("workflow.download_workflow_attachment", file_id=file.id),
+                    back_url=url_for("workflow.request_attachments", request_id=req.id),
+                )
 
             with open(file.file_path, "rb") as email_file:
                 preview = preview_eml(
@@ -3329,8 +3336,15 @@ def preview_workflow_attachment(file_id):
                     allow_external_images=show_external_images,
                 )
         except (OSError, CorrespondenceIntakeError):
-            flash("تعذرت قراءة ملف البريد الإلكتروني للمعاينة.", "danger")
-            return redirect(url_for("workflow.download_workflow_attachment", file_id=file.id))
+            return render_template(
+                "workflow/attachment_preview.html",
+                file=file,
+                mime=mime,
+                request_obj=req,
+                preview_error="تعذرت قراءة ملف البريد الإلكتروني للمعاينة. يمكنك تنزيل الملف الأصلي.",
+                download_url=url_for("workflow.download_workflow_attachment", file_id=file.id),
+                back_url=url_for("workflow.request_attachments", request_id=req.id),
+            )
 
         eml_attachments = [
             {
