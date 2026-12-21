@@ -4090,7 +4090,12 @@ class HRAttendanceScheduleChangeRequest(db.Model):
 
     workflow_request = db.relationship(
         "WorkflowRequest",
-        backref=db.backref("attendance_schedule_change_request", uselist=False),
+        backref=db.backref(
+            "attendance_schedule_change_request",
+            uselist=False,
+            cascade="all, delete-orphan",
+            single_parent=True,
+        ),
         foreign_keys=[workflow_request_id],
     )
     employee = db.relationship("User", foreign_keys=[employee_id], lazy="joined")
