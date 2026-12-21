@@ -59,6 +59,20 @@
     gap: .5rem;
   }
   .workflow-attachment-actions form { margin: 0; }
+  .attendance-schedule-change-row > td {
+    background-color: #fff3cd !important;
+    border-top-color: #e5c65c;
+    border-bottom-color: #e5c65c;
+  }
+  .attendance-schedule-change-row > td:first-child {
+    box-shadow: inset -4px 0 #e0a800;
+  }
+  .attendance-schedule-change-mark {
+    background-color: #ffc107;
+    color: #332500;
+    font-size: .72rem;
+    vertical-align: middle;
+  }
 
   @media (max-width: 991.98px) {
     .workflow-request-header {
@@ -448,6 +462,9 @@
       · {{ attendance_schedule_change.scope_label }}
       · الفترة: <span dir="ltr">{{ attendance_schedule_change.period_start }} — {{ attendance_schedule_change.period_end }}</span>
     </div>
+    {% if attendance_schedule_change.has_changes %}
+      <div class="small mb-2"><span class="badge attendance-schedule-change-mark">تغيير مطلوب</span> الأيام المظللة تتغير بين الجدول الحالي والجدول المطلوب.</div>
+    {% endif %}
 
     <div class="row g-3">
       <div class="col-lg-6">
@@ -458,9 +475,9 @@
               <thead><tr><th>اليوم</th><th>الدوام</th></tr></thead>
               <tbody>
                 {% for row in attendance_schedule_change.current_rows %}
-                  <tr>
+                  <tr class="{% if row.is_changed %}attendance-schedule-change-row{% endif %}">
                     <td class="text-nowrap">{{ row.day_label }}<div class="small text-muted" dir="ltr">{{ row.work_date }}</div></td>
-                    <td>{{ {'WORK':'دوام حضوري','REMOTE':'عن بُعد','INTERNAL_MISSION':'مهمة داخلية','OFF':'لا يوجد دوام'}.get(row.day_type, row.day_type) }}{% if row.schedule_name %} — {{ row.schedule_name }}{% endif %}{% if row.start_time or row.end_time %}<div class="small text-muted" dir="ltr">{{ row.start_time or '—' }} - {{ row.end_time or '—' }}</div>{% endif %}</td>
+                    <td>{% if row.is_changed %}<span class="badge attendance-schedule-change-mark ms-1">تغيير مطلوب</span>{% endif %}{{ {'WORK':'دوام حضوري','REMOTE':'عن بُعد','INTERNAL_MISSION':'مهمة داخلية','OFF':'لا يوجد دوام'}.get(row.day_type, row.day_type) }}{% if row.schedule_name %} — {{ row.schedule_name }}{% endif %}{% if row.start_time or row.end_time %}<div class="small text-muted" dir="ltr">{{ row.start_time or '—' }} - {{ row.end_time or '—' }}</div>{% endif %}</td>
                   </tr>
                 {% endfor %}
               </tbody>
@@ -476,9 +493,9 @@
               <thead><tr><th>اليوم</th><th>الدوام المطلوب</th></tr></thead>
               <tbody>
                 {% for row in attendance_schedule_change.requested_rows %}
-                  <tr>
+                  <tr class="{% if row.is_changed %}attendance-schedule-change-row{% endif %}">
                     <td class="text-nowrap">{{ row.day_label }}<div class="small text-muted" dir="ltr">{{ row.work_date }}</div></td>
-                    <td>{{ {'WORK':'دوام حضوري','REMOTE':'عن بُعد','INTERNAL_MISSION':'مهمة داخلية','OFF':'لا يوجد دوام'}.get(row.day_type, row.day_type) }}{% if row.schedule_name %} — {{ row.schedule_name }}{% endif %}{% if row.start_time or row.end_time %}<div class="small text-muted" dir="ltr">{{ row.start_time or '—' }} - {{ row.end_time or '—' }}</div>{% endif %}</td>
+                    <td>{% if row.is_changed %}<span class="badge attendance-schedule-change-mark ms-1">تغيير مطلوب</span>{% endif %}{{ {'WORK':'دوام حضوري','REMOTE':'عن بُعد','INTERNAL_MISSION':'مهمة داخلية','OFF':'لا يوجد دوام'}.get(row.day_type, row.day_type) }}{% if row.schedule_name %} — {{ row.schedule_name }}{% endif %}{% if row.start_time or row.end_time %}<div class="small text-muted" dir="ltr">{{ row.start_time or '—' }} - {{ row.end_time or '—' }}</div>{% endif %}</td>
                   </tr>
                 {% endfor %}
               </tbody>

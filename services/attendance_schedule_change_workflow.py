@@ -741,6 +741,26 @@ def schedule_change_view_context(record: HRAttendanceScheduleChangeRequest | Non
         return None
     current_rows = _json_loads(record.current_schedule_json, [])
     requested_rows = _json_loads(record.requested_schedule_json, [])
+    current_by_date = {str(row.get("work_date") or ""): row for row in current_rows}
+    requested_by_date = {str(row.get("work_date") or ""): row for row in requested_rows}
+    changed_dates = {
+        work_date
+        for work_date in (set(current_by_date) | set(requested_by_date))
+        if (
+            work_date not in current_by_date
+            or work_date not in requested_by_date
+            or _row_signature(current_by_date[work_date])
+            != _row_signature(requested_by_date[work_date])
+        )
+    }
+    current_rows = [
+        {**row, "is_changed": str(row.get("work_date") or "") in changed_dates}
+        for row in current_rows
+    ]
+    requested_rows = [
+        {**row, "is_changed": str(row.get("work_date") or "") in changed_dates}
+        for row in requested_rows
+    ]
     status = (record.status or "PENDING").strip().upper()
     return {
         "id": int(record.id),
@@ -754,6 +774,7 @@ def schedule_change_view_context(record: HRAttendanceScheduleChangeRequest | Non
         "warning": SCHEDULE_CHANGE_WARNING,
         "current_rows": current_rows,
         "requested_rows": requested_rows,
+        "has_changes": bool(changed_dates),
         "comparison_text": record.comparison_text,
     }
 
