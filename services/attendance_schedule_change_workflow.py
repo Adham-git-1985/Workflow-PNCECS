@@ -41,7 +41,6 @@ from services.attendance_schedule import (
     notify_attendance_schedule_stakeholders,
 )
 from services.hr_request_workflow import (
-    hr_approval_user_ids,
     resolve_direct_manager,
     resolve_general_director,
     resolve_responsible_managers,
@@ -589,23 +588,20 @@ def resolve_schedule_change_approvers(employee: User) -> dict[str, int]:
             "لا يمكن إرسال الطلب قبل تحديد المدير العام المسؤول عن جهة الموظف."
         )
 
-    hr_ids = []
+    hr_director_ids = []
     try:
-        from services.attendance_delay_workflow import attendance_delay_hr_affairs_manager_user_ids
+        from services.attendance_delay_workflow import attendance_delay_hr_general_director_user_ids
 
-        hr_ids.extend(attendance_delay_hr_affairs_manager_user_ids())
+        hr_director_ids.extend(attendance_delay_hr_general_director_user_ids())
     except Exception:
         pass
-    hr_ids.extend(hr_approval_user_ids())
-    hr_ids.extend(
-        int(user.id)
-        for user in User.query.filter(User.role.in_(("HR", "HRMANAGER", "HRADMIN"))).all()
-        if user.id
+    hr_id = next(
+        (int(value) for value in hr_director_ids if value and int(value) != employee_id),
+        None,
     )
-    hr_id = next((int(value) for value in hr_ids if value and int(value) != employee_id), None)
     if not hr_id:
         raise ScheduleChangeConfigurationError(
-            "لا يمكن إرسال الطلب قبل تحديد معتمد من الشؤون البشرية."
+            "لا يمكن إرسال الطلب قبل تحديد مدير عام الشؤون البشرية."
         )
 
     secretary_id = next(

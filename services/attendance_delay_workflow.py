@@ -209,9 +209,12 @@ def _attendance_delay_hr_general_directorate_label(*values: str | None) -> bool:
         _compact_attendance_label(marker) in text
         for marker in (
             "الإدارة العامة",
+            "مدير عام",
+            "المدير العام",
             "general administration",
             "general directorate",
             "general director",
+            "director general",
             "DIR_PLAN_HR_FIN",
         )
     )
@@ -227,12 +230,23 @@ def _attendance_delay_hr_general_directorate_label(*values: str | None) -> bool:
             "financial",
         )
     )
+    has_hr_affairs = any(
+        _compact_attendance_label(marker) in text
+        for marker in (
+            "الشؤون البشرية",
+            "شؤون بشرية",
+            "الموارد البشرية",
+            "human resources",
+            "personnel affairs",
+        )
+    )
     return bool(
         is_general
         and (
             (has_resources and has_people_or_finance)
             or ("administrative" in text and "financial" in text)
             or "dirplanhrfin" in text
+            or has_hr_affairs
         )
     )
 
@@ -273,7 +287,7 @@ def attendance_delay_hr_department_manager_user_ids() -> list[int]:
 
 
 def attendance_delay_hr_general_director_user_ids() -> list[int]:
-    """Return the general director responsible for administrative/financial HR resources."""
+    """Return configured general directors for Human Resources affairs."""
     ids = _attendance_delay_setting_user_ids((
         "HR_ATTENDANCE_DELAY_HR_GENERAL_DIRECTOR_USER_IDS",
         "HR_GENERAL_DIRECTOR_USER_IDS",
@@ -285,8 +299,16 @@ def attendance_delay_hr_general_director_user_ids() -> list[int]:
     ids.update(_attendance_delay_profile_user_ids((
         "مدير عام الإدارة العامة للموارد الإدارية والمالية",
         "مدير عام الإدارة العامة للتخطيط والموارد البشرية والمالية",
+        "مدير عام الشؤون البشرية",
+        "المدير العام للشؤون البشرية",
+        "مدير عام الموارد البشرية",
+        "المدير العام للموارد البشرية",
+        "مدير عام الإدارة العامة للشؤون البشرية",
         "HR_GENERAL_DIRECTOR",
         "GENERAL_DIRECTOR_HR",
+        "HR_AFFAIRS_GENERAL_DIRECTOR",
+        "DIRECTOR_GENERAL_HR_AFFAIRS",
+        "DIRECTOR_GENERAL_HUMAN_RESOURCES",
         "ADMINISTRATIVE_FINANCIAL_GENERAL_DIRECTOR",
         "GENERAL_DIRECTOR_ADMINISTRATIVE_FINANCIAL",
     )))

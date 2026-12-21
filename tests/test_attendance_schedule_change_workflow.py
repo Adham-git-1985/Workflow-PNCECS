@@ -52,7 +52,7 @@ class AttendanceScheduleChangeWorkflowTests(unittest.TestCase):
         self.employee = self._user("employee@test", "Employee", "EMPLOYEE")
         self.manager = self._user("manager@test", "Manager", "MANAGER")
         self.director = self._user("director@test", "Director", "GENERAL_DIRECTOR")
-        self.hr = self._user("hr@test", "HR", "HR")
+        self.hr = self._user("hr@test", "HR", "HR_GENERAL_DIRECTOR")
         self.secretary = self._user("secretary@test", "Secretary", "GENERAL_SECRETARY")
         self.current_schedule = WorkSchedule(
             name="Office",
@@ -129,7 +129,7 @@ class AttendanceScheduleChangeWorkflowTests(unittest.TestCase):
             "services.attendance_schedule_change_workflow.resolve_general_director",
             return_value=self.director,
         ), patch(
-            "services.attendance_schedule_change_workflow.hr_approval_user_ids",
+            "services.attendance_delay_workflow.attendance_delay_hr_general_director_user_ids",
             return_value=[self.hr.id],
         ), patch(
             "services.attendance_schedule_change_workflow.secretary_general_user_ids",
