@@ -39467,15 +39467,17 @@ def hr_org_node_assignments():
             abort(403)
 
     q = (request.args.get("q") or "").strip()
-    users = []
+    users_query = User.query
     if q:
-        users = (
-            User.query
-            .filter(or_(User.name.ilike(f"%{q}%"), User.email.ilike(f"%{q}%")))
-            .order_by(User.id.desc())
-            .limit(25)
-            .all()
+        like = f"%{q}%"
+        users_query = users_query.filter(
+            or_(
+                User.name.ilike(like),
+                User.email.ilike(like),
+                User.username.ilike(like),
+            )
         )
+    users = users_query.order_by(User.id.desc()).limit(25).all()
 
     node_map = {}
     try:
