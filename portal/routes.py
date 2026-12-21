@@ -4815,16 +4815,24 @@ def _meeting_workflow_start_loader_options():
     )
 
 
-def _meeting_user_options() -> list[User]:
-    try:
-        return (
-            User.query
-            .options(*_meeting_user_loader_options())
-            .order_by(func.coalesce(User.name, User.email).asc(), User.id.asc())
-            .all()
-        )
-    except Exception:
+def _meeting_users_for_ids(user_ids) -> list[User]:
+    ids = set()
+    for value in user_ids or []:
+        try:
+            user_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if user_id > 0:
+            ids.add(user_id)
+    if not ids:
         return []
+    return (
+        User.query
+        .options(*_meeting_user_loader_options())
+        .filter(User.id.in_(ids))
+        .order_by(func.coalesce(User.name, User.email).asc(), User.id.asc())
+        .all()
+    )
 
 
 def _meeting_manage_allowed() -> bool:
@@ -8740,16 +8748,15 @@ def meetings_dashboard():
 @login_required
 @_perm(PORTAL_MEETINGS_MANAGE)
 def meeting_new():
-    # A successful POST redirects after saving and never renders the picker.
-    # Avoid loading the complete user directory on that hot path, while still
-    # loading it for GETs and validation-error responses.
-    users = _meeting_user_options() if request.method == "GET" else None
-
     def render_form():
+        # Keep the initial page small. The participant picker searches users
+        # on demand and only the currently selected rows need server rendering.
+        users = _meeting_users_for_ids(form.get("participant_ids", []))
         return render_template(
             "portal/meetings/form.html",
             form=form,
-            users=users if users is not None else _meeting_user_options(),
+            users=users,
+            participant_search_url=url_for("portal.meeting_user_search"),
         )
 
     default_start = (datetime.now() + timedelta(days=1)).replace(second=0, microsecond=0)
@@ -8792,6 +8799,7 @@ def meeting_new():
                 participant_ids.append(uid)
         if getattr(current_user, "id", None) and current_user.id not in participant_ids:
             participant_ids.insert(0, int(current_user.id))
+        form["participant_ids"] = [str(user_id) for user_id in participant_ids]
 
         if not form["title"]:
             flash("عنوان الاجتماع مطلوب.", "danger")
@@ -8864,6 +8872,65 @@ def meeting_new():
             flash("حدث خطأ أثناء إنشاء الاجتماع.", "danger")
 
     return render_form()
+
+
+@portal_bp.route("/meetings/users/search")
+@login_required
+def meeting_user_search():
+    """Search the meeting participant directory without loading it in full."""
+    meeting_id = request.args.get("meeting_id", type=int)
+    if meeting_id:
+        if not _meeting_can_access_id(meeting_id):
+            abort(403)
+        row = (
+            PortalMeeting.query
+            .options(
+                load_only(PortalMeeting.id, PortalMeeting.created_by_user_id),
+                selectinload(PortalMeeting.permissions).load_only(
+                    PortalMeetingPermission.id,
+                    PortalMeetingPermission.meeting_id,
+                    PortalMeetingPermission.user_id,
+                    PortalMeetingPermission.permission,
+                ),
+            )
+            .filter(PortalMeeting.id == meeting_id)
+            .first_or_404()
+        )
+        if not _meeting_can_manage(row):
+            abort(403)
+    elif not _meeting_manage_allowed():
+        abort(403)
+
+    term = (request.args.get("q") or "").strip()[:100]
+    if len(term) < 2:
+        return jsonify({"users": []})
+
+    like = f"%{term}%"
+    filters = [
+        User.name.ilike(like),
+        User.email.ilike(like),
+        User.username.ilike(like),
+    ]
+    if term.isdigit():
+        filters.append(User.id == int(term))
+    matches = (
+        User.query
+        .options(*_meeting_user_loader_options())
+        .filter(or_(*filters))
+        .order_by(func.coalesce(User.name, User.email).asc(), User.id.asc())
+        .limit(100)
+        .all()
+    )
+    return jsonify({
+        "users": [
+            {
+                "id": int(user.id),
+                "label": (user.name or user.email or f"مستخدم #{user.id}"),
+                "email": user.email or "",
+            }
+            for user in matches
+        ]
+    })
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/edit", methods=["GET", "POST"])
@@ -9030,6 +9097,19 @@ def meeting_view(meeting_id: int):
         focused_task_id = None
     current_participant = _meeting_current_participant(row)
     can_manage = _meeting_can_manage(row)
+    meeting_user_ids = set(_meeting_audience_user_ids(row))
+    meeting_user_ids.update(
+        int(item.owner_user_id)
+        for item in (row.agenda_items or [])
+        if getattr(item, "owner_user_id", None)
+    )
+    users = _meeting_users_for_ids(meeting_user_ids) if can_manage else []
+    edit_permission_user_ids = _meeting_edit_permission_user_ids(row)
+    permission_users = (
+        _meeting_users_for_ids(edit_permission_user_ids)
+        if can_manage and _meeting_can_manage_permissions(row)
+        else []
+    )
     meeting_workflow_logs = []
     if can_manage and not focused_task_id:
         meeting_workflow_logs = (
@@ -9046,11 +9126,13 @@ def meeting_view(meeting_id: int):
     return render_template(
         "portal/meetings/view.html",
         row=row,
-        users=_meeting_user_options() if can_manage else [],
+        users=users,
         task_assignees=_meeting_audience_users(row) if can_manage else [],
+        permission_users=permission_users,
         can_manage=can_manage,
         can_manage_permissions=_meeting_can_manage_permissions(row) if can_manage else False,
-        edit_permission_user_ids=_meeting_edit_permission_user_ids(row),
+        edit_permission_user_ids=edit_permission_user_ids,
+        participant_search_url=url_for("portal.meeting_user_search", meeting_id=row.id),
         can_manage_letterhead=_meeting_manage_allowed(),
         can_propose_agenda=bool(
             current_participant
@@ -9062,13 +9144,6 @@ def meeting_view(meeting_id: int):
         status_labels=MEETING_STATUS_LABELS,
         task_status_labels=MEETING_TASK_STATUS_LABELS,
         workflow_source_labels=MEETING_WORKFLOW_SOURCE_LABELS,
-        # Do not block a task-focused page on the expensive workflow picker.
-        workflow_templates=(
-            _active_workflow_templates() if can_manage and not focused_task_id else []
-        ),
-        linkable_workflows=(
-            _meeting_linkable_workflows(row) if can_manage and not focused_task_id else []
-        ),
         meeting_workflow_logs=meeting_workflow_logs,
         focused_task_id=focused_task_id,
         meeting_letterhead=_meeting_letterhead_info(),
@@ -9076,6 +9151,47 @@ def meeting_view(meeting_id: int):
         participant_status_labels=MEETING_PARTICIPANT_STATUS_LABELS,
         recorded_attendance_labels=RECORDED_ATTENDANCE_LABELS,
     )
+
+
+@portal_bp.route("/meetings/<int:meeting_id>/workflow-options")
+@login_required
+def meeting_workflow_options(meeting_id: int):
+    """Load manager-only workflow pickers on demand."""
+    if not _meeting_can_access_id(meeting_id):
+        abort(403)
+    row = (
+        PortalMeeting.query
+        .options(
+            load_only(PortalMeeting.id, PortalMeeting.created_by_user_id),
+            selectinload(PortalMeeting.permissions).load_only(
+                PortalMeetingPermission.id,
+                PortalMeetingPermission.meeting_id,
+                PortalMeetingPermission.user_id,
+                PortalMeetingPermission.permission,
+            ),
+        )
+        .filter(PortalMeeting.id == meeting_id)
+        .first_or_404()
+    )
+    if not _meeting_can_manage(row):
+        abort(403)
+
+    templates = _active_workflow_templates()
+    linkable_workflows = _meeting_linkable_workflows(row)
+    return jsonify({
+        "templates": [
+            {"id": int(template.id), "name": template.name or ""}
+            for template in templates
+        ],
+        "linkable_workflows": [
+            {
+                "id": int(workflow_request.id),
+                "title": workflow_request.title or "مسار بلا عنوان",
+                "status": workflow_request.status or "",
+            }
+            for workflow_request in linkable_workflows
+        ],
+    })
 
 
 @portal_bp.route("/meetings/<int:meeting_id>/delete", methods=["POST"])

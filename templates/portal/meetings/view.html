@@ -133,7 +133,9 @@
                       </div>
                       <div class="col-12 col-md-6">
                         <label class="form-label">المسؤول</label>
-                        <select class="form-select" name="owner_user_id">
+                        <input class="form-control form-control-sm mb-1" type="search" autocomplete="off" placeholder="ابحث عن مسؤول" data-meeting-user-select-search data-search-url="{{ participant_search_url }}">
+                        <div class="form-text mb-1" data-meeting-user-select-message>اكتب حرفين على الأقل للبحث.</div>
+                        <select class="form-select" name="owner_user_id" data-searchable="0" data-meeting-user-select>
                           <option value="">بدون</option>
                           {% for u in users %}
                             <option value="{{ u.id }}" {% if item.owner_user_id == u.id %}selected{% endif %}>{{ u.name or u.email }}</option>
@@ -180,7 +182,9 @@
             <input class="form-control" type="text" name="agenda_title" maxlength="255" placeholder="بند أجندة جديد">
           </div>
           <div class="col-12 col-lg-4">
-            <select class="form-select" name="agenda_owner_user_id">
+            <input class="form-control form-control-sm mb-1" type="search" autocomplete="off" placeholder="ابحث عن مسؤول" data-meeting-user-select-search data-search-url="{{ participant_search_url }}">
+            <div class="form-text mb-1" data-meeting-user-select-message>اكتب حرفين على الأقل للبحث.</div>
+            <select class="form-select" name="agenda_owner_user_id" data-searchable="0" data-meeting-user-select>
               <option value="">بدون مسؤول</option>
               {% for u in users %}
                 <option value="{{ u.id }}">{{ u.name or u.email }}</option>
@@ -290,10 +294,14 @@
 
           {% if can_manage %}
             {% if not focused_task_id %}
+            <div class="d-flex align-items-center gap-2 mb-2">
+              <button class="btn btn-sm btn-outline-primary" type="button" data-load-meeting-workflow-options data-search-url="{{ url_for('portal.meeting_workflow_options', meeting_id=row.id) }}">تحميل خيارات المسارات</button>
+              <span class="small text-muted" data-meeting-workflow-options-message>تُحمّل خيارات المسارات عند الطلب.</span>
+            </div>
             <form method="post" action="{{ url_for('portal.meeting_link_workflow', meeting_id=row.id) }}" class="row g-2 align-items-end">
               <div class="col-12 col-md-8">
                 <label class="form-label small">ربط الاجتماع بمسار قائم</label>
-                <select class="form-select form-select-sm" name="workflow_request_id" data-searchable="1" required>
+                <select class="form-select form-select-sm" name="workflow_request_id" data-searchable="0" data-meeting-linkable-workflows required>
                   <option value="">اختر مسارًا قائمًا</option>
                   {% for workflow_request in linkable_workflows|default([]) %}
                     <option value="{{ workflow_request.id }}">
@@ -303,15 +311,11 @@
                 </select>
               </div>
               <div class="col-12 col-md-4 d-grid">
-                <button class="btn btn-sm btn-primary" type="submit" {% if not linkable_workflows %}disabled{% endif %}>
+                <button class="btn btn-sm btn-primary" type="submit" data-meeting-link-workflow-submit {% if not linkable_workflows %}disabled{% endif %}>
                   <i class="bi bi-link-45deg"></i> ربط بالمسار
                 </button>
               </div>
-              {% if not linkable_workflows %}
-                <div class="col-12 small text-muted">لا توجد مسارات قائمة متاحة للربط أو أن المسارات المتاحة مرتبطة مسبقًا.</div>
-              {% else %}
-                <div class="col-12 small text-muted">سيتم ربط الاجتماع بالمسار المختار دون إنشاء مسار أو طلب جديد.</div>
-              {% endif %}
+              <div class="col-12 small text-muted" data-meeting-link-workflow-hint>اضغط «تحميل خيارات المسارات» لعرض المسارات المتاحة.</div>
             </form>
             {% endif %}
           {% endif %}
@@ -340,7 +344,7 @@
             </div>
             <div class="col-12 col-md-4">
               <label class="form-label small">قالب المسار</label>
-              <select class="form-select form-select-sm" name="template_id" required>
+              <select class="form-select form-select-sm" name="template_id" data-meeting-workflow-templates required>
                 <option value="">اختر قالب المسار</option>
                 {% for t in workflow_templates|default([]) %}
                   <option value="{{ t.id }}">{{ t.name }}</option>
@@ -348,12 +352,8 @@
               </select>
             </div>
             <div class="col-12 d-flex justify-content-between align-items-center flex-wrap gap-2">
-              {% if not workflow_templates %}
-                <span class="small text-danger">لا توجد قوالب مسارات فعالة.</span>
-              {% else %}
-                <span class="small text-muted">سيتم إنشاء طلب جديد في المسارات بالمحتوى المختار.</span>
-              {% endif %}
-              <button class="btn btn-sm btn-outline-primary" type="submit" {% if not workflow_templates %}disabled{% endif %}>
+              <span class="small text-muted" data-meeting-template-hint>اضغط «تحميل خيارات المسارات» لعرض القوالب.</span>
+              <button class="btn btn-sm btn-outline-primary" type="submit" data-meeting-workflow-template-submit {% if not workflow_templates %}disabled{% endif %}>
                 <i class="bi bi-play-circle"></i> بدء المسار
               </button>
             </div>
@@ -466,14 +466,19 @@
           <form method="post" action="{{ url_for('portal.meeting_update_permissions', meeting_id=row.id) }}" class="border rounded-3 p-2 mb-3">
             <div class="fw-semibold small mb-1"><i class="bi bi-shield-check"></i> صلاحية تعديل الاجتماع</div>
             <div class="small text-muted mb-2">اختر المستخدمين الذين يمكنهم فتح الاجتماع وتعديل بياناته ومحضره حتى بعد انتهائه.</div>
-            <div class="vstack gap-1" style="max-height: 220px; overflow-y: auto;">
-              {% for u in users %}
+            <div class="vstack gap-1" style="max-height: 220px; overflow-y: auto;" data-edit-permission-users>
+              {% for u in permission_users %}
                 <label class="form-check small">
-                  <input class="form-check-input" type="checkbox" name="edit_permission_user_ids" value="{{ u.id }}" {% if u.id in edit_permission_user_ids %}checked{% endif %} {% if u.id == row.created_by_user_id %}disabled{% endif %}>
+                  <input class="form-check-input" type="checkbox" name="edit_permission_user_ids" value="{{ u.id }}" data-edit-permission-user-id="{{ u.id }}" checked {% if u.id == row.created_by_user_id %}disabled{% endif %}>
                   <span class="form-check-label">{{ u.name or u.email }}{% if u.id == row.created_by_user_id %} (منشئ الاجتماع){% endif %}</span>
                 </label>
               {% endfor %}
             </div>
+            <div class="input-group input-group-sm mt-2">
+              <span class="input-group-text"><i class="bi bi-search"></i></span>
+              <input class="form-control" type="search" autocomplete="off" placeholder="ابحث عن مستخدم لإضافته" data-edit-permission-user-search data-search-url="{{ participant_search_url }}">
+            </div>
+            <div class="small text-muted mt-1" data-edit-permission-user-message>اكتب حرفين على الأقل للبحث.</div>
             <div class="small text-muted mt-2">منشئ الاجتماع يحتفظ بهذه الصلاحية دائمًا.</div>
             <div class="d-grid mt-2">
               <button class="btn btn-sm btn-outline-primary" type="submit">حفظ الصلاحيات</button>
@@ -588,6 +593,189 @@
     var agendaOrderSave = document.querySelector('[data-agenda-order-save]');
     var agendaOrderChanged = document.querySelector('[data-agenda-order-changed]');
     var draggedAgendaItem = null;
+
+    document.querySelectorAll('[data-meeting-user-select-search]').forEach(function (input) {
+      var selectBox = input.parentElement.querySelector('[data-meeting-user-select]');
+      if (!selectBox) return;
+      var searchMessage = input.parentElement.querySelector('[data-meeting-user-select-message]');
+      var timer = null;
+      var controller = null;
+      input.addEventListener('input', function () {
+        clearTimeout(timer);
+        timer = setTimeout(function () {
+          var term = (input.value || '').trim();
+          if (term.length < 2) {
+            if (controller) controller.abort();
+            if (searchMessage) searchMessage.textContent = 'اكتب حرفين على الأقل للبحث.';
+            return;
+          }
+          if (controller) controller.abort();
+          controller = new AbortController();
+          var url = new URL(input.getAttribute('data-search-url'), window.location.origin);
+          url.searchParams.set('q', term);
+          if (searchMessage) searchMessage.textContent = 'جارٍ البحث…';
+          fetch(url.toString(), { headers: { 'Accept': 'application/json' }, signal: controller.signal })
+            .then(function (response) {
+              if (!response.ok) throw new Error('search failed');
+              return response.json();
+            })
+            .then(function (payload) {
+              (payload.users || []).forEach(function (user) {
+                var id = String(user.id);
+                if (selectBox.querySelector('option[value="' + id + '"]')) return;
+                var option = document.createElement('option');
+                option.value = id;
+                option.textContent = (user.label || ('مستخدم #' + id)) + (user.email ? ' — ' + user.email : '');
+                selectBox.appendChild(option);
+              });
+              if (searchMessage) {
+                var count = (payload.users || []).length;
+                searchMessage.textContent = count ? ('تم العثور على ' + count + ' مستخدم.') : 'لا توجد نتائج مطابقة.';
+              }
+            })
+            .catch(function (error) {
+              if (error.name !== 'AbortError') {
+                if (searchMessage) searchMessage.textContent = 'تعذر البحث عن المستخدمين.';
+              }
+            });
+        }, 250);
+      });
+    });
+
+    var permissionSearch = document.querySelector('[data-edit-permission-user-search]');
+    if (permissionSearch) {
+      var permissionList = document.querySelector('[data-edit-permission-users]');
+      var permissionMessage = document.querySelector('[data-edit-permission-user-message]');
+      var permissionTimer = null;
+      var permissionController = null;
+      permissionSearch.addEventListener('input', function () {
+        clearTimeout(permissionTimer);
+        permissionTimer = setTimeout(function () {
+          var term = (permissionSearch.value || '').trim();
+          if (term.length < 2) {
+            if (permissionController) permissionController.abort();
+            permissionMessage.textContent = 'اكتب حرفين على الأقل للبحث.';
+            return;
+          }
+          if (permissionController) permissionController.abort();
+          permissionController = new AbortController();
+          var url = new URL(permissionSearch.getAttribute('data-search-url'), window.location.origin);
+          url.searchParams.set('q', term);
+          permissionMessage.textContent = 'جارٍ البحث…';
+          fetch(url.toString(), { headers: { 'Accept': 'application/json' }, signal: permissionController.signal })
+            .then(function (response) {
+              if (!response.ok) throw new Error('search failed');
+              return response.json();
+            })
+            .then(function (payload) {
+              var added = 0;
+              (payload.users || []).forEach(function (user) {
+                var id = String(user.id);
+                if (permissionList.querySelector('[data-edit-permission-user-id="' + id + '"]')) return;
+                var label = document.createElement('label');
+                label.className = 'form-check small';
+                var checkbox = document.createElement('input');
+                checkbox.className = 'form-check-input';
+                checkbox.type = 'checkbox';
+                checkbox.name = 'edit_permission_user_ids';
+                checkbox.value = id;
+                checkbox.setAttribute('data-edit-permission-user-id', id);
+                var text = document.createElement('span');
+                text.className = 'form-check-label';
+                text.textContent = user.label || ('مستخدم #' + id);
+                label.appendChild(checkbox);
+                label.appendChild(text);
+                permissionList.appendChild(label);
+                added += 1;
+              });
+              permissionMessage.textContent = added ? 'حدد المستخدمين الذين تريد منحهم صلاحية التعديل.' : 'لا توجد نتائج جديدة مطابقة.';
+            })
+            .catch(function (error) {
+              if (error.name !== 'AbortError') permissionMessage.textContent = 'تعذر البحث عن المستخدمين.';
+            });
+        }, 250);
+      });
+    }
+
+    var workflowOptionsButton = document.querySelector('[data-load-meeting-workflow-options]');
+    if (workflowOptionsButton) {
+      var workflowOptionsMessage = document.querySelector('[data-meeting-workflow-options-message]');
+      var workflowOptionsLoaded = false;
+      var workflowOptionsLoading = false;
+      var linkableSelect = document.querySelector('[data-meeting-linkable-workflows]');
+      var linkableSubmit = document.querySelector('[data-meeting-link-workflow-submit]');
+      var templateSelect = document.querySelector('[data-meeting-workflow-templates]');
+      var templateSubmit = document.querySelector('[data-meeting-workflow-template-submit]');
+
+      function syncWorkflowSubmitButtons() {
+        if (linkableSelect && linkableSubmit) {
+          linkableSubmit.disabled = linkableSelect.options.length < 2 || !linkableSelect.value;
+        }
+        if (templateSelect && templateSubmit) {
+          templateSubmit.disabled = templateSelect.options.length < 2 || !templateSelect.value;
+        }
+      }
+
+      function fillWorkflowSelect(selectBox, items, textForItem) {
+        if (!selectBox) return;
+        while (selectBox.options.length > 1) selectBox.remove(1);
+        (items || []).forEach(function (item) {
+          var option = document.createElement('option');
+          option.value = String(item.id);
+          option.textContent = textForItem(item);
+          selectBox.appendChild(option);
+        });
+      }
+
+      workflowOptionsButton.addEventListener('click', function () {
+        if (workflowOptionsLoaded || workflowOptionsLoading) return;
+        workflowOptionsLoading = true;
+        workflowOptionsButton.disabled = true;
+        workflowOptionsMessage.textContent = 'جارٍ تحميل خيارات المسارات…';
+        fetch(workflowOptionsButton.getAttribute('data-search-url'), { headers: { 'Accept': 'application/json' } })
+          .then(function (response) {
+            if (!response.ok) throw new Error('workflow options failed');
+            return response.json();
+          })
+          .then(function (payload) {
+            var workflows = payload.linkable_workflows || [];
+            var templates = payload.templates || [];
+            fillWorkflowSelect(linkableSelect, workflows, function (item) {
+              return '#' + item.id + ' — ' + (item.title || 'مسار بلا عنوان') + (item.status ? ' (' + item.status + ')' : '');
+            });
+            fillWorkflowSelect(templateSelect, templates, function (item) { return item.name || ''; });
+            if (workflows.length && linkableSelect && window.initSearchableSelects) {
+              linkableSelect.dataset.searchable = '1';
+              window.initSearchableSelects(linkableSelect.parentElement);
+            }
+            var linkForm = linkableSelect ? linkableSelect.closest('form') : null;
+            var linkHint = linkForm ? linkForm.querySelector('[data-meeting-link-workflow-hint]') : null;
+            if (linkHint) {
+              linkHint.textContent = workflows.length
+                ? 'سيتم ربط الاجتماع بالمسار المختار دون إنشاء مسار أو طلب جديد.'
+                : 'لا توجد مسارات قائمة متاحة للربط.';
+            }
+            var templateForm = templateSelect ? templateSelect.closest('form') : null;
+            var templateHint = templateForm ? templateForm.querySelector('[data-meeting-template-hint]') : null;
+            if (templateHint) {
+              templateHint.textContent = templates.length
+                ? 'سيتم إنشاء طلب جديد في المسارات بالمحتوى المختار.'
+                : 'لا توجد قوالب مسارات فعالة.';
+            }
+            workflowOptionsLoaded = true;
+            workflowOptionsButton.classList.add('d-none');
+            workflowOptionsMessage.textContent = 'تم تحميل الخيارات.';
+            syncWorkflowSubmitButtons();
+          })
+          .catch(function () {
+            workflowOptionsMessage.textContent = 'تعذر تحميل خيارات المسارات. حاول مرة أخرى.';
+            workflowOptionsButton.disabled = false;
+          })
+          .finally(function () { workflowOptionsLoading = false; });
+      });
+      if (linkableSelect) linkableSelect.addEventListener('change', syncWorkflowSubmitButtons);
+      if (templateSelect) templateSelect.addEventListener('change', syncWorkflowSubmitButtons);
+    }
 
     function syncProposedField() {
       if (!select || !proposed) return;

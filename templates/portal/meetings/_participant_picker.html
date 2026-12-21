@@ -1,5 +1,6 @@
 {% set picker_id = participant_picker_id|default('meetingParticipantPicker') %}
-<div class="meeting-participant-picker" id="{{ picker_id }}" data-participant-picker>
+<div class="meeting-participant-picker" id="{{ picker_id }}" data-participant-picker
+     data-search-url="{{ participant_search_url }}">
   <div class="d-flex justify-content-between align-items-center gap-2 mb-2">
     <label class="form-label mb-0" for="{{ picker_id }}Search">المشاركون</label>
     <span class="badge text-bg-light border" data-participant-count>0 محدد</span>
@@ -7,26 +8,28 @@
   <div class="input-group mb-2">
     <span class="input-group-text"><i class="bi bi-search"></i></span>
     <input class="form-control" id="{{ picker_id }}Search" type="search" autocomplete="off"
-           placeholder="ابحث بالاسم أو البريد الإلكتروني" data-participant-search>
+           placeholder="اكتب حرفين على الأقل للبحث بالاسم أو البريد" data-participant-search>
     <button class="btn btn-outline-secondary" type="button" data-participant-clear>إلغاء التحديد</button>
   </div>
-  <div class="border rounded-3 overflow-auto bg-white" style="max-height: 19rem;" data-participant-options>
-    {% for u in users %}
+  <div class="small text-muted mb-1">المحددون</div>
+  <div class="border rounded-3 overflow-auto bg-white mb-2" style="max-height: 10rem;" data-participant-selected>
+    {% for u in users if u.id in participant_selected_ids or u.id|string in participant_selected_ids %}
       {% set option_label = u.name or u.email or ('مستخدم #' ~ u.id) %}
-      {% set option_search = (option_label ~ ' ' ~ (u.email or ''))|lower %}
-      {% set option_id = u.id|string %}
-      <label class="d-flex align-items-center gap-2 p-2 border-bottom cursor-pointer mb-0" data-participant-option data-search-text="{{ option_search }}">
-        <input class="form-check-input flex-shrink-0 m-0" type="checkbox" name="participant_ids" value="{{ u.id }}"
-               {% if option_id in participant_selected_ids or u.id in participant_selected_ids %}checked{% endif %}>
+      <label class="d-flex align-items-center gap-2 p-2 border-bottom cursor-pointer mb-0" data-selected-user data-user-id="{{ u.id }}">
+        <input class="form-check-input flex-shrink-0 m-0" type="checkbox" name="participant_ids" value="{{ u.id }}" checked>
         <span class="min-w-0">
           <span class="d-block fw-semibold text-truncate">{{ option_label }}</span>
           {% if u.name and u.email %}<span class="d-block text-muted small text-truncate">{{ u.email }}</span>{% endif %}
         </span>
       </label>
     {% else %}
-      <div class="p-3 text-muted text-center">لا يوجد مستخدمون متاحون.</div>
+      <div class="p-2 text-muted small" data-participant-empty>لم يتم تحديد مشاركين بعد.</div>
     {% endfor %}
-    <div class="p-3 text-muted text-center d-none" data-participant-no-results>لا توجد نتائج مطابقة للبحث.</div>
+  </div>
+  <div class="small text-muted mb-1">نتائج البحث</div>
+  <div class="border rounded-3 overflow-auto bg-white" style="max-height: 15rem;" data-participant-options>
+    <div class="p-2 text-muted small" data-participant-message>اكتب حرفين على الأقل لبدء البحث.</div>
+    <div data-participant-results></div>
   </div>
   <div class="form-text">يمكن اختيار مشارك واحد أو أكثر.</div>
 </div>
@@ -37,34 +40,150 @@
       var search = picker.querySelector('[data-participant-search]');
       var clear = picker.querySelector('[data-participant-clear]');
       var count = picker.querySelector('[data-participant-count]');
-      var noResults = picker.querySelector('[data-participant-no-results]');
-      var options = Array.prototype.slice.call(picker.querySelectorAll('[data-participant-option]'));
-      var checkboxes = Array.prototype.slice.call(picker.querySelectorAll('input[type="checkbox"][name="participant_ids"]'));
+      var selectedList = picker.querySelector('[data-participant-selected]');
+      var results = picker.querySelector('[data-participant-results]');
+      var message = picker.querySelector('[data-participant-message]');
+      var searchUrl = picker.getAttribute('data-search-url');
+      var searchTimer = null;
+      var activeRequest = null;
 
-      function normalize(value) {
-        return (value || '').toLocaleLowerCase().trim();
+      function selectionFor(id) {
+        return selectedList.querySelector('[data-selected-user][data-user-id="' + id + '"]');
       }
 
       function updateCount() {
-        var selected = checkboxes.filter(function (checkbox) { return checkbox.checked; }).length;
-        count.textContent = selected + ' محدد';
+        var total = selectedList.querySelectorAll('input[name="participant_ids"]:checked').length;
+        count.textContent = total + ' محدد';
+        var empty = selectedList.querySelector('[data-participant-empty]');
+        if (total && empty) empty.remove();
+        if (!total && !empty) {
+          empty = document.createElement('div');
+          empty.className = 'p-2 text-muted small';
+          empty.setAttribute('data-participant-empty', '');
+          empty.textContent = 'لم يتم تحديد مشاركين بعد.';
+          selectedList.appendChild(empty);
+        }
       }
 
-      function filterOptions() {
-        var needle = normalize(search.value);
-        var visible = 0;
-        options.forEach(function (option) {
-          var match = !needle || normalize(option.getAttribute('data-search-text')).indexOf(needle) !== -1;
-          option.classList.toggle('d-none', !match);
-          if (match) visible += 1;
+      function removeSelection(id) {
+        var row = selectionFor(id);
+        if (row) row.remove();
+        var resultInput = results.querySelector('input[data-user-id="' + id + '"]');
+        if (resultInput) resultInput.checked = false;
+        updateCount();
+      }
+
+      function addSelection(user) {
+        var id = String(user.id);
+        if (!selectionFor(id)) {
+          var label = document.createElement('label');
+          label.className = 'd-flex align-items-center gap-2 p-2 border-bottom cursor-pointer mb-0';
+          label.setAttribute('data-selected-user', '');
+          label.setAttribute('data-user-id', id);
+          var checkbox = document.createElement('input');
+          checkbox.className = 'form-check-input flex-shrink-0 m-0';
+          checkbox.type = 'checkbox';
+          checkbox.name = 'participant_ids';
+          checkbox.value = id;
+          checkbox.checked = true;
+          checkbox.addEventListener('change', function () {
+            if (!checkbox.checked) removeSelection(id);
+            updateCount();
+          });
+          var textWrap = document.createElement('span');
+          textWrap.className = 'min-w-0';
+          var name = document.createElement('span');
+          name.className = 'd-block fw-semibold text-truncate';
+          name.textContent = user.label || ('مستخدم #' + id);
+          textWrap.appendChild(name);
+          if (user.email) {
+            var email = document.createElement('span');
+            email.className = 'd-block text-muted small text-truncate';
+            email.textContent = user.email;
+            textWrap.appendChild(email);
+          }
+          label.appendChild(checkbox);
+          label.appendChild(textWrap);
+          selectedList.appendChild(label);
+        }
+        updateCount();
+      }
+
+      function renderUsers(users) {
+        results.replaceChildren();
+        if (!users.length) {
+          message.textContent = 'لا توجد نتائج مطابقة.';
+          message.classList.remove('d-none');
+          return;
+        }
+        message.classList.add('d-none');
+        users.forEach(function (user) {
+          var id = String(user.id);
+          var label = document.createElement('label');
+          label.className = 'd-flex align-items-center gap-2 p-2 border-bottom cursor-pointer mb-0';
+          var checkbox = document.createElement('input');
+          checkbox.className = 'form-check-input flex-shrink-0 m-0';
+          checkbox.type = 'checkbox';
+          checkbox.setAttribute('data-user-id', id);
+          checkbox.checked = Boolean(selectionFor(id));
+          checkbox.addEventListener('change', function () {
+            if (checkbox.checked) addSelection(user);
+            else removeSelection(id);
+          });
+          var textWrap = document.createElement('span');
+          textWrap.className = 'min-w-0';
+          var name = document.createElement('span');
+          name.className = 'd-block fw-semibold text-truncate';
+          name.textContent = user.label || ('مستخدم #' + id);
+          textWrap.appendChild(name);
+          if (user.email) {
+            var email = document.createElement('span');
+            email.className = 'd-block text-muted small text-truncate';
+            email.textContent = user.email;
+            textWrap.appendChild(email);
+          }
+          label.appendChild(checkbox);
+          label.appendChild(textWrap);
+          results.appendChild(label);
         });
-        noResults.classList.toggle('d-none', visible !== 0);
       }
 
-      search.addEventListener('input', filterOptions);
-      checkboxes.forEach(function (checkbox) { checkbox.addEventListener('change', updateCount); });
+      function searchUsers() {
+        var term = (search.value || '').trim();
+        if (term.length < 2) {
+          if (activeRequest) activeRequest.abort();
+          results.replaceChildren();
+          message.textContent = 'اكتب حرفين على الأقل لبدء البحث.';
+          message.classList.remove('d-none');
+          return;
+        }
+        if (activeRequest) activeRequest.abort();
+        activeRequest = new AbortController();
+        var url = new URL(searchUrl, window.location.origin);
+        url.searchParams.set('q', term);
+        message.textContent = 'جارٍ البحث…';
+        message.classList.remove('d-none');
+        fetch(url.toString(), { headers: { 'Accept': 'application/json' }, signal: activeRequest.signal })
+          .then(function (response) {
+            if (!response.ok) throw new Error('search failed');
+            return response.json();
+          })
+          .then(function (payload) { renderUsers(payload.users || []); })
+          .catch(function (error) {
+            if (error.name === 'AbortError') return;
+            results.replaceChildren();
+            message.textContent = 'تعذر البحث عن المستخدمين. حاول مرة أخرى.';
+            message.classList.remove('d-none');
+          });
+      }
+
+      search.addEventListener('input', function () {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(searchUsers, 250);
+      });
       clear.addEventListener('click', function () {
-        checkboxes.forEach(function (checkbox) { checkbox.checked = false; });
+        selectedList.querySelectorAll('[data-selected-user]').forEach(function (row) { row.remove(); });
+        results.querySelectorAll('input[type="checkbox"]').forEach(function (checkbox) { checkbox.checked = false; });
         updateCount();
       });
       updateCount();
