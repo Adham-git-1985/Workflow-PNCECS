@@ -589,16 +589,14 @@ def _access_level(report: EmployeeFollowupReport) -> str | None:
     return None
 
 
-def _selected_direct_manager(
-    manager_user_id: int | str | None,
-    manager_options: list[User],
-) -> User | None:
-    try:
-        selected_user_id = int(manager_user_id)
-    except (TypeError, ValueError):
-        return None
+def _followup_direct_manager(user_id: int) -> User | None:
+    """Return only the primary direct manager for an accomplishment report."""
     return next(
-        (manager for manager in manager_options if int(manager.id) == selected_user_id),
+        (
+            manager
+            for manager in resolve_responsible_managers(int(user_id))
+            if manager and int(manager.id) != int(user_id)
+        ),
         None,
     )
 
@@ -2882,21 +2880,7 @@ def followups_new():
         "period_start": request.form.get("period_start") or default_start.isoformat(),
         "period_end": request.form.get("period_end") or default_end.isoformat(),
     }
-    manager_options = resolve_responsible_managers(current_user.id)
-    has_explicit_responsibles = EmployeeResponsibleAssignment.query.filter_by(
-        employee_user_id=int(current_user.id),
-        is_active=True,
-    ).first() is not None
-    manager_ids = [
-        int(manager.id)
-        for manager in manager_options
-        if manager and int(manager.id) != int(current_user.id)
-    ]
-    form["manager_user_id"] = (
-        request.form.get("manager_user_id")
-        or (str(manager_ids[0]) if manager_ids else "")
-    )
-    manager = _selected_direct_manager(form["manager_user_id"], manager_options)
+    manager = _followup_direct_manager(current_user.id)
     period_start = _parse_date(form["period_start"])
     period_end = _parse_date(form["period_end"])
     existing_period_report = None
@@ -2909,22 +2893,16 @@ def followups_new():
     if request.method == "POST":
         if not period_start or not period_end or period_end < period_start:
             flash("يرجى تحديد فترة تقرير صحيحة.", "warning")
-        elif manager_options and not manager:
-            flash("يرجى اختيار المدير المباشر لتوجيه التقرير عند إرساله للاعتماد.", "warning")
         elif existing_period_report:
             flash(
                 "\u064a\u0648\u062c\u062f \u062a\u0642\u0631\u064a\u0631 \u0625\u0646\u062c\u0627\u0632 \u0645\u062d\u0641\u0648\u0638 \u0644\u0647\u0630\u0647 \u0627\u0644\u0641\u062a\u0631\u0629. \u0627\u062d\u0630\u0641 \u0627\u0644\u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0642\u062f\u064a\u0645 \u0623\u0648\u0644\u0627\u064b \u0644\u0625\u0646\u0634\u0627\u0621 \u062a\u0642\u0631\u064a\u0631 \u062c\u062f\u064a\u062f.",
                 "warning",
             )
         else:
-            report_manager_ids = (
-                manager_ids
-                if has_explicit_responsibles
-                else ([int(manager.id)] if manager else [])
-            )
+            report_manager_ids = [int(manager.id)] if manager else []
             report = EmployeeFollowupReport(
                 employee_user_id=current_user.id,
-                manager_user_id=(manager.id if manager else (manager_ids[0] if manager_ids else None)),
+                manager_user_id=manager.id if manager else None,
                 manager_user_ids=(
                     json.dumps(report_manager_ids, separators=(",", ":"))
                     if report_manager_ids else None
@@ -2973,7 +2951,6 @@ def followups_new():
         "portal/followups/new.html",
         form=form,
         manager=manager,
-        manager_options=manager_options,
         existing_period_report=existing_period_report,
     )
 
@@ -3132,29 +3109,10 @@ def followups_update(report_id: int):
             else:
                 flash("لا توجد صياغات مقترحة لتفريغها.", "info")
         elif action == "submit":
-            manager_options = resolve_responsible_managers(current_user.id)
-            has_explicit_responsibles = EmployeeResponsibleAssignment.query.filter_by(
-                employee_user_id=int(current_user.id),
-                is_active=True,
-            ).first() is not None
-            manager = _selected_direct_manager(
-                report.manager_user_id,
-                manager_options,
-            )
-            if not manager_options:
-                raise ValueError("manager_not_found")
+            manager = _followup_direct_manager(current_user.id)
             if not manager:
-                manager = manager_options[0]
-            manager_ids = [
-                int(candidate.id)
-                for candidate in manager_options
-                if candidate and int(candidate.id) != int(current_user.id)
-            ]
-            report_manager_ids = (
-                manager_ids
-                if has_explicit_responsibles
-                else [int(manager.id)]
-            )
+                raise ValueError("manager_not_found")
+            report_manager_ids = [int(manager.id)]
             report.manager_user_id = manager.id
             report.manager_user_ids = (
                 json.dumps(report_manager_ids, separators=(",", ":"))
