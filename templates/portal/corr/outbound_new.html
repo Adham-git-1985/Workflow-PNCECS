@@ -111,20 +111,8 @@
         <input class="form-control" name="recipient_other" placeholder="اكتب اسم الجهة">
       </div>
 
-      <div class="col-md-6">
-        <label class="form-label">جهة الاختصاص</label>
-        <select class="form-select" name="competence" id="competence" data-searchable="1" data-searchable-mode="bounded">
-          <option value="">— اختر جهة الاختصاص —</option>
-          {% for opt in competence_options %}
-            <option value="{{ opt.value }}" {% if request.form.get('competence') == opt.value %}selected{% endif %}>{{ opt.label }}</option>
-          {% endfor %}
-        </select>
-        <button class="btn btn-outline-primary btn-sm mt-2" type="button"
-                data-corr-org-picker data-target-select="#competence">
-          <i class="bi bi-diagram-3"></i> اختيار مباشر من الهيكل التنظيمي
-        </button>
-        <div class="form-text">اختر الجهة أو المستخدم من الهيكل، أو استخدم البحث في القائمة.</div>
-      </div>
+      {% set competence_selected_values = request.form.getlist('competence') %}
+      {% include 'portal/corr/_competence_multi_select.html' %}
 
       {% include 'portal/corr/_procedure_fields.html' %}
 
@@ -286,7 +274,15 @@
   function setField(name, value) {
     var field = form.querySelector('[name="' + name + '"]');
     if (!field || value === undefined || value === null || value === "") return;
-    field.value = String(value);
+    if (field.multiple) {
+      var option = Array.from(field.options).find(function (item) {
+        return item.value === String(value);
+      });
+      if (!option) return;
+      option.selected = true;
+    } else {
+      field.value = String(value);
+    }
     field.dispatchEvent(new Event("change", { bubbles: true }));
   }
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
+import json
 
 from sqlalchemy import func, or_
 
@@ -232,6 +233,47 @@ def correspondence_target_user_ids(target: dict | None) -> list[int]:
         pass
 
     return sorted(user_ids)
+
+
+def correspondence_competence_targets(item) -> list[dict]:
+    """Return all saved competence targets, with a legacy single-target fallback."""
+    try:
+        targets = json.loads(getattr(item, "competence_targets_json", None) or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        targets = []
+
+    normalized = []
+    seen = set()
+    if isinstance(targets, list):
+        for raw_target in targets:
+            if not isinstance(raw_target, dict) or not raw_target.get("label"):
+                continue
+            target = dict(raw_target)
+            if not target.get("value") and target.get("kind") and target.get("id"):
+                target["value"] = f"{target['kind']}:{target['id']}"
+            identity = target.get("value") or target.get("label")
+            if identity in seen:
+                continue
+            seen.add(identity)
+            normalized.append(target)
+    if normalized:
+        return normalized
+
+    kind = (getattr(item, "competence_kind", None) or "").strip()
+    target_id = getattr(item, "competence_id", None)
+    label = (getattr(item, "competence_label", None) or "").strip()
+    if not label:
+        return []
+    try:
+        value = f"{kind}:{int(target_id)}" if kind and target_id else label
+    except (TypeError, ValueError):
+        value = label
+    return [{
+        "kind": kind or "TEXT",
+        "id": target_id,
+        "label": label,
+        "value": value,
+    }]
 
 
 def bulk_correspondence_target_user_ids(
@@ -767,7 +809,7 @@ def correspondence_context(req: WorkflowRequest) -> dict | None:
         "subject": item.subject or "",
         "body": item.body or "",
         "category": item.category or "",
-        "competence": item.competence_label or item.current_target_label or "",
+        "competence": item.competence_display_label or item.competence_label or item.current_target_label or "",
         "target": item.current_target_label or item.competence_label or "",
         "priority": item.priority or "NORMAL",
         "confidentiality": item.confidentiality or "NORMAL",

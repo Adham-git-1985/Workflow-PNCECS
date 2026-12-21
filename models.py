@@ -7837,6 +7837,25 @@ class CorrParty(db.Model):
         return (self.name_ar or self.name_en or "").strip() or (self.name_en or "")
 
 
+def _corr_competence_display_label(targets_json: str | None, legacy_label: str | None) -> str | None:
+    """Return all correspondence competence labels, including legacy rows."""
+    labels = []
+    try:
+        targets = json.loads(targets_json or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        targets = []
+    if isinstance(targets, list):
+        for target in targets:
+            if not isinstance(target, dict):
+                continue
+            label = str(target.get("label") or "").strip()
+            if label and label not in labels:
+                labels.append(label)
+    if labels:
+        return "؛ ".join(labels)
+    return (legacy_label or "").strip() or None
+
+
 class InboundMail(db.Model):
     """Inbound correspondence register item."""
 
@@ -7854,6 +7873,14 @@ class InboundMail(db.Model):
     competence_kind = db.Column(db.String(30), nullable=True, index=True)
     competence_id = db.Column(db.Integer, nullable=True, index=True)
     competence_label = db.Column(db.String(255), nullable=True, index=True)
+    competence_targets_json = db.Column(db.Text, nullable=True)
+
+    @property
+    def competence_display_label(self) -> str | None:
+        return _corr_competence_display_label(
+            self.competence_targets_json,
+            self.competence_label,
+        )
 
     # Procedural correspondence state (general administration guide).
     status = db.Column(db.String(30), nullable=False, default="RECEIVED", index=True)
@@ -7913,6 +7940,14 @@ class OutboundMail(db.Model):
     competence_kind = db.Column(db.String(30), nullable=True, index=True)
     competence_id = db.Column(db.Integer, nullable=True, index=True)
     competence_label = db.Column(db.String(255), nullable=True, index=True)
+    competence_targets_json = db.Column(db.Text, nullable=True)
+
+    @property
+    def competence_display_label(self) -> str | None:
+        return _corr_competence_display_label(
+            self.competence_targets_json,
+            self.competence_label,
+        )
 
     status = db.Column(db.String(30), nullable=False, default="DRAFT", index=True)
     route_mode = db.Column(db.String(30), nullable=False, default="DIRECT", index=True)

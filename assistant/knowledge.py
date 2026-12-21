@@ -27,7 +27,10 @@ from models import (
     WorkflowTemplate,
 )
 from services.circulars import can_user_view_circular, visible_circulars_query
-from services.correspondence_workflow import correspondence_target_user_ids
+from services.correspondence_workflow import (
+    correspondence_competence_targets,
+    correspondence_target_user_ids,
+)
 from services.workflow_confidentiality import can_user_access_correspondence_item
 from utils.audit_story import build_audit_story_entries
 from .project_knowledge import collect_internal_knowledge
@@ -361,7 +364,8 @@ def _correspondence_matches(item, tokens: list[str], record_id: int | None) -> b
             getattr(item, "subject", None),
             getattr(item, "sender", None),
             getattr(item, "recipient", None),
-            getattr(item, "competence_label", None),
+            getattr(item, "competence_display_label", None)
+            or getattr(item, "competence_label", None),
         )
     ))
     return all(token in haystack for token in tokens)
@@ -378,13 +382,17 @@ def _correspondence_assigned_to_user(user, item) -> bool:
             return True
     except (TypeError, ValueError):
         pass
-    target = {
-        "kind": getattr(item, "current_target_kind", None) or getattr(item, "competence_kind", None),
-        "id": getattr(item, "current_target_id", None) or getattr(item, "competence_id", None),
-        "label": getattr(item, "current_target_label", None) or getattr(item, "competence_label", None),
-    }
     try:
-        return user_id in set(correspondence_target_user_ids(target))
+        targets = correspondence_competence_targets(item)
+        targets.append({
+            "kind": getattr(item, "current_target_kind", None),
+            "id": getattr(item, "current_target_id", None),
+            "label": getattr(item, "current_target_label", None),
+        })
+        return any(
+            user_id in set(correspondence_target_user_ids(target))
+            for target in targets
+        )
     except Exception:
         current_app.logger.exception("Aref correspondence assignment check failed")
         return False
@@ -630,6 +638,7 @@ def _audit_candidates(user, message: str) -> list[tuple[str, Any]]:
                         "sender",
                         "recipient",
                         "competence_label",
+                        "competence_display_label",
                     )
                 )
             except Exception:

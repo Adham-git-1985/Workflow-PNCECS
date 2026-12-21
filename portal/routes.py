@@ -398,6 +398,7 @@ from services.workflow_confidentiality import (
     filter_confidential_correspondence_user_ids,
 )
 from services.correspondence_workflow import (
+    correspondence_competence_targets,
     correspondence_target_user_ids,
     correspondence_workflow_actor_assignments,
     filter_correspondence_notification_user_ids,
@@ -2030,7 +2031,7 @@ def _corr_archive_description(kind: str, label: str, item, att: CorrAttachment) 
         f"التصنيف: {getattr(item, 'category', None) or '-'}",
         f"المسار المختار: {getattr(getattr(item, 'workflow_template', None), 'name', None) or '-'}",
         f"{party_title}: {party_value or '-'}",
-        f"جهة الاختصاص: {getattr(item, 'competence_label', None) or '-'}",
+        f"جهة الاختصاص: {_corr_competence_display_label(item) or '-'}",
         f"الموضوع: {getattr(item, 'subject', None) or '-'}",
         f"اسم المرفق الأصلي: {att.original_name}",
         f"الختم: {'مختوم' if getattr(att, 'stamp_applied', False) else 'غير مختوم'}",
@@ -2369,6 +2370,7 @@ def _corr_apply_workflow_target_from_form(item) -> bool:
     item.competence_kind = target["kind"]
     item.competence_id = target["id"]
     item.competence_label = target["label"]
+    _corr_set_competence_targets(item, [target])
     item.current_target_kind = target["kind"]
     item.current_target_id = target["id"]
     item.current_target_label = target["label"]
@@ -2495,7 +2497,7 @@ def _corr_workflow_description(kind: str, label: str, item, attachments: list[Co
         f"تاريخ المعاملة: {_corr_item_date(kind, item) or '-'}",
         f"التصنيف: {getattr(item, 'category', None) or '-'}",
         f"{party_title}: {party_value or '-'}",
-        f"جهة الاختصاص: {getattr(item, 'competence_label', None) or '-'}",
+        f"جهة الاختصاص: {_corr_competence_display_label(item) or '-'}",
         f"الموضوع: {getattr(item, 'subject', None) or '-'}",
         f"عدد المرفقات: {len(attachments or [])}",
         "بطاقة PDF: مرفقة تلقائيًا",
@@ -2524,7 +2526,7 @@ def _corr_card_description(kind: str, label: str, item) -> str:
         f"تاريخ المعاملة: {_corr_item_date(kind, item) or '-'}",
         f"التصنيف: {getattr(item, 'category', None) or '-'}",
         f"{party_title}: {party_value or '-'}",
-        f"جهة الاختصاص: {getattr(item, 'competence_label', None) or '-'}",
+        f"جهة الاختصاص: {_corr_competence_display_label(item) or '-'}",
         f"الموضوع: {getattr(item, 'subject', None) or '-'}",
     ])
 
@@ -2584,14 +2586,14 @@ def _ensure_corr_card_archived(kind: str, label: str, item) -> ArchivedFile | No
             getattr(item, "subject", None) or "",
             getattr(item, "body", None),
             _corr_item_url(kind, item),
-            getattr(item, "competence_label", None) or "",
+            _corr_competence_display_label(item) or "",
             {
                 "status": getattr(item, "status", None),
                 "workflow_template_name": (
                     getattr(getattr(item, "workflow_template", None), "name", None)
                     or ""
                 ),
-                "target_label": getattr(item, "current_target_label", None) or getattr(item, "competence_label", None),
+                "target_label": getattr(item, "current_target_label", None) or _corr_competence_display_label(item),
                 "priority": getattr(item, "priority", None),
                 "confidentiality": getattr(item, "confidentiality", None),
                 "due_date": getattr(item, "due_date", None),
@@ -49136,6 +49138,7 @@ def _ensure_corr_competence_schema():
                 ("competence_kind", f"ALTER TABLE {table} ADD COLUMN competence_kind VARCHAR(30)"),
                 ("competence_id", f"ALTER TABLE {table} ADD COLUMN competence_id INTEGER"),
                 ("competence_label", f"ALTER TABLE {table} ADD COLUMN competence_label VARCHAR(255)"),
+                ("competence_targets_json", f"ALTER TABLE {table} ADD COLUMN competence_targets_json TEXT"),
             ):
                 if col not in existing:
                     db.session.execute(text(ddl))
@@ -49230,6 +49233,13 @@ def _corr_display_name(row) -> str:
 def _corr_competence_user_ids(competence: dict | None) -> list[int]:
     """Resolve the users affected by a correspondence competence target."""
     return correspondence_target_user_ids(competence)
+
+
+def _corr_competence_user_ids_for_targets(targets: list[dict] | None) -> set[int]:
+    user_ids: set[int] = set()
+    for target in targets or []:
+        user_ids.update(_corr_competence_user_ids(target))
+    return user_ids
 
 
 def _corr_competence_options() -> list[dict]:
@@ -49555,6 +49565,52 @@ def _corr_parse_competence_value(value: str | None, options: list[dict] | None =
     return {"kind": "TEXT", "id": None, "label": raw, "value": raw}
 
 
+def _corr_parse_competence_values(
+    values: list[str] | tuple[str, ...] | str | None,
+    options: list[dict] | None = None,
+) -> list[dict]:
+    """Parse and deduplicate multiple competence targets in submitted order."""
+    if isinstance(values, str):
+        values = [values]
+    parsed_targets = []
+    seen = set()
+    for value in values or []:
+        target = _corr_parse_competence_value(value, options)
+        if not target.get("label"):
+            continue
+        identity = target.get("value") or (
+            f"{target.get('kind') or 'TEXT'}:{target.get('id') or target.get('label')}"
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        parsed_targets.append(target)
+    return parsed_targets
+
+
+def _corr_competence_targets_for_item(item) -> list[dict]:
+    """Read saved targets, falling back to the original single-target columns."""
+    return correspondence_competence_targets(item)
+
+
+def _corr_competence_selected_values(item) -> list[str]:
+    return [
+        str(target.get("value") or f"{target.get('kind')}:{target.get('id')}")
+        for target in _corr_competence_targets_for_item(item)
+        if target.get("value") or (target.get("kind") and target.get("id"))
+    ]
+
+
+def _corr_set_competence_targets(item, targets: list[dict] | None) -> None:
+    item.competence_targets_json = (
+        json.dumps(targets, ensure_ascii=False) if targets else None
+    )
+
+
+def _corr_competence_display_label(item) -> str | None:
+    return getattr(item, "competence_display_label", None) or getattr(item, "competence_label", None)
+
+
 def _corr_competence_selected_value(item) -> str:
     kind = (getattr(item, "competence_kind", None) or "").strip()
     cid = getattr(item, "competence_id", None)
@@ -49802,6 +49858,28 @@ def _corr_notify_new_authorizations(item, before: set[int], after: set[int]) -> 
     )
 
 
+def _corr_notify_new_competence_targets(item, previous_user_ids: set[int]) -> None:
+    added_user_ids = _corr_competence_user_ids_for_targets(
+        _corr_competence_targets_for_item(item)
+    ).difference(previous_user_ids)
+    recipients = _corr_notification_recipient_ids(item, added_user_ids)
+    recipients.discard(int(current_user.id))
+    if not recipients:
+        return
+    is_inbound = isinstance(item, InboundMail)
+    direction = "وارد" if is_inbound else "صادر"
+    _notify_users(
+        sorted(recipients),
+        f"تمت إضافتك إلى جهة اختصاص {direction} رقم {item.ref_no or item.id}: "
+        f"{(item.subject or '')[:150]}",
+        level="CORR_INBOUND" if is_inbound else "CORR_OUTBOUND",
+        link_url=notification_target_path(
+            "CORR_INBOUND" if is_inbound else "CORR_OUTBOUND",
+            item.id,
+        ),
+    )
+
+
 def _corr_apply_procedure_form(item, competence: dict | None, *, initialize_target: bool = False) -> None:
     """Apply validated procedure metadata from the create/edit form."""
     competence = competence or {}
@@ -49910,7 +49988,10 @@ def _corr_assigned_user_ids(item) -> set[int]:
         if workflow_active:
             return {actor_id} if actor_is_assigned else set()
 
-    user_ids = set(_corr_competence_user_ids(_corr_target_for_item(item)))
+    user_ids = _corr_competence_user_ids_for_targets(
+        _corr_competence_targets_for_item(item)
+    )
+    user_ids.update(_corr_competence_user_ids(_corr_target_for_item(item)))
     if getattr(item, "current_assignee_id", None):
         user_ids.add(int(item.current_assignee_id))
     return user_ids
@@ -50059,7 +50140,7 @@ def _corr_dashboard_rows() -> list[dict]:
     }
 
     rows: list[dict] = []
-    target_user_cache: dict[tuple[str | None, int | None], set[int]] = {}
+    target_user_cache: dict[tuple, set[int]] = {}
     for kind, model, date_attr, party_attr, forwarded_ids in (
         ("IN", InboundMail, "received_date", "sender", forwarded_inbound),
         ("OUT", OutboundMail, "sent_date", "recipient", forwarded_outbound),
@@ -50078,9 +50159,17 @@ def _corr_dashboard_rows() -> list[dict]:
         )
         for item in visible_items:
             target = _corr_target_for_item(item)
-            target_key = (target.get("kind"), target.get("id"))
+            target_key = (
+                target.get("kind"),
+                target.get("id"),
+                tuple(_corr_competence_selected_values(item)),
+            )
             if target_key not in target_user_cache:
-                target_user_cache[target_key] = set(_corr_competence_user_ids(target))
+                target_user_cache[target_key] = set(_corr_competence_user_ids(target)).union(
+                    _corr_competence_user_ids_for_targets(
+                        _corr_competence_targets_for_item(item)
+                    )
+                )
             assigned_to_user_id = getattr(item, "current_assignee_id", None)
             if int(item.id) in workflow_active_ids:
                 if int(item.id) in workflow_actor_ids:
@@ -50294,6 +50383,7 @@ def corr_procedure_action(kind: str, item_id: int):
             competence_kind=item.competence_kind,
             competence_id=item.competence_id,
             competence_label=item.competence_label,
+            competence_targets_json=item.competence_targets_json,
             status="DRAFT",
             route_mode="WORKFLOW" if official_reply_template else "DIRECT",
             mail_scope="EXTERNAL",
@@ -50592,6 +50682,7 @@ def _corr_filters_inbound():
         conds = []
         for val in competences:
             parsed = _corr_parse_competence_value(val, opts)
+            conds.append(InboundMail.competence_targets_json.ilike(f'%"{val}"%'))
             if parsed.get("kind") and parsed.get("id"):
                 conds.append(and_(
                     InboundMail.competence_kind == parsed["kind"],
@@ -50602,7 +50693,10 @@ def _corr_filters_inbound():
         if conds:
             qry = qry.filter(or_(*conds))
     elif competence_like:
-        qry = qry.filter(InboundMail.competence_label.ilike(f"%{competence_like}%"))
+        qry = qry.filter(or_(
+            InboundMail.competence_label.ilike(f"%{competence_like}%"),
+            InboundMail.competence_targets_json.ilike(f"%{competence_like}%"),
+        ))
 
     if date_from:
         qry = qry.filter(InboundMail.received_date >= date_from)
@@ -50660,6 +50754,7 @@ def _corr_filters_outbound():
         conds = []
         for val in competences:
             parsed = _corr_parse_competence_value(val, opts)
+            conds.append(OutboundMail.competence_targets_json.ilike(f'%"{val}"%'))
             if parsed.get("kind") and parsed.get("id"):
                 conds.append(and_(
                     OutboundMail.competence_kind == parsed["kind"],
@@ -50670,7 +50765,10 @@ def _corr_filters_outbound():
         if conds:
             qry = qry.filter(or_(*conds))
     elif competence_like:
-        qry = qry.filter(OutboundMail.competence_label.ilike(f"%{competence_like}%"))
+        qry = qry.filter(or_(
+            OutboundMail.competence_label.ilike(f"%{competence_like}%"),
+            OutboundMail.competence_targets_json.ilike(f"%{competence_like}%"),
+        ))
 
     if date_from:
         qry = qry.filter(OutboundMail.sent_date >= date_from)
@@ -50735,7 +50833,7 @@ def inbound_list():
                 it.received_date or "",
                 it.category or "",
                 it.sender or "",
-                it.competence_label or "",
+                _corr_competence_display_label(it) or "",
                 it.subject or "",
                 int(it.attachments.count()) if hasattr(it, "attachments") else "",
             ])
@@ -50878,6 +50976,7 @@ def correspondence_workflow_search():
                     InboundMail.subject.ilike(like),
                     InboundMail.sender.ilike(like),
                     InboundMail.competence_label.ilike(like),
+                    InboundMail.competence_targets_json.ilike(like),
                 ),
             )),
             exists().where(and_(
@@ -50888,6 +50987,7 @@ def correspondence_workflow_search():
                     OutboundMail.subject.ilike(like),
                     OutboundMail.recipient.ilike(like),
                     OutboundMail.competence_label.ilike(like),
+                    OutboundMail.competence_targets_json.ilike(like),
                 ),
             )),
             exists().where(and_(
@@ -51059,7 +51159,10 @@ def inbound_new():
         sender_val = (request.form.get("sender_val") or "").strip()
         sender_other = (request.form.get("sender_other") or "").strip()
         sender = sender_other if sender_val == "__OTHER__" else sender_val
-        competence = _corr_parse_competence_value(request.form.get("competence"), competence_options)
+        competences = _corr_parse_competence_values(
+            request.form.getlist("competence"), competence_options
+        )
+        competence = competences[0] if competences else {}
 
         subject = (request.form.get("subject") or "").strip()
         body = (request.form.get("body") or "").strip()
@@ -51090,6 +51193,7 @@ def inbound_new():
             competence_kind=competence.get("kind"),
             competence_id=competence.get("id"),
             competence_label=competence.get("label"),
+            competence_targets_json=json.dumps(competences, ensure_ascii=False) if competences else None,
             subject=subject,
             body=body or None,
             received_date=received_date,
@@ -51126,7 +51230,7 @@ def inbound_new():
 
         affected_user_ids = _corr_notification_recipient_ids(
             item,
-            set(_corr_competence_user_ids(competence)).union(authorized_user_ids),
+            _corr_competence_user_ids_for_targets(competences).union(authorized_user_ids),
         )
         affected_user_ids.discard(int(current_user.id))
         if affected_user_ids:
@@ -51149,7 +51253,7 @@ def inbound_new():
             db.session.add(AuditLog(
                 user_id=current_user.id,
                 action="CORR_IN_CREATE",
-                note=f"category={item.category} sender={item.sender or ''} competence={item.competence_label or ''}",
+                note=f"category={item.category} sender={item.sender or ''} competence={_corr_competence_display_label(item) or ''}",
                 target_type="CORR_INBOUND",
                 target_id=item.id,
                 created_at=datetime.utcnow(),
@@ -51255,7 +51359,7 @@ def outbound_list():
                 it.sent_date or "",
                 it.category or "",
                 it.recipient or "",
-                it.competence_label or "",
+                _corr_competence_display_label(it) or "",
                 it.subject or "",
                 int(it.attachments.count()) if hasattr(it, "attachments") else "",
             ])
@@ -51396,7 +51500,10 @@ def outbound_new():
         recipient_val = (request.form.get("recipient_val") or "").strip()
         recipient_other = (request.form.get("recipient_other") or "").strip()
         recipient = recipient_other if recipient_val == "__OTHER__" else recipient_val
-        competence = _corr_parse_competence_value(request.form.get("competence"), competence_options)
+        competences = _corr_parse_competence_values(
+            request.form.getlist("competence"), competence_options
+        )
+        competence = competences[0] if competences else {}
 
         subject = (request.form.get("subject") or "").strip()
         body = (request.form.get("body") or "").strip()
@@ -51428,6 +51535,7 @@ def outbound_new():
             competence_kind=competence.get("kind"),
             competence_id=competence.get("id"),
             competence_label=competence.get("label"),
+            competence_targets_json=json.dumps(competences, ensure_ascii=False) if competences else None,
             subject=subject,
             body=body or None,
             sent_date=sent_date,
@@ -51464,7 +51572,7 @@ def outbound_new():
 
         affected_user_ids = _corr_notification_recipient_ids(
             item,
-            set(_corr_competence_user_ids(competence)).union(authorized_user_ids),
+            _corr_competence_user_ids_for_targets(competences).union(authorized_user_ids),
         )
         affected_user_ids.discard(int(current_user.id))
         if affected_user_ids:
@@ -51487,7 +51595,7 @@ def outbound_new():
             db.session.add(AuditLog(
                 user_id=current_user.id,
                 action="CORR_OUT_CREATE",
-                note=f"category={item.category} recipient={item.recipient or ''} competence={item.competence_label or ''}",
+                note=f"category={item.category} recipient={item.recipient or ''} competence={_corr_competence_display_label(item) or ''}",
                 target_type="CORR_OUTBOUND",
                 target_id=item.id,
                 created_at=datetime.utcnow(),
@@ -51813,7 +51921,10 @@ def inbound_edit(inbound_id: int):
         sender_val = (request.form.get("sender_val") or "").strip()
         sender_other = (request.form.get("sender_other") or "").strip()
         sender = sender_other if sender_val == "__OTHER__" else sender_val
-        competence = _corr_parse_competence_value(request.form.get("competence"), competence_options)
+        competences = _corr_parse_competence_values(
+            request.form.getlist("competence"), competence_options
+        )
+        competence = competences[0] if competences else {}
 
         subject = (request.form.get("subject") or "").strip()
         body = (request.form.get("body") or "").strip()
@@ -51823,11 +51934,15 @@ def inbound_edit(inbound_id: int):
             flash("التاريخ والموضوع مطلوبان.", "danger")
             return redirect(request.url)
 
+        previous_competence_user_ids = _corr_competence_user_ids_for_targets(
+            _corr_competence_targets_for_item(item)
+        )
         item.category = category or "GENERAL"
         item.sender = sender or None
         item.competence_kind = competence.get("kind")
         item.competence_id = competence.get("id")
         item.competence_label = competence.get("label")
+        _corr_set_competence_targets(item, competences)
         item.subject = subject
         item.body = body or None
         item.received_date = received_date
@@ -51835,6 +51950,7 @@ def inbound_edit(inbound_id: int):
         previous_authorized_user_ids = _corr_authorized_user_ids(item)
         authorized_user_ids = _corr_apply_confidentiality_form(item)
         _corr_notify_new_authorizations(item, previous_authorized_user_ids, authorized_user_ids)
+        _corr_notify_new_competence_targets(item, previous_competence_user_ids)
 
         movement = _corr_add_movement(
             "IN",
@@ -51862,7 +51978,7 @@ def inbound_edit(inbound_id: int):
             db.session.add(AuditLog(
                 user_id=current_user.id,
                 action="CORR_IN_UPDATE",
-                note=f"category={item.category} sender={item.sender or ''} competence={item.competence_label or ''}",
+                note=f"category={item.category} sender={item.sender or ''} competence={_corr_competence_display_label(item) or ''}",
                 target_type="CORR_INBOUND",
                 target_id=item.id,
                 created_at=datetime.utcnow(),
@@ -51897,7 +52013,7 @@ def inbound_edit(inbound_id: int):
 
     cat_codes = [c.code for c in cat_rows]
     sender_labels = [p.label for p in sender_rows]
-    selected_competence = _corr_competence_selected_value(item)
+    selected_competence_values = _corr_competence_selected_values(item)
 
     selected_category_code = item.category if (item.category in cat_codes) else "__OTHER__"
     category_other_value = "" if selected_category_code != "__OTHER__" else (item.category or "")
@@ -51923,7 +52039,7 @@ def inbound_edit(inbound_id: int):
         confidential_user_options=confidential_user_options,
         selected_confidential_user_ids=_corr_authorized_user_ids(item),
         can_manage_confidential_access=can_manage_confidential_access,
-        selected_competence=selected_competence,
+        selected_competence_values=selected_competence_values,
         selected_category_code=selected_category_code,
         category_other_value=category_other_value,
         selected_sender_val=selected_sender_val,
@@ -51965,7 +52081,10 @@ def outbound_edit(outbound_id: int):
         recipient_val = (request.form.get("recipient_val") or "").strip()
         recipient_other = (request.form.get("recipient_other") or "").strip()
         recipient = recipient_other if recipient_val == "__OTHER__" else recipient_val
-        competence = _corr_parse_competence_value(request.form.get("competence"), competence_options)
+        competences = _corr_parse_competence_values(
+            request.form.getlist("competence"), competence_options
+        )
+        competence = competences[0] if competences else {}
 
         subject = (request.form.get("subject") or "").strip()
         body = (request.form.get("body") or "").strip()
@@ -51975,11 +52094,15 @@ def outbound_edit(outbound_id: int):
             flash("التاريخ والموضوع مطلوبان.", "danger")
             return redirect(request.url)
 
+        previous_competence_user_ids = _corr_competence_user_ids_for_targets(
+            _corr_competence_targets_for_item(item)
+        )
         item.category = category or "GENERAL"
         item.recipient = recipient or None
         item.competence_kind = competence.get("kind")
         item.competence_id = competence.get("id")
         item.competence_label = competence.get("label")
+        _corr_set_competence_targets(item, competences)
         item.subject = subject
         item.body = body or None
         item.sent_date = sent_date
@@ -51987,6 +52110,7 @@ def outbound_edit(outbound_id: int):
         previous_authorized_user_ids = _corr_authorized_user_ids(item)
         authorized_user_ids = _corr_apply_confidentiality_form(item)
         _corr_notify_new_authorizations(item, previous_authorized_user_ids, authorized_user_ids)
+        _corr_notify_new_competence_targets(item, previous_competence_user_ids)
 
         movement = _corr_add_movement(
             "OUT",
@@ -52014,7 +52138,7 @@ def outbound_edit(outbound_id: int):
             db.session.add(AuditLog(
                 user_id=current_user.id,
                 action="CORR_OUT_UPDATE",
-                note=f"category={item.category} recipient={item.recipient or ''} competence={item.competence_label or ''}",
+                note=f"category={item.category} recipient={item.recipient or ''} competence={_corr_competence_display_label(item) or ''}",
                 target_type="CORR_OUTBOUND",
                 target_id=item.id,
                 created_at=datetime.utcnow(),
@@ -52049,7 +52173,7 @@ def outbound_edit(outbound_id: int):
 
     cat_codes = [c.code for c in cat_rows]
     recipient_labels = [p.label for p in recipient_rows]
-    selected_competence = _corr_competence_selected_value(item)
+    selected_competence_values = _corr_competence_selected_values(item)
 
     selected_category_code = item.category if (item.category in cat_codes) else "__OTHER__"
     category_other_value = "" if selected_category_code != "__OTHER__" else (item.category or "")
@@ -52075,7 +52199,7 @@ def outbound_edit(outbound_id: int):
         confidential_user_options=confidential_user_options,
         selected_confidential_user_ids=_corr_authorized_user_ids(item),
         can_manage_confidential_access=can_manage_confidential_access,
-        selected_competence=selected_competence,
+        selected_competence_values=selected_competence_values,
         selected_category_code=selected_category_code,
         category_other_value=category_other_value,
         selected_recipient_val=selected_recipient_val,
@@ -52556,7 +52680,7 @@ def inbound_export_csv():
 
     rows = [["ID", "Received Date", "Ref No", "Sender", "Competence", "Category", "Subject"]]
     for x in items:
-        rows.append([str(x.id), str(x.received_date), str(x.ref_no or ""), str(x.sender or ""), str(x.competence_label or ""), str(x.category or ""), str(x.subject or "")])
+        rows.append([str(x.id), str(x.received_date), str(x.ref_no or ""), str(x.sender or ""), str(_corr_competence_display_label(x) or ""), str(x.category or ""), str(x.subject or "")])
 
     return _csv_response("inbound.csv", rows)
 
@@ -52570,7 +52694,7 @@ def outbound_export_csv():
 
     rows = [["ID", "Sent Date", "Ref No", "Recipient", "Competence", "Category", "Subject"]]
     for x in items:
-        rows.append([str(x.id), str(x.sent_date), str(x.ref_no or ""), str(x.recipient or ""), str(x.competence_label or ""), str(x.category or ""), str(x.subject or "")])
+        rows.append([str(x.id), str(x.sent_date), str(x.ref_no or ""), str(x.recipient or ""), str(_corr_competence_display_label(x) or ""), str(x.category or ""), str(x.subject or "")])
 
     return _csv_response("outbound.csv", rows)
 
@@ -52640,7 +52764,7 @@ def inbound_export_pdf():
 
     rows = [["#", "التاريخ", "الرقم", "التصنيف", "الجهة", "جهة الاختصاص", "الموضوع"]]
     for x in items:
-        rows.append([str(x.id), str(x.received_date), str(x.ref_no or ""), str(x.category or ""), str(x.sender or ""), str(x.competence_label or ""), str(x.subject or "")])
+        rows.append([str(x.id), str(x.received_date), str(x.ref_no or ""), str(x.category or ""), str(x.sender or ""), str(_corr_competence_display_label(x) or ""), str(x.subject or "")])
 
     buf = _build_corr_list_pdf("تقرير الوارد - البوابة الإدارية", rows, filters)
     from flask import send_file
@@ -52656,7 +52780,7 @@ def outbound_export_pdf():
 
     rows = [["#", "التاريخ", "الرقم", "التصنيف", "الجهة", "جهة الاختصاص", "الموضوع"]]
     for x in items:
-        rows.append([str(x.id), str(x.sent_date), str(x.ref_no or ""), str(x.category or ""), str(x.recipient or ""), str(x.competence_label or ""), str(x.subject or "")])
+        rows.append([str(x.id), str(x.sent_date), str(x.ref_no or ""), str(x.category or ""), str(x.recipient or ""), str(_corr_competence_display_label(x) or ""), str(x.subject or "")])
 
     buf = _build_corr_list_pdf("تقرير الصادر - البوابة الإدارية", rows, filters)
     from flask import send_file
@@ -52795,11 +52919,11 @@ def inbound_print_pdf(inbound_id: int):
         item.subject or "",
         item.body,
         url,
-        item.competence_label or "",
+        _corr_competence_display_label(item) or "",
         {
             "status": item.status,
             "workflow_template_name": item.workflow_template.name if item.workflow_template else "",
-            "target_label": item.current_target_label or item.competence_label,
+            "target_label": item.current_target_label or _corr_competence_display_label(item),
             "priority": item.priority,
             "confidentiality": item.confidentiality,
             "due_date": item.due_date,
@@ -52826,11 +52950,11 @@ def outbound_print_pdf(outbound_id: int):
         item.subject or "",
         item.body,
         url,
-        item.competence_label or "",
+        _corr_competence_display_label(item) or "",
         {
             "status": item.status,
             "workflow_template_name": item.workflow_template.name if item.workflow_template else "",
-            "target_label": item.current_target_label or item.competence_label,
+            "target_label": item.current_target_label or _corr_competence_display_label(item),
             "priority": item.priority,
             "confidentiality": item.confidentiality,
             "due_date": item.due_date,

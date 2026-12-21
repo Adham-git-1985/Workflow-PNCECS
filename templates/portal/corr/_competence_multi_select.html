@@ -1,0 +1,15 @@
+<div class="col-md-6">
+  <label class="form-label">جهة الاختصاص</label>
+  <select class="form-select" name="competence" id="competence" multiple
+          data-searchable="1" data-searchable-mode="bounded"
+          aria-label="جهات الاختصاص">
+    {% for opt in competence_options %}
+      <option value="{{ opt.value }}" {% if opt.value in competence_selected_values %}selected{% endif %}>{{ opt.label }}</option>
+    {% endfor %}
+  </select>
+  <button class="btn btn-outline-primary btn-sm mt-2" type="button"
+          data-corr-org-picker data-target-select="#competence">
+    <i class="bi bi-diagram-3"></i> اختيار من الهيكل التنظيمي
+  </button>
+  <div class="form-text">يمكن اختيار أكثر من جهة عند الحاجة. ابحث في القائمة أو أضف الجهات من الهيكل التنظيمي.</div>
+</div>

@@ -87,6 +87,7 @@ from services.workflow_request_views import (
 )
 from services.correspondence_workflow import (
     bulk_correspondence_target_user_ids,
+    correspondence_competence_targets,
     correspondence_actor_target_keys,
     correspondence_workflow_actor_assignments,
     correspondence_context,
@@ -4714,6 +4715,7 @@ def workflow_cycle_search():
                     InboundMail.subject.ilike(like),
                     InboundMail.sender.ilike(like),
                     InboundMail.competence_label.ilike(like),
+                    InboundMail.competence_targets_json.ilike(like),
                 ),
             )),
             exists().where(and_(
@@ -4724,6 +4726,7 @@ def workflow_cycle_search():
                     OutboundMail.subject.ilike(like),
                     OutboundMail.recipient.ilike(like),
                     OutboundMail.competence_label.ilike(like),
+                    OutboundMail.competence_targets_json.ilike(like),
                 ),
             )),
             exists().where(and_(
@@ -5389,14 +5392,20 @@ def _correspondence_inbox_tasks(actor_users, search: str = "") -> list[dict]:
                 for target_kind, target_ids in target_ids_by_kind.items()
                 if target_ids
             ]
-            if not target_clauses:
+            competence_json_clauses = [
+                model.competence_targets_json.ilike(
+                    f'%"value": "{target_kind}:{target_id}"%'
+                )
+                for target_kind, target_id in target_key_chunk
+            ]
+            if not target_clauses and not competence_json_clauses:
                 continue
             matched_item_ids.update(
                 int(item_id)
                 for (item_id,) in (
                     db.session.query(model.id)
                     .join(recent_ids, recent_ids.c.item_id == model.id)
-                    .filter(or_(*target_clauses))
+                    .filter(or_(*target_clauses, *competence_json_clauses))
                     .all()
                 )
             )
@@ -5422,6 +5431,7 @@ def _correspondence_inbox_tasks(actor_users, search: str = "") -> list[dict]:
                     model.created_at,
                     model.due_date,
                     model.confidentiality,
+                    model.competence_targets_json,
                 )
                 .filter(model.id.in_(item_id_chunk))
                 .all()
@@ -5443,6 +5453,7 @@ def _correspondence_inbox_tasks(actor_users, search: str = "") -> list[dict]:
                     created_at=row[14],
                     due_date=row[15],
                     confidentiality=row[16],
+                    competence_targets_json=row[17],
                 )
                 setattr(item, party_attr, row[12])
                 setattr(item, date_attr, row[13])
@@ -5460,8 +5471,11 @@ def _correspondence_inbox_tasks(actor_users, search: str = "") -> list[dict]:
             )
         )
 
-        targets = [
-            {
+        targets = []
+        item_target_keys: dict[int, set[tuple[str, int]]] = {}
+        for item in candidates:
+            all_targets = correspondence_competence_targets(item)
+            all_targets.append({
                 "kind": (
                     getattr(item, "current_target_kind", None)
                     or getattr(item, "competence_kind", None)
@@ -5470,9 +5484,20 @@ def _correspondence_inbox_tasks(actor_users, search: str = "") -> list[dict]:
                     getattr(item, "current_target_id", None)
                     or getattr(item, "competence_id", None)
                 ),
-            }
-            for item in candidates
-        ]
+            })
+            item_keys = set()
+            for target in all_targets:
+                target_kind = str(target.get("kind") or "").strip().upper()
+                try:
+                    target_id = int(target.get("id"))
+                except (TypeError, ValueError):
+                    continue
+                if not target_kind or target_id <= 0:
+                    continue
+                key = (target_kind, target_id)
+                item_keys.add(key)
+                targets.append({"kind": target_kind, "id": target_id})
+            item_target_keys[int(item.id)] = item_keys
         resolved_target_user_ids = bulk_correspondence_target_user_ids(targets)
 
         visible_candidates = []
@@ -5486,18 +5511,9 @@ def _correspondence_inbox_tasks(actor_users, search: str = "") -> list[dict]:
                 getattr(item, "current_assignee_id", None)
                 and int(item.current_assignee_id) in actor_ids
             )
-            try:
-                target_key = (
-                    str(target.get("kind") or "").strip().upper(),
-                    int(target.get("id")),
-                )
-            except (TypeError, ValueError):
-                target_key = None
-            target_assignment = bool(
-                target_key is not None
-                and actor_ids.intersection(
-                    resolved_target_user_ids.get(target_key, ())
-                )
+            target_assignment = any(
+                actor_ids.intersection(resolved_target_user_ids.get(key, ()))
+                for key in item_target_keys.get(int(item.id), set())
             )
             item_id = int(item.id)
             if item_id in workflow_active_ids:
@@ -5516,6 +5532,10 @@ def _correspondence_inbox_tasks(actor_users, search: str = "") -> list[dict]:
                 item.subject,
                 item.body,
                 getattr(item, party_attr, None),
+                "; ".join(
+                    str(competence.get("label") or "")
+                    for competence in correspondence_competence_targets(item)
+                ),
                 target.get("label"),
             )).casefold()
             if search_normalized and search_normalized not in haystack:
