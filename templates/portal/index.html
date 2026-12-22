@@ -110,6 +110,42 @@
         </div>
       </div>
       {% endif %}
+      {% if show_delay_rejection_alert %}
+      <section id="delay-rejection-alert"
+               class="mt-3 p-3 rounded-3 border border-danger-subtle bg-white text-dark"
+               data-summary-url="{{ url_for('portal.hr_attendance_delay_rejections_summary') }}"
+               aria-labelledby="delay-rejection-alert-title">
+        <div class="d-flex justify-content-between align-items-start flex-wrap gap-3">
+          <div>
+            <h2 id="delay-rejection-alert-title" class="h6 mb-1 text-danger-emphasis">
+              <i class="bi bi-exclamation-triangle me-1"></i>تنبيه رفض تبرير التأخير
+            </h2>
+            <div class="small text-muted">عدد حالات الرفض خلال السنة وحالات تسجيل الإجراء الإداري.</div>
+          </div>
+          <form id="delay-rejection-year-form" class="d-flex align-items-end gap-2" role="search">
+            <div>
+              <label for="delay-rejection-year" class="form-label small mb-1">السنة</label>
+              <input id="delay-rejection-year" class="form-control form-control-sm" type="number"
+                     min="1900" max="{{ current_year }}" value="{{ current_year }}" step="1" required>
+            </div>
+            <button class="btn btn-sm btn-outline-primary" type="submit">عرض</button>
+          </form>
+        </div>
+        <div id="delay-rejection-summary" class="small mt-3 text-muted" role="status" aria-live="polite">سيتم تحميل الملخص.</div>
+        <div id="delay-rejection-table-wrap" class="table-responsive mt-2" hidden>
+          <table class="table table-sm align-middle mb-0">
+            <thead>
+              <tr>
+                <th scope="col">الموظف</th>
+                <th scope="col" class="text-center">مرات الرفض</th>
+                <th scope="col">الإجراء الإداري</th>
+              </tr>
+            </thead>
+            <tbody id="delay-rejection-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      {% endif %}
     </section>
   </div>
 
@@ -465,4 +501,98 @@
       {% endif %}
     </div>
   </div>
+{% endblock %}
+
+{% block scripts %}
+{% if show_delay_rejection_alert %}
+<script>
+(() => {
+  const panel = document.getElementById('delay-rejection-alert');
+  const form = document.getElementById('delay-rejection-year-form');
+  const yearInput = document.getElementById('delay-rejection-year');
+  const summary = document.getElementById('delay-rejection-summary');
+  const tableWrap = document.getElementById('delay-rejection-table-wrap');
+  const rowsBody = document.getElementById('delay-rejection-rows');
+  if (!panel || !form || !yearInput || !summary || !tableWrap || !rowsBody) return;
+
+  async function loadSummary() {
+    const year = Number(yearInput.value);
+    if (!Number.isInteger(year) || year < Number(yearInput.min) || year > Number(yearInput.max)) {
+      summary.textContent = 'أدخل سنة صحيحة.';
+      tableWrap.hidden = true;
+      return;
+    }
+
+    summary.textContent = 'يتم تحميل ملخص الرفض والإجراءات…';
+    tableWrap.hidden = true;
+    rowsBody.textContent = '';
+    try {
+      const url = new URL(panel.dataset.summaryUrl, window.location.origin);
+      url.searchParams.set('year', String(year));
+      const response = await fetch(url.toString(), {
+        headers: {'Accept': 'application/json'},
+        credentials: 'same-origin'
+      });
+      if (!response.ok) throw new Error('summary request failed');
+      const payload = await response.json();
+      const employees = Array.isArray(payload.employees) ? payload.employees : [];
+      if (!employees.length) {
+        summary.textContent = `لا توجد حالات رفض مسجلة خلال عام ${year}.`;
+        return;
+      }
+
+      let totalActions = 0;
+      employees.forEach((employee) => {
+        const rejectionCount = Number(employee.rejection_count) || 0;
+        const actionCount = Number(employee.action_count) || 0;
+        totalActions += actionCount;
+
+        const row = document.createElement('tr');
+        const nameCell = document.createElement('td');
+        nameCell.className = 'fw-semibold';
+        nameCell.textContent = employee.name || `الموظف #${employee.employee_id}`;
+
+        const rejectionCell = document.createElement('td');
+        rejectionCell.className = 'text-center fw-bold';
+        rejectionCell.textContent = String(rejectionCount);
+
+        const actionCell = document.createElement('td');
+        const actionBadge = document.createElement('span');
+        actionBadge.className = 'badge';
+        if (actionCount >= rejectionCount) {
+          actionBadge.classList.add('text-bg-success');
+          actionBadge.textContent = `تم تسجيل الإجراء في جميع الحالات (${actionCount})`;
+        } else if (actionCount > 0) {
+          actionBadge.classList.add('text-bg-warning');
+          actionBadge.textContent = `تم تسجيل الإجراء في ${actionCount} من ${rejectionCount}`;
+        } else {
+          actionBadge.classList.add('text-bg-secondary');
+          actionBadge.textContent = 'لم يسجل إجراء';
+        }
+        actionCell.appendChild(actionBadge);
+        row.append(nameCell, rejectionCell, actionCell);
+        rowsBody.appendChild(row);
+      });
+
+      summary.textContent = `عام ${year}: ${payload.total_rejections} حالة رفض لدى ${payload.employee_count} موظف، والإجراء مسجل في ${totalActions} حالة.`;
+      tableWrap.hidden = false;
+    } catch (error) {
+      summary.textContent = 'تعذر تحميل الملخص. أعد المحاولة بعد قليل.';
+      tableWrap.hidden = true;
+    }
+  }
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    loadSummary();
+  });
+
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(loadSummary, {timeout: 2500});
+  } else {
+    window.setTimeout(loadSummary, 0);
+  }
+})();
+</script>
+{% endif %}
 {% endblock %}

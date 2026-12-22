@@ -775,6 +775,31 @@ def _attendance_delay_admin_action_allowed(user=None) -> bool:
         return False
 
 
+def _attendance_delay_rejection_alert_allowed() -> bool:
+    """Return whether the current actor belongs to the delay-alert audience."""
+    if _is_super_admin() or _attendance_delay_admin_action_allowed():
+        return True
+    try:
+        if current_user.has_perm(HR_ADMIN_REPORT_SHORTCUTS_READ):
+            return True
+    except Exception:
+        pass
+    try:
+        role = unicodedata.normalize("NFKC", getattr(current_user, "role", "") or "")
+        role = "".join(character for character in role.upper() if character.isalnum())
+        return any(
+            marker in role
+            for marker in (
+                "ADMINISTRATIVEAFFAIRS",
+                "ADMINAFFAIRS",
+                "الشؤونالإدارية",
+                "الشؤونالادارية",
+            )
+        )
+    except Exception:
+        return False
+
+
 _HR_ATTENDANCE_RECOMMENDATION_STATUS_LABELS = {
     "PENDING_SECRETARY": "بانتظار الأمين العام",
     "VIEWED": "تم الاطلاع",
@@ -6095,6 +6120,7 @@ def index():
         portal_home_stage_started_at = now
 
     flags = _portal_flags()
+    show_delay_rejection_alert = _attendance_delay_rejection_alert_allowed()
     _portal_home_mark("flags")
 
     # Pending access requests per service (shown inside disabled cards)
@@ -6427,6 +6453,8 @@ def index():
         "portal/index.html",
         flags=flags,
         stats=stats,
+        current_year=datetime.now(app_timezone()).year,
+        show_delay_rejection_alert=show_delay_rejection_alert,
         access_reqs=access_reqs,
         last_circulars=last_circulars,
         circular_attachment_counts=circular_attachment_counts,
@@ -14195,6 +14223,65 @@ def hr_report_attendance_delay_workflow():
         selected_response_state=(request.args.get("response_state") or "").strip().upper(),
         report_title=ATTENDANCE_DELAY_REPORT_TITLE,
     )
+
+
+@portal_bp.route('/hr/reports/attendance/delay-rejections-summary', methods=['GET'])
+@login_required
+def hr_attendance_delay_rejections_summary():
+    """Return the annual rejected-justification summary for Administrative Affairs."""
+    if not _attendance_delay_rejection_alert_allowed():
+        abort(403)
+
+    current_year = datetime.now(app_timezone()).year
+    year = request.args.get("year", type=int)
+    if year is None:
+        year = current_year
+    if year < 1900 or year > current_year:
+        abort(400, "السنة غير صالحة.")
+
+    year_start = f"{year:04d}-01-01"
+    next_year_start = f"{year + 1:04d}-01-01"
+    action_recorded = or_(
+        HRAttendanceDelayRequest.administrative_action_at.isnot(None),
+        HRAttendanceDelayRequest.administrative_action_by_id.isnot(None),
+        and_(
+            HRAttendanceDelayRequest.administrative_action_note.isnot(None),
+            func.trim(HRAttendanceDelayRequest.administrative_action_note) != "",
+        ),
+    )
+    rows = (
+        db.session.query(
+            User.id,
+            User.name,
+            func.count(HRAttendanceDelayRequest.id),
+            func.coalesce(
+                func.sum(case((action_recorded, 1), else_=0)),
+                0,
+            ),
+        )
+        .join(User, User.id == HRAttendanceDelayRequest.employee_id)
+        .filter(HRAttendanceDelayRequest.final_status == "REJECTED")
+        .filter(HRAttendanceDelayRequest.delay_day >= year_start)
+        .filter(HRAttendanceDelayRequest.delay_day < next_year_start)
+        .group_by(User.id, User.name)
+        .order_by(func.count(HRAttendanceDelayRequest.id).desc(), User.name.asc(), User.id.asc())
+        .all()
+    )
+    employees = [
+        {
+            "employee_id": int(employee_id),
+            "name": (employee_name or "").strip() or f"الموظف #{employee_id}",
+            "rejection_count": int(rejection_count or 0),
+            "action_count": int(action_count or 0),
+        }
+        for employee_id, employee_name, rejection_count, action_count in rows
+    ]
+    return jsonify({
+        "year": year,
+        "total_rejections": sum(row["rejection_count"] for row in employees),
+        "employee_count": len(employees),
+        "employees": employees,
+    })
 
 
 @portal_bp.route('/hr/reports/attendance/nonresponse', methods=['GET', 'POST'])
