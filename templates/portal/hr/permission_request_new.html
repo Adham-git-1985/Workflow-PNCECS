@@ -3,7 +3,9 @@
 
 {% set is_edit = edit_mode|default(false) %}
 {% set r = req|default(None) %}
-{% set permission_day = r.day if r else (today_str|default(request.form.get('day', ''), true)) %}
+{% set permission_day = request.form.get('day') if request.method == 'POST' else (r.day if r else today_str|default('')) %}
+{% set selected_from_time = request.form.get('from_time') if request.method == 'POST' else (r.from_time if r else default_from_time|default('')) %}
+{% set selected_to_time = request.form.get('to_time') if request.method == 'POST' else (r.to_time if r else default_to_time|default('')) %}
 
 {% block hr_content %}
 <div class="p-4 bg-white rounded-3 shadow-sm mb-3" id="permFormPrint">
@@ -23,7 +25,7 @@
   <div class="alert alert-info">لطلب ساعة الأمومة اليومية لفترة من تاريخ إلى تاريخ دون إدخال ساعات، استخدم <a href="{{ url_for('portal.hr_maternity_departure_new') }}">طلب مغادرة أمومة</a>.</div>
   {% endif %}
 
-  <form method="post" enctype="multipart/form-data" class="mt-2">
+  <form method="post" enctype="multipart/form-data" class="mt-2" id="permissionRequestForm">
     <div class="row g-3">
       {% if is_admin_entry %}
         <div class="col-12 col-md-4">
@@ -55,23 +57,24 @@
 
       <div class="col-6 col-md-2">
         <label class="form-label">من</label>
-        <select class="form-select" name="from_time" aria-label="وقت المغادرة من بنظام 24 ساعة">
+        <select class="form-select" id="permissionDepartureTime" name="from_time" aria-label="وقت المغادرة من بنظام 24 ساعة" required>
           <option value="">-- اختر الوقت --</option>
           {% for total_minutes in range(8 * 60, 15 * 60 + 1, 5) %}
             {% set time_value = '%02d:%02d'|format(total_minutes // 60, total_minutes % 60) %}
-            <option value="{{ time_value }}" {% if r and r.from_time == time_value %}selected{% endif %}>{{ time_value }}</option>
+            <option value="{{ time_value }}" {% if selected_from_time == time_value %}selected{% endif %}>{{ time_value }}</option>
           {% endfor %}
         </select>
       </div>
       <div class="col-6 col-md-2">
         <label class="form-label">إلى</label>
-        <select class="form-select" name="to_time" aria-label="وقت المغادرة إلى بنظام 24 ساعة">
+        <select class="form-select" id="permissionReturnTime" name="to_time" aria-label="وقت العودة بنظام 24 ساعة" required aria-describedby="permissionTimeFeedback">
           <option value="">-- اختر الوقت --</option>
           {% for total_minutes in range(8 * 60, 15 * 60 + 1, 5) %}
             {% set time_value = '%02d:%02d'|format(total_minutes // 60, total_minutes % 60) %}
-            <option value="{{ time_value }}" {% if r and r.to_time == time_value %}selected{% endif %}>{{ time_value }}</option>
+            <option value="{{ time_value }}" {% if selected_to_time == time_value %}selected{% endif %}>{{ time_value }}</option>
           {% endfor %}
         </select>
+        <div class="invalid-feedback" id="permissionTimeFeedback">يجب أن يكون وقت العودة بعد وقت المغادرة.</div>
       </div>
 
       <div class="col-12 col-md-3">
@@ -81,7 +84,7 @@
       </div>
 
       <div class="col-12">
-        <div class="form-text">الأوقات المتاحة من 08:00 إلى 15:00 فقط، بصيغة 24 ساعة.</div>
+        <div class="form-text">يُقترح وقت المغادرة بعد ساعتين من الوقت الحالي، ووقت العودة بعده بساعة. يمكنك تعديل الوقتين؛ الأوقات المتاحة من 08:00 إلى 15:00، ويجب أن تكون العودة بعد المغادرة.</div>
       </div>
 
       <div class="col-12 col-md-6">
@@ -122,4 +125,40 @@
     </div>
   </form>
 </div>
+<script>
+  (function () {
+    const form = document.getElementById('permissionRequestForm');
+    const departure = document.getElementById('permissionDepartureTime');
+    const returned = document.getElementById('permissionReturnTime');
+    if (!form || !departure || !returned) return;
+
+    let returnWasEdited = false;
+    function syncDepartureOrder() {
+      const invalid = Boolean(departure.value && returned.value && departure.value >= returned.value);
+      returned.setCustomValidity(invalid ? 'يجب أن يكون وقت العودة بعد وقت المغادرة.' : '');
+      returned.classList.toggle('is-invalid', invalid);
+    }
+
+    departure.addEventListener('change', function () {
+      if (!returnWasEdited && departure.value) {
+        const parts = departure.value.split(':').map(Number);
+        const returnMinutes = parts[0] * 60 + parts[1] + 60;
+        const nextReturn = String(Math.floor(returnMinutes / 60)).padStart(2, '0') + ':' + String(returnMinutes % 60).padStart(2, '0');
+        returned.value = Array.from(returned.options).some(function (option) { return option.value === nextReturn; }) ? nextReturn : '';
+      }
+      syncDepartureOrder();
+    });
+    returned.addEventListener('change', function () {
+      returnWasEdited = true;
+      syncDepartureOrder();
+    });
+    form.addEventListener('reset', function () {
+      window.setTimeout(function () {
+        returnWasEdited = false;
+        syncDepartureOrder();
+      }, 0);
+    });
+    syncDepartureOrder();
+  })();
+</script>
 {% endblock %}

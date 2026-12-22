@@ -30,7 +30,7 @@
 <div class="report-note">
   <strong>الملخص:</strong>
   {{ totals.total_count }} مغادرة — {{ totals.private_count }} شخصية — {{ totals.official_count }} رسمية —
-  {{ totals.total_minutes }} دقيقة مكتملة.
+  {{ totals.total_minutes }} دقيقة مكتملة ({{ '%.2f'|format(totals.total_hours) }} ساعة).
 </div>
 
 <table class="departure-print-summary compact">
@@ -43,9 +43,9 @@
   </thead>
   <tbody>
     <tr>
-      <td class="total"><strong>{{ totals.total_count }}</strong> سجل<br>{{ totals.total_minutes }} دقيقة مكتملة</td>
-      <td class="private"><strong>{{ totals.private_count }}</strong> سجل<br>{{ totals.private_minutes }} دقيقة مكتملة</td>
-      <td class="official"><strong>{{ totals.official_count }}</strong> سجل<br>{{ totals.official_minutes }} دقيقة مكتملة</td>
+      <td class="total"><strong>{{ totals.total_count }}</strong> سجل<br>{{ totals.total_minutes }} دقيقة ({{ '%.2f'|format(totals.total_hours) }} ساعة)</td>
+      <td class="private"><strong>{{ totals.private_count }}</strong> سجل<br>{{ totals.private_minutes }} دقيقة ({{ '%.2f'|format(totals.private_hours) }} ساعة)</td>
+      <td class="official"><strong>{{ totals.official_count }}</strong> سجل<br>{{ totals.official_minutes }} دقيقة ({{ '%.2f'|format(totals.official_hours) }} ساعة)</td>
     </tr>
   </tbody>
 </table>
@@ -59,10 +59,13 @@
       <th>الموظف</th>
       <th>الشخصية: العدد</th>
       <th>الشخصية: الدقائق</th>
+      <th>الشخصية: الساعات</th>
       <th>الرسمية: العدد</th>
       <th>الرسمية: الدقائق</th>
+      <th>الرسمية: الساعات</th>
       <th>الإجمالي: العدد</th>
       <th>الإجمالي: الدقائق</th>
+      <th>الإجمالي: الساعات</th>
     </tr>
   </thead>
   <tbody>
@@ -73,13 +76,16 @@
       <td class="employee-cell">{{ summary.name or '—' }}</td>
       <td class="center">{{ summary.private_count }}</td>
       <td class="center">{{ summary.private_minutes }}</td>
+      <td class="center">{{ '%.2f'|format(summary.private_hours) }}</td>
       <td class="center">{{ summary.official_count }}</td>
       <td class="center">{{ summary.official_minutes }}</td>
+      <td class="center">{{ '%.2f'|format(summary.official_hours) }}</td>
       <td class="center">{{ summary.total_count }}</td>
       <td class="center">{{ summary.total_minutes }}</td>
+      <td class="center">{{ '%.2f'|format(summary.total_hours) }}</td>
     </tr>
     {% else %}
-    <tr><td colspan="9" class="center muted">لا توجد بيانات.</td></tr>
+    <tr><td colspan="12" class="center muted">لا توجد بيانات.</td></tr>
     {% endfor %}
   </tbody>
 </table>

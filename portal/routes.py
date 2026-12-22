@@ -21120,6 +21120,20 @@ def _is_allowed_permission_time(value: str | None) -> bool:
     return minutes is not None and 8 * 60 <= minutes <= 15 * 60
 
 
+def _default_permission_times(reference_dt=None) -> tuple[str, str]:
+    """Choose a valid default departure two hours from now and return one hour later."""
+    now = reference_dt or datetime.now(app_timezone())
+    current_minutes = now.hour * 60 + now.minute
+    departure_minutes = ((current_minutes + 120 + 4) // 5) * 5
+    # Permission times are limited to 08:00–15:00. Keep a valid pair when
+    # the two-hour default would fall outside that existing workday window.
+    departure_minutes = max(8 * 60, min(departure_minutes, 14 * 60))
+    return_minutes = departure_minutes + 60
+    departure = f"{departure_minutes // 60:02d}:{departure_minutes % 60:02d}"
+    returned = f"{return_minutes // 60:02d}:{return_minutes % 60:02d}"
+    return departure, returned
+
+
 
 # -------------------------
 # HR - Pages previously marked as "قيد التطوير" (Phase 1)
@@ -31431,7 +31445,8 @@ def hr_permission_request_new():
 
     # HRPermissionType uses name_ar/name_en (no generic "name" column)
     types = HRPermissionType.query.order_by(HRPermissionType.name_ar.asc()).all()
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = datetime.now(app_timezone()).date().strftime("%Y-%m-%d")
+    default_from_time, default_to_time = _default_permission_times()
 
     # Admin/Manager can choose the employee
     can_pick_any = False
@@ -31511,6 +31526,8 @@ def hr_permission_request_new():
                         users=users,
                         is_admin_entry=is_admin_entry,
                         selected_user_id=selected_user_id,
+                        default_from_time=default_from_time,
+                        default_to_time=default_to_time,
                     )
 
         day = (request.form.get("day") or "").strip()
@@ -31527,6 +31544,8 @@ def hr_permission_request_new():
                 users=users,
                 is_admin_entry=is_admin_entry,
                 selected_user_id=selected_user_id,
+                default_from_time=default_from_time,
+                default_to_time=default_to_time,
             )
         if not _parse_yyyy_mm_dd(day):
             flash("أدخل تاريخ مغادرة صحيحًا.", "danger")
@@ -31536,9 +31555,22 @@ def hr_permission_request_new():
                 users=users,
                 is_admin_entry=is_admin_entry,
                 selected_user_id=selected_user_id,
+                default_from_time=default_from_time,
+                default_to_time=default_to_time,
             )
 
-        # Parse times (allow empty -> treated as 00:00)
+        if not from_time or not to_time:
+            flash("يجب إدخال وقت المغادرة ووقت العودة.", "danger")
+            return render_template(
+                "portal/hr/permission_request_new.html",
+                types=types,
+                users=users,
+                is_admin_entry=is_admin_entry,
+                selected_user_id=selected_user_id,
+                default_from_time=default_from_time,
+                default_to_time=default_to_time,
+            )
+
         try:
             ft = _parse_hhmm(from_time)
             tt = _parse_hhmm(to_time)
@@ -31550,11 +31582,23 @@ def hr_permission_request_new():
                 users=users,
                 is_admin_entry=is_admin_entry,
                 selected_user_id=selected_user_id,
+                default_from_time=default_from_time,
+                default_to_time=default_to_time,
             )
 
-        if (from_time and not _is_allowed_permission_time(ft)) or (
-            to_time and not _is_allowed_permission_time(tt)
-        ):
+        if ft is None or tt is None:
+            flash("صيغة الوقت غير صحيحة. استخدم HH:MM.", "danger")
+            return render_template(
+                "portal/hr/permission_request_new.html",
+                types=types,
+                users=users,
+                is_admin_entry=is_admin_entry,
+                selected_user_id=selected_user_id,
+                default_from_time=default_from_time,
+                default_to_time=default_to_time,
+            )
+
+        if not _is_allowed_permission_time(ft) or not _is_allowed_permission_time(tt):
             flash("وقت المغادرة يجب أن يكون بين 08:00 و15:00.", "danger")
             return render_template(
                 "portal/hr/permission_request_new.html",
@@ -31562,6 +31606,20 @@ def hr_permission_request_new():
                 users=users,
                 is_admin_entry=is_admin_entry,
                 selected_user_id=selected_user_id,
+                default_from_time=default_from_time,
+                default_to_time=default_to_time,
+            )
+
+        if _parse_hhmm_minutes(ft) >= _parse_hhmm_minutes(tt):
+            flash("يجب أن يكون وقت العودة بعد وقت المغادرة.", "danger")
+            return render_template(
+                "portal/hr/permission_request_new.html",
+                types=types,
+                users=users,
+                is_admin_entry=is_admin_entry,
+                selected_user_id=selected_user_id,
+                default_from_time=default_from_time,
+                default_to_time=default_to_time,
             )
 
         pt = HRPermissionType.query.get(permission_type_id)
@@ -31573,6 +31631,8 @@ def hr_permission_request_new():
                 users=users,
                 is_admin_entry=is_admin_entry,
                 selected_user_id=selected_user_id,
+                default_from_time=default_from_time,
+                default_to_time=default_to_time,
             )
 
         # Determine status
@@ -31641,6 +31701,8 @@ def hr_permission_request_new():
         is_admin_entry=is_admin_entry,
         selected_user_id=selected_user_id,
         today_str=today_str,
+        default_from_time=default_from_time,
+        default_to_time=default_to_time,
     )
 
 
@@ -31775,6 +31837,9 @@ def hr_permission_request_edit(req_id: int):
         if not _parse_yyyy_mm_dd(day):
             flash('أدخل تاريخ مغادرة صحيحًا.', 'danger')
             return redirect(url_for('portal.hr_permission_request_edit', req_id=req_id))
+        if not from_time or not to_time:
+            flash('يجب إدخال وقت المغادرة ووقت العودة.', 'danger')
+            return redirect(url_for('portal.hr_permission_request_edit', req_id=req_id))
         try:
             ft = _parse_hhmm(from_time)
             tt = _parse_hhmm(to_time)
@@ -31782,17 +31847,22 @@ def hr_permission_request_edit(req_id: int):
             flash('صيغة الوقت غير صحيحة. استخدم HH:MM.', 'danger')
             return redirect(url_for('portal.hr_permission_request_edit', req_id=req_id))
 
-        if (from_time and not _is_allowed_permission_time(ft)) or (
-            to_time and not _is_allowed_permission_time(tt)
-        ):
+        if ft is None or tt is None:
+            flash('صيغة الوقت غير صحيحة. استخدم HH:MM.', 'danger')
+            return redirect(url_for('portal.hr_permission_request_edit', req_id=req_id))
+
+        if not _is_allowed_permission_time(ft) or not _is_allowed_permission_time(tt):
             flash('وقت المغادرة يجب أن يكون بين 08:00 و15:00.', 'danger')
+            return redirect(url_for('portal.hr_permission_request_edit', req_id=req_id))
+
+        if _parse_hhmm_minutes(ft) >= _parse_hhmm_minutes(tt):
+            flash('يجب أن يكون وقت العودة بعد وقت المغادرة.', 'danger')
             return redirect(url_for('portal.hr_permission_request_edit', req_id=req_id))
 
         permission_type = HRPermissionType.query.get(permission_type_id)
         if not permission_type:
             flash('نوع المغادرة غير موجود.', 'danger')
             return redirect(url_for('portal.hr_permission_request_edit', req_id=req_id))
-
         reapproval = status == 'APPROVED'
         reopen_reason = (request.form.get('reopen_reason') or '').strip()
         previous_type_name = (
