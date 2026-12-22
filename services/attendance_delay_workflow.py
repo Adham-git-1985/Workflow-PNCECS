@@ -356,6 +356,73 @@ def _as_ids(values: Iterable[int | None]) -> set[int]:
     return result
 
 
+def attendance_delay_decision_recipient_user_ids(
+    case: HRAttendanceDelayRequest | None,
+) -> set[int]:
+    """Return only the employee and people who took part in this delay case."""
+    if not case:
+        return set()
+
+    recipient_ids = _as_ids((
+        getattr(case, "employee_id", None),
+        getattr(case, "initiated_by_id", None),
+        getattr(case, "current_assignee_id", None),
+        getattr(case, "administrative_action_by_id", None),
+    ))
+    request_id = getattr(case, "workflow_request_id", None)
+    request_row = getattr(case, "workflow_request", None)
+    recipient_ids.update(_as_ids((getattr(request_row, "requester_id", None),)))
+
+    try:
+        recipient_ids.update(
+            _as_ids(
+                user_id
+                for (user_id,) in (
+                    db.session.query(HRAttendanceDelayAssignment.user_id)
+                    .filter_by(case_id=case.id)
+                    .all()
+                )
+            )
+        )
+    except Exception:
+        logger.exception(
+            "Unable to resolve assigned participants for attendance-delay case %s",
+            getattr(case, "id", None),
+        )
+
+    if not request_id and request_row:
+        request_id = getattr(request_row, "id", None)
+    if not request_id:
+        return recipient_ids
+
+    instance = WorkflowInstance.query.filter_by(request_id=request_id).first()
+    if not instance:
+        return recipient_ids
+
+    try:
+        steps = WorkflowInstanceStep.query.filter_by(instance_id=instance.id).all()
+        for step in steps:
+            recipient_ids.update(
+                _as_ids((getattr(step, "decided_by_id", None),))
+            )
+        recipient_ids.update(
+            _as_ids(
+                user_id
+                for (user_id,) in (
+                    db.session.query(WorkflowStepTask.assignee_user_id)
+                    .filter_by(instance_id=instance.id)
+                    .all()
+                )
+            )
+        )
+    except Exception:
+        logger.exception(
+            "Unable to resolve workflow participants for attendance-delay case %s",
+            getattr(case, "id", None),
+        )
+    return recipient_ids
+
+
 def attendance_delay_case_status_label(value: str | None) -> str:
     """Return the user-facing status for the lightweight delay notice flow."""
     return {
@@ -916,9 +983,8 @@ def notify_delay_final_decision(req: WorkflowRequest, status: str, actor_id: int
         actor_id=actor_id,
         email_delivery_mode=ATTENDANCE_DELAY_EMAIL_MODE,
     )
-    recipients = _as_ids((case.initiated_by_id,))
-    recipients.update(hr_notification_user_ids())
-    recipients.update(attendance_delay_admin_finance_user_ids())
+    recipients = attendance_delay_decision_recipient_user_ids(case)
+    recipients.discard(int(case.employee_id))
     status_label = "مقبول" if normalized_status == "APPROVED" else "مرفوض"
     message = (
         f"نتيجة {decision_author} لتبرير التأخير #{req.id} للموظف "

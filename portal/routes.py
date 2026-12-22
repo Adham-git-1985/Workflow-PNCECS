@@ -496,6 +496,7 @@ from services.attendance_delay_workflow import (
     attendance_delay_admin_finance_user_ids,
     attendance_delay_case_stage_label,
     attendance_delay_case_status_label,
+    attendance_delay_decision_recipient_user_ids,
     attendance_delay_secretary_user_ids,
     attendance_delay_hr_affairs_manager_user_ids,
     attendance_delay_hr_department_manager_user_ids,
@@ -14808,12 +14809,7 @@ def hr_attendance_delay_secretary_action(case_id):
                 actor_id=current_user.id,
             )
             archive_delay_workflow_snapshot(req_row, owner_id=current_user.id)
-            recipients = {
-                int(case.employee_id),
-                int(case.initiated_by_id),
-                *attendance_delay_admin_finance_user_ids(),
-                *administrative_affairs_manager_user_ids(),
-            }
+            recipients = attendance_delay_decision_recipient_user_ids(case)
             decision_message = (
                 f"نتيجة الأمين العام لتبرير التأخير #{case.id} للموظف "
                 f"{getattr(case.employee, 'full_name', case.employee_id)}: {decision_label}."
