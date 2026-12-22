@@ -34,6 +34,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, load_only, noload
 
 from extensions import db
+from utils.permission_assignments import user_has_explicit_permission
 from models import (
     AuditLog,
     Committee,
@@ -601,14 +602,12 @@ def _find_asset_by_system_qr(raw_value: str | None) -> InvFixedAsset | None:
 
 
 def _can_read_fixed_asset_report():
-    if not current_user.is_authenticated:
-        return False
-    role = str(getattr(current_user, "role", "") or "").upper().replace("-", "_").replace(" ", "_")
     return bool(
-        current_user.has_perm("INVENTORY_FIXED_ASSET_REPORT_APPROVE")
-        or current_user.has_perm("INVENTORY_SECRETARY_GENERAL_APPROVE")
-        or "SECRETARY_GENERAL" in role
-        or role in {"SECRETARY", "GENERAL_SECRETARY"}
+        current_user.is_authenticated
+        and user_has_explicit_permission(
+            current_user,
+            "INVENTORY_FIXED_ASSET_REPORT_APPROVE",
+        )
     )
 
 

@@ -2,14 +2,30 @@
 {% block title %}مسؤولو اعتماد الحركة{% endblock %}
 {% block content %}
 {% include "portal/transport/_nav.html" %}
-<div class="d-flex align-items-center justify-content-between mb-3"><h5 class="mb-0"><i class="bi bi-person-gear"></i> مسؤولو اعتماد طلبات الحركة</h5></div>
+<div class="d-flex align-items-center justify-content-between mb-3">
+  <h5 class="mb-0"><i class="bi bi-person-gear"></i> مسؤولو اعتماد طلبات الحركة</h5>
+</div>
+<div class="alert alert-info">
+  يستلم الطلب ويستطيع معالجته كل مستخدم يحمل صلاحية الاعتماد المناسبة. مدير النقل البديل يستطيع الاستجابة مثل المسؤول الأساسي، ولا يعتمد التوجيه على اختيار اسم منفصل.
+  <a href="{{ url_for('portal.portal_admin_permissions', scope='user') }}">إدارة الصلاحيات</a>
+</div>
 <div class="bg-white rounded-3 shadow-sm p-3">
-  <div class="alert alert-info">اختر المسؤولين بالاسم. عند ترك التعيين فارغاً، يستخدم النظام أصحاب الصلاحية المقابلة، ويعتمد مدير النقل البديل عند عدم وجود مسؤول أساسي. بعد اعتماد مسؤول الحركة والنقل يصبح الطلب معتمدًا ويصل إلى مدير الشؤون الإدارية للاطلاع فقط.</div>
-  <form method="post" class="row g-3">
-    <div class="col-md-4"><label class="form-label">مسؤول الحركة والنقل</label><select class="form-select" name="transport_manager_user_id"><option value="">غير محدد</option>{% for user in users %}<option value="{{ user.id }}" {% if transport_manager_user_id == user.id %}selected{% endif %}>{{ user.name or user.email }}</option>{% endfor %}</select></div>
-    <div class="col-md-4"><label class="form-label">مدير النقل البديل</label><select class="form-select" name="transport_director_user_id"><option value="">غير محدد</option>{% for user in users %}<option value="{{ user.id }}" {% if transport_director_user_id == user.id %}selected{% endif %}>{{ user.name or user.email }}</option>{% endfor %}</select></div>
-    <div class="col-md-4"><label class="form-label">مدير الشؤون الإدارية</label><select class="form-select" name="transport_admin_user_id"><option value="">غير محدد</option>{% for user in users %}<option value="{{ user.id }}" {% if transport_admin_user_id == user.id %}selected{% endif %}>{{ user.name or user.email }}</option>{% endfor %}</select></div>
-    <div class="col-12"><button class="btn btn-primary">حفظ المسؤولين</button></div>
-  </form>
+  <div class="row g-3">
+    <div class="col-md-4">
+      <h6>مسؤول الحركة والنقل</h6>
+      <code>TRANSPORT_MANAGER_APPROVE</code>
+      <div class="mt-2">{% if approvers_by_role.manager %}{% for user in approvers_by_role.manager %}<div>{{ user.name or user.email }}</div>{% endfor %}{% else %}<span class="text-muted">لا يوجد حامل للصلاحية</span>{% endif %}</div>
+    </div>
+    <div class="col-md-4">
+      <h6>مدير النقل البديل</h6>
+      <code>TRANSPORT_DIRECTOR_APPROVE</code>
+      <div class="mt-2">{% if approvers_by_role.alternate %}{% for user in approvers_by_role.alternate %}<div>{{ user.name or user.email }}</div>{% endfor %}{% else %}<span class="text-muted">لا يوجد حامل للصلاحية</span>{% endif %}</div>
+    </div>
+    <div class="col-md-4">
+      <h6>مدير الشؤون الإدارية</h6>
+      <code>TRANSPORT_ADMIN_APPROVE</code>
+      <div class="mt-2">{% if approvers_by_role.admin %}{% for user in approvers_by_role.admin %}<div>{{ user.name or user.email }}</div>{% endfor %}{% else %}<span class="text-muted">لا يوجد حامل للصلاحية</span>{% endif %}</div>
+    </div>
+  </div>
 </div>
 {% endblock %}

@@ -1,63 +1,28 @@
 {% extends "portal/layout.html" %}
 {% block content %}
 <h4>مسارات اعتماد طلبات المواد</h4>
-<div class="alert alert-info">تبقى الطلبات العادية على مسار مدير المستودع والصرف النهائي. طلبات التكنولوجيا والإلكترونيات تمر بمدير المستودع التكنولوجي ثم مدير عام الإدارة العامة للتكنولوجيا والمطبوعات ثم مدير عام الشؤون الإدارية والمالية. أما الأثاث والصيانة فتمر بمسؤول المستودع الإداري ثم المدير العام نفسه.</div>
-<div class="alert alert-secondary">في المرحلة الأخيرة يستطيع مدير عام الشؤون الإدارية والمالية الاعتماد والصرف النهائي، أو إحالة الطلب إلى الأمين العام للاعتماد أو الرفض. يُمنح الحساب المختار صلاحية المرحلة تلقائيًا.</div>
-{% if warehouse_assignment_has_conflict %}
-<div class="alert alert-warning">يوجد تعيين متعارض لمسارات المستودعات. يجب اختيار حساب مختلف للمستودع العادي والتكنولوجي والصيانة/الأثاث قبل الحفظ.</div>
-{% endif %}
-<form method="post" class="card card-body">
-  <div class="row g-3">
-    <div class="col-lg-6">
-      <label class="form-label">مدير المستودع للطلبات العادية</label>
-      <select class="form-select" name="warehouse_manager_user_id">
-        <option value="">—</option>
-        {% for user in warehouse_manager_users %}<option value="{{ user.id }}" {% if warehouse_manager_id == user.id %}selected{% endif %}>{{ user.name or user.email }}</option>{% endfor %}
-      </select>
-    </div>
-    <div class="col-lg-6">
-      <label class="form-label">مدير الشؤون البشرية البديل للطلبات العادية</label>
-      <select class="form-select" name="hr_fallback_user_id">
-        <option value="">اكتشاف تلقائي حسب الدور/المسمى الوظيفي</option>
-        {% for user in users %}<option value="{{ user.id }}" {% if hr_fallback_user_id == user.id %}selected{% endif %}>{{ user.name or user.email }}{% if user.job_title %} — {{ user.job_title }}{% endif %}</option>{% endfor %}
-      </select>
-    </div>
-    <div class="col-lg-6">
-      <label class="form-label">مدير المستودع التكنولوجي</label>
-      <select class="form-select" name="tech_warehouse_manager_user_id">
-        <option value="">—</option>
-        {% for user in tech_warehouse_manager_users %}<option value="{{ user.id }}" {% if tech_warehouse_manager_user_id == user.id %}selected{% endif %}>{{ user.name or user.email }}{% if user.job_title %} — {{ user.job_title }}{% endif %}</option>{% endfor %}
-      </select>
-    </div>
-    <div class="col-lg-6">
-      <label class="form-label">مسؤول المستودع الإداري للصيانة والأثاث</label>
-      <select class="form-select" name="admin_maintenance_user_id">
-        <option value="">—</option>
-        {% for user in admin_maintenance_users %}<option value="{{ user.id }}" {% if admin_maintenance_user_id == user.id %}selected{% endif %}>{{ user.name or user.email }}{% if user.job_title %} — {{ user.job_title }}{% endif %}</option>{% endfor %}
-      </select>
-    </div>
-    <div class="col-lg-6">
-      <label class="form-label">مدير عام الإدارة العامة للتكنولوجيا والمطبوعات</label>
-      <select class="form-select" name="tech_director_user_id">
-        <option value="">—</option>
-        {% for user in users %}<option value="{{ user.id }}" {% if tech_director_user_id == user.id %}selected{% endif %}>{{ user.name or user.email }}{% if user.job_title %} — {{ user.job_title }}{% endif %}</option>{% endfor %}
-      </select>
-    </div>
-    <div class="col-lg-6">
-      <label class="form-label">مدير عام الشؤون الإدارية والمالية</label>
-      <select class="form-select" name="admin_finance_director_user_id">
-        <option value="">—</option>
-        {% for user in users %}<option value="{{ user.id }}" {% if admin_finance_director_user_id == user.id %}selected{% endif %}>{{ user.name or user.email }}{% if user.job_title %} — {{ user.job_title }}{% endif %}</option>{% endfor %}
-      </select>
-    </div>
-    <div class="col-lg-6">
-      <label class="form-label">الأمين العام (اختياري للإحالة)</label>
-      <select class="form-select" name="secretary_general_user_id">
-        <option value="">اكتشاف تلقائي حسب الدور/المسمى الوظيفي</option>
-        {% for user in users %}<option value="{{ user.id }}" {% if secretary_general_user_id == user.id %}selected{% endif %}>{{ user.name or user.email }}{% if user.job_title %} — {{ user.job_title }}{% endif %}</option>{% endfor %}
-      </select>
-    </div>
+<div class="alert alert-info">
+  تُحدَّد الجهات المستلمة من صلاحيات البوابة فقط. كل من يحمل صلاحية المرحلة يظهر هنا وتصل إليه الطلبات، وإزالة الصلاحية توقف وصول الطلبات إليه.
+  <a href="{{ url_for('portal.portal_admin_permissions', scope='user') }}">إدارة الصلاحيات</a>
+</div>
+<div class="card card-body">
+  <div class="table-responsive">
+    <table class="table align-middle mb-0">
+      <thead><tr><th>المرحلة</th><th>الصلاحية</th><th>المسؤولون الحاليون</th></tr></thead>
+      <tbody>
+        {% for assignment in route_assignments %}
+          <tr>
+            <td>{{ assignment.label }}</td>
+            <td><code>{{ assignment.permission }}</code></td>
+            <td>
+              {% if assignment.users %}
+                {% for user in assignment.users %}<strong>{{ user.name or user.email or user.id }}</strong>{% if not loop.last %}، {% endif %}{% endfor %}
+              {% else %}<span class="text-muted">لا يوجد حساب يحمل الصلاحية حاليًا</span>{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
-  <button class="btn btn-primary">حفظ</button>
-</form>
+</div>
 {% endblock %}

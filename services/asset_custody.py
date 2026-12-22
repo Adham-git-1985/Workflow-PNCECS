@@ -7,6 +7,7 @@ from datetime import datetime
 from sqlalchemy.orm import joinedload, selectinload
 
 from extensions import db
+from utils.permission_assignments import permission_user_ids
 from models import (
     InvAssetDocument,
     InvAssetDocumentEvent,
@@ -16,6 +17,7 @@ from models import (
     InvFixedAssetEntry,
     InvFixedAssetCommitteeReport,
     InvFixedAssetPreviousLine,
+    NotificationEmailDelivery,
     Notification,
     User,
 )
@@ -799,21 +801,8 @@ def submit_committee_report(report, actor_id):
 
 
 def _notify_secretary_general(report):
-    """Notify configured Secretary General accounts without adding a service dependency."""
-    recipients = []
-    for user in User.query.order_by(User.id.asc()).all():
-        try:
-            role = (user.role or "").upper().replace(" ", "_").replace("-", "_")
-            if (
-                user.has_perm("INVENTORY_FIXED_ASSET_REPORT_APPROVE")
-                or user.has_perm("INVENTORY_SECRETARY_GENERAL_APPROVE")
-                or "SECRETARY_GENERAL" in role
-                or role in {"SECRETARY", "GENERAL_SECRETARY"}
-            ):
-                recipients.append(user.id)
-        except Exception:
-            continue
-    for user_id in recipients:
+    """Notify only accounts granted the report-approval permission."""
+    for user_id in permission_user_ids("INVENTORY_FIXED_ASSET_REPORT_APPROVE"):
         notification = Notification(
             user_id=user_id,
             message=f"تقرير جرد الأصول الثابتة للدورة {report.cycle.code} بانتظار مراجعة الأمين العام",
@@ -827,6 +816,45 @@ def _notify_secretary_general(report):
         )
         db.session.add(notification)
         enqueue_notification_email(notification)
+
+
+def clear_stale_committee_report_notifications() -> int:
+    """Hide report review notices after an approver loses the permission."""
+    approved_user_ids = set(permission_user_ids("INVENTORY_FIXED_ASSET_REPORT_APPROVE"))
+    pending_report_ids = {
+        report_id
+        for (report_id,) in db.session.query(InvFixedAssetCommitteeReport.id)
+        .filter(InvFixedAssetCommitteeReport.status == "SUBMITTED")
+        .all()
+    }
+    notices = Notification.query.filter(
+        Notification.target_type == "INV_FIXED_ASSET_COMMITTEE_REPORT",
+        Notification.message.like("%بانتظار مراجعة الأمين العام%"),
+        Notification.is_visible.is_(True),
+    ).all()
+    hidden = 0
+    hidden_notification_ids = []
+    for notification in notices:
+        if (
+            notification.target_id not in pending_report_ids
+            or notification.user_id not in approved_user_ids
+        ):
+            notification.is_visible = False
+            hidden += 1
+            hidden_notification_ids.append(notification.id)
+    if hidden_notification_ids:
+        NotificationEmailDelivery.query.filter(
+            NotificationEmailDelivery.notification_id.in_(hidden_notification_ids),
+            NotificationEmailDelivery.status == "PENDING",
+        ).update(
+            {
+                NotificationEmailDelivery.status: "CANCELLED",
+                NotificationEmailDelivery.next_attempt_at: None,
+                NotificationEmailDelivery.last_error: "Approval permission was removed.",
+            },
+            synchronize_session=False,
+        )
+    return hidden
 
 
 def decide_committee_report(report, actor_id, decision, note=None):

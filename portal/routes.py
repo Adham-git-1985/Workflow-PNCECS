@@ -32740,16 +32740,14 @@ def _attendance_delay_approval_rows(status: str, user=None, *, can_view_all=None
 
 def _inventory_approval_visible_to_user(report, user) -> bool:
     cycle = getattr(report, "cycle", None)
+    from utils.permission_assignments import user_has_explicit_permission
+
     try:
-        role = (getattr(user, "role", None) or "").upper().replace("-", "_").replace(" ", "_")
         if (
             user.has_perm(STORE_READ)
             or user.has_perm(STORE_MANAGE)
-            or user.has_perm("INVENTORY_FIXED_ASSET_REPORT_APPROVE")
-            or user.has_perm("INVENTORY_SECRETARY_GENERAL_APPROVE")
+            or user_has_explicit_permission(user, "INVENTORY_FIXED_ASSET_REPORT_APPROVE")
             or _user_is_super_admin_account(user)
-            or "SECRETARY_GENERAL" in role
-            or role in {"SECRETARY", "GENERAL_SECRETARY"}
         ):
             return True
     except Exception:
@@ -53258,8 +53256,8 @@ def portal_admin_dashboard():
         })
     add_card(PORTAL_ADMIN_PERMISSIONS_MANAGE, "طلبات الصلاحيات", "مراجعة طلبات الموظفين لتفعيل خدمات البوابة.", "bi-inboxes", "portal.admin_access_requests")
     add_card(PORTAL_ADMIN_PERMISSIONS_MANAGE, "صلاحيات البوابة", "تعديل الصلاحيات للأدوار أو للمستخدمين.", "bi-person-gear", "portal.portal_admin_permissions")
-    add_card(PORTAL_ADMIN_PERMISSIONS_MANAGE, "اعتماد طلبات الحركة", "تعيين مسؤول الحركة ومدير النقل البديل ومدير الشؤون الإدارية.", "bi-car-front", "portal.transport_approval_settings")
-    add_card(PORTAL_ADMIN_PERMISSIONS_MANAGE, "اعتماد طلبات المواد", "تعيين مسؤولي المسار العادي والتكنولوجي والأثاث/الصيانة والاعتماد النهائي.", "bi-box-seam", "portal.inventory_request_settings")
+    add_card(PORTAL_ADMIN_PERMISSIONS_MANAGE, "اعتماد طلبات الحركة", "عرض المسؤولين حسب صلاحيات الحركة المسندة لهم.", "bi-car-front", "portal.transport_approval_settings")
+    add_card(PORTAL_ADMIN_PERMISSIONS_MANAGE, "اعتماد طلبات المواد", "إدارة المسارات؛ طلبات المستودع العادية تتبع صلاحية اعتماد طلبات المواد في شاشة الصلاحيات.", "bi-box-seam", "portal.inventory_request_settings")
     add_card(PORTAL_MEETINGS_MANAGE, "الاجتماعات والمتابعة", "ترتيب الاجتماعات، الأجندة، التذكيرات، المحاضر، ومهام ما بعد الاجتماع.", "bi-calendar2-week", "portal.meetings_dashboard")
 
     # HR admin
@@ -55815,6 +55813,13 @@ def portal_admin_permissions():
                 if p in editable_portal_keys:
                     db.session.add(RolePermission(role=selected_role, permission=p))
 
+            from .supply_requests import clear_stale_material_request_tasks
+            from .transport import clear_stale_transport_approval_tasks
+            from services.asset_custody import clear_stale_committee_report_notifications
+
+            clear_stale_material_request_tasks()
+            clear_stale_transport_approval_tasks()
+            clear_stale_committee_report_notifications()
             db.session.commit()
 
             # Verify saved count (helps diagnose "not saving" reports)
@@ -55867,6 +55872,15 @@ def portal_admin_permissions():
             flash("المستخدم غير موجود.", "danger")
             return redirect(url_for("portal.portal_admin_permissions", scope="user", q=q))
 
+        # Ordinary warehouse material requests have one accountable approver.
+        # Granting this user-only permission transfers that assignment in the
+        # permission system and clears stale direct grants to other users.
+        if "INVENTORY_REQUEST_APPROVE" in perms:
+            UserPermission.query \
+                .filter(func.upper(UserPermission.key) == "INVENTORY_REQUEST_APPROVE") \
+                .filter(UserPermission.user_id != uid) \
+                .update({UserPermission.is_allowed: False}, synchronize_session=False)
+
         # Delete ordinary portal permissions (leave other user permissions
         # intact). User-only permissions are soft toggles: keep an explicit
         # false row so a startup seed cannot silently re-enable a user's deny.
@@ -55887,6 +55901,14 @@ def portal_admin_permissions():
                 db.session.add(UserPermission(user_id=uid, key=p, is_allowed=allowed))
             else:
                 row.is_allowed = allowed
+
+        from .supply_requests import clear_stale_material_request_tasks
+        from .transport import clear_stale_transport_approval_tasks
+        from services.asset_custody import clear_stale_committee_report_notifications
+
+        clear_stale_material_request_tasks()
+        clear_stale_transport_approval_tasks()
+        clear_stale_committee_report_notifications()
 
         db.session.commit()
 

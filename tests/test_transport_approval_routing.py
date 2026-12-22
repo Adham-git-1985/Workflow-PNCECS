@@ -9,7 +9,6 @@ from extensions import db
 from models import (
     MessageRecipient,
     Notification,
-    NotificationEmailDelivery,
     Role,
     RolePermission,
     SystemSetting,
@@ -22,10 +21,8 @@ from portal.transport import (
     _can_read_movement_requests,
     _can_view_movement,
     _movement_recipient_ids,
-    _notify_direct_managers_for_review,
     _notify_next_movement_stage,
 )
-from services.notification_email import TRANSPORT_MOVEMENT_EMAIL_MODE
 
 
 class TransportApprovalRoutingTests(unittest.TestCase):
@@ -127,60 +124,40 @@ class TransportApprovalRoutingTests(unittest.TestCase):
         db.session.add(SystemSetting(key=setting_key, value=str(user_id)))
         db.session.commit()
 
-    def test_recipients_follow_the_configured_approval_path(self):
-        # The direct manager is no longer an approval stage.  Even legacy rows
-        # that still carry MANAGER are routed to the operational team.
-        self.assertEqual(_movement_recipient_ids(self.permit), [self.other_approver.id])
+    def test_all_explicit_transport_approvers_receive_the_request(self):
+        expected = sorted([self.other_approver.id, self.transport_alternate.id])
+        self.assertEqual(_movement_recipient_ids(self.permit), expected)
 
         self.permit.approval_stage = "TRANSPORT"
         self._set_approver("TRANSPORT_MANAGER_USER_ID", self.transport_manager.id)
-        self._set_approver("TRANSPORT_DIRECTOR_USER_ID", self.transport_alternate.id)
-        self.assertEqual(_movement_recipient_ids(self.permit), [self.transport_manager.id])
+        self._set_approver("TRANSPORT_DIRECTOR_USER_ID", self.direct_manager.id)
+        self.assertEqual(_movement_recipient_ids(self.permit), expected)
 
         self.permit.approval_stage = "ADMIN_INFO"
         self._set_approver("TRANSPORT_ADMIN_USER_ID", self.administrative_manager.id)
-        self.assertEqual(_movement_recipient_ids(self.permit), [self.administrative_manager.id])
+        self.assertEqual(_movement_recipient_ids(self.permit), [self.other_approver.id])
 
-    def test_direct_manager_is_view_only_and_cannot_decide(self):
+    def test_direct_manager_without_approval_permission_cannot_view_or_decide(self):
         with self.app.test_request_context():
             login_user(self.direct_manager)
-            self.assertTrue(_can_view_movement(self.permit))
+            self.assertFalse(_can_view_movement(self.permit))
             self.assertFalse(_can_process_movement(self.permit))
             logout_user()
 
-    def test_direct_manager_review_notice_is_queued_for_email(self):
-        with self.app.test_request_context(), patch(
-            "portal.transport.url_for",
-            return_value=f"/portal/transport/permits/{self.permit.id}",
-        ):
-            login_user(self.requester)
-            _notify_direct_managers_for_review(self.permit, [self.direct_manager.id])
-            db.session.commit()
-            logout_user()
-
-        notification = Notification.query.filter_by(user_id=self.direct_manager.id).one()
-        self.assertEqual(notification.email_delivery_mode, TRANSPORT_MOVEMENT_EMAIL_MODE)
-        self.assertEqual(notification.type, "TRANSPORT_MOVEMENT_INFO")
-        self.assertIn("للاطلاع فقط", notification.message)
-        delivery = NotificationEmailDelivery.query.filter_by(notification_id=notification.id).one()
-        self.assertEqual(delivery.status, "PENDING")
-
     def test_unconfigured_stages_route_to_explicit_permission_holders(self):
         self.permit.approval_stage = "TRANSPORT"
-        self.assertEqual(_movement_recipient_ids(self.permit), [self.other_approver.id])
+        self.assertEqual(
+            _movement_recipient_ids(self.permit),
+            sorted([self.other_approver.id, self.transport_alternate.id]),
+        )
 
         self.permit.approval_stage = "ADMIN_INFO"
         self.assertEqual(_movement_recipient_ids(self.permit), [self.other_approver.id])
 
-    def test_alternate_receives_and_can_process_when_no_primary_is_assigned(self):
-        UserPermission.query.filter_by(
-            user_id=self.other_approver.id,
-            key="TRANSPORT_MANAGER_APPROVE",
-        ).delete()
-        db.session.commit()
+    def test_alternate_receives_and_can_process_while_primary_is_assigned(self):
         self.permit.approval_stage = "TRANSPORT"
 
-        self.assertEqual(_movement_recipient_ids(self.permit), [self.transport_alternate.id])
+        self.assertIn(self.transport_alternate.id, _movement_recipient_ids(self.permit))
         with self.app.test_request_context():
             login_user(self.transport_alternate)
             self.assertTrue(_can_read_movement_requests())
@@ -204,7 +181,10 @@ class TransportApprovalRoutingTests(unittest.TestCase):
         db.session.commit()
         self.permit.approval_stage = "TRANSPORT"
 
-        self.assertEqual(_movement_recipient_ids(self.permit), [role_user.id])
+        self.assertEqual(
+            _movement_recipient_ids(self.permit),
+            sorted([self.transport_alternate.id, role_user.id]),
+        )
 
     def test_transport_stage_creates_notification_and_internal_message_for_responsible_user(self):
         self.permit.approval_stage = "TRANSPORT"
@@ -219,14 +199,14 @@ class TransportApprovalRoutingTests(unittest.TestCase):
 
         self.assertEqual(
             [item.user_id for item in Notification.query.order_by(Notification.id).all()],
-            [self.other_approver.id],
+            sorted([self.other_approver.id, self.transport_alternate.id]),
         )
         self.assertEqual(
             [item.recipient_user_id for item in MessageRecipient.query.order_by(MessageRecipient.id).all()],
-            [self.other_approver.id],
+            sorted([self.other_approver.id, self.transport_alternate.id]),
         )
 
-    def test_legacy_transport_update_permission_can_receive_and_approve(self):
+    def test_transport_update_alone_does_not_receive_or_approve_requests(self):
         UserPermission.query.filter(
             UserPermission.key.in_([
                 "TRANSPORT_MANAGER_APPROVE",
@@ -241,9 +221,29 @@ class TransportApprovalRoutingTests(unittest.TestCase):
         db.session.commit()
         self.permit.approval_stage = "TRANSPORT"
 
-        self.assertEqual(_movement_recipient_ids(self.permit), [self.transport_manager.id])
+        self.assertEqual(_movement_recipient_ids(self.permit), [])
         with self.app.test_request_context():
             login_user(self.transport_manager)
+            self.assertFalse(_can_process_movement(self.permit))
+            logout_user()
+
+    def test_global_admin_without_assignment_cannot_process_request(self):
+        with self.app.test_request_context():
+            login_user(self.global_admin)
+            self.assertFalse(_can_process_movement(self.permit))
+            logout_user()
+
+    def test_generic_approval_permission_is_active(self):
+        db.session.add(UserPermission(
+            user_id=self.direct_manager.id,
+            key="TRANSPORT_APPROVE",
+            is_allowed=True,
+        ))
+        db.session.commit()
+        self.permit.approval_stage = "TRANSPORT"
+        self.assertIn(self.direct_manager.id, _movement_recipient_ids(self.permit))
+        with self.app.test_request_context():
+            login_user(self.direct_manager)
             self.assertTrue(_can_process_movement(self.permit))
             logout_user()
 

@@ -13,6 +13,7 @@ from sqlalchemy.orm import joinedload, noload, selectinload
 from werkzeug.utils import secure_filename
 
 from extensions import db
+from utils.permission_assignments import user_has_explicit_permission
 from models import (
     AuditLog,
     InvAssetDocument,
@@ -92,15 +93,9 @@ def _can_committee_act(cycle):
 def _is_secretary_general():
     if not current_user.is_authenticated:
         return False
-    try:
-        role = (current_user.role or "").upper().replace("-", "_").replace(" ", "_")
-    except Exception:
-        role = ""
-    return bool(
-        current_user.has_perm("INVENTORY_FIXED_ASSET_REPORT_APPROVE")
-        or current_user.has_perm("INVENTORY_SECRETARY_GENERAL_APPROVE")
-        or "SECRETARY_GENERAL" in role
-        or role in {"SECRETARY", "GENERAL_SECRETARY"}
+    return user_has_explicit_permission(
+        current_user,
+        "INVENTORY_FIXED_ASSET_REPORT_APPROVE",
     )
 
 

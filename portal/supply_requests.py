@@ -1,6 +1,7 @@
 from collections import defaultdict
 from io import BytesIO
 from datetime import date, datetime, timedelta
+import re
 
 from flask import abort, flash, jsonify, redirect, render_template, request, send_file, url_for
 from flask_login import current_user, login_required
@@ -24,9 +25,8 @@ from models import (
     Message,
     MessageRecipient,
     Notification,
-    SystemSetting,
+    NotificationEmailDelivery,
     User,
-    UserPermission,
 )
 from utils.perms import perm_required
 from services.official_request_forms import (
@@ -35,7 +35,7 @@ from services.official_request_forms import (
     build_supply_request_pdf,
     official_form_filename,
 )
-from services.hr_request_workflow import secretary_general_user_ids
+from utils.permission_assignments import permission_user_ids
 from utils.inventory_numbers import auto_inventory_voucher_no
 from utils.excel import make_xlsx_bytes
 
@@ -86,14 +86,6 @@ SPECIAL_ROUTE_REQUIRED_STAGES = {
     ),
 }
 
-STAGE_ASSIGNMENT_SETTINGS = {
-    STAGE_TECH_WAREHOUSE: "INVENTORY_TECH_WAREHOUSE_MANAGER_USER_ID",
-    STAGE_TECH_DIRECTOR: "INVENTORY_TECH_DIRECTOR_USER_ID",
-    STAGE_ADMIN_MAINTENANCE: "INVENTORY_ADMIN_MAINTENANCE_USER_ID",
-    STAGE_ADMIN_FINANCE: "INVENTORY_ADMIN_FINANCE_DIRECTOR_USER_ID",
-    STAGE_SECRETARY_GENERAL: "INVENTORY_SECRETARY_GENERAL_USER_ID",
-}
-
 STAGE_APPROVAL_PERMISSIONS = {
     STAGE_TECH_WAREHOUSE: "INVENTORY_TECH_WAREHOUSE_APPROVE",
     STAGE_TECH_DIRECTOR: "INVENTORY_TECH_DIRECTOR_APPROVE",
@@ -102,27 +94,10 @@ STAGE_APPROVAL_PERMISSIONS = {
     STAGE_SECRETARY_GENERAL: "INVENTORY_SECRETARY_GENERAL_APPROVE",
 }
 
-# These three roles are mutually exclusive operational assignments.  A system
-# administrator may still intervene as an administrator, but must never be
-# inferred as a warehouse approver merely because ADMIN/SUPER_ADMIN has every
-# permission.  Keeping the maps together also lets the settings page prevent
-# accidentally assigning one account to multiple warehouse queues.
-WAREHOUSE_STAGE_ASSIGNMENT_SETTINGS = {
-    "WAREHOUSE": "INVENTORY_WAREHOUSE_MANAGER_USER_ID",
-    STAGE_TECH_WAREHOUSE: STAGE_ASSIGNMENT_SETTINGS[STAGE_TECH_WAREHOUSE],
-    STAGE_ADMIN_MAINTENANCE: STAGE_ASSIGNMENT_SETTINGS[STAGE_ADMIN_MAINTENANCE],
-}
-
 WAREHOUSE_STAGE_APPROVAL_PERMISSIONS = {
     "WAREHOUSE": "INVENTORY_REQUEST_APPROVE",
     STAGE_TECH_WAREHOUSE: STAGE_APPROVAL_PERMISSIONS[STAGE_TECH_WAREHOUSE],
     STAGE_ADMIN_MAINTENANCE: STAGE_APPROVAL_PERMISSIONS[STAGE_ADMIN_MAINTENANCE],
-}
-
-WAREHOUSE_ASSIGNMENT_FORM_STAGES = {
-    "warehouse_manager_user_id": "WAREHOUSE",
-    "tech_warehouse_manager_user_id": STAGE_TECH_WAREHOUSE,
-    "admin_maintenance_user_id": STAGE_ADMIN_MAINTENANCE,
 }
 
 STATUS_LABELS = {
@@ -197,29 +172,6 @@ def _latest_item_request_history(requester_user_id, item_ids, *, exclude_request
     return history
 
 
-def _setting(key):
-    row = SystemSetting.query.filter_by(key=key).first()
-    return int(row.value) if row and (row.value or "").isdigit() else None
-
-
-def _set_setting(key, value):
-    row = SystemSetting.query.filter_by(key=key).first()
-    if row:
-        row.value = value
-    else:
-        db.session.add(SystemSetting(key=key, value=value))
-
-
-def _grant_permission(user_id, key):
-    if not user_id:
-        return
-    row = UserPermission.query.filter_by(user_id=user_id, key=key).first()
-    if row:
-        row.is_allowed = True
-    else:
-        db.session.add(UserPermission(user_id=user_id, key=key, is_allowed=True))
-
-
 def _unique_user_ids(values, *, exclude_user_id=None):
     excluded = {int(exclude_user_id)} if exclude_user_id else set()
     result = []
@@ -239,101 +191,24 @@ def _unique_user_ids(values, *, exclude_user_id=None):
 
 
 def _direct_permission_user_ids(permission, *, exclude_user_id=None):
-    """Return users explicitly granted one permission.
+    """Return users explicitly granted a permission, directly or by role.
 
-    Approval routing is an operational assignment, not a generic access
-    check.  In particular, ``User.has_perm`` deliberately gives ADMIN and
-    SUPER_ADMIN every permission, which must not turn each administrator into
-    a warehouse manager or notification recipient.
+    Global administrator access is intentionally excluded from workflow
+    routing. Each queue follows only its named permission assignment.
     """
-    permission = (permission or "").strip().upper()
-    if not permission:
-        return []
-    user_ids = [
-        user_id
-        for (user_id,) in (
-            db.session.query(UserPermission.user_id)
-            .filter(func.upper(UserPermission.key) == permission)
-            .filter(UserPermission.is_allowed.is_(True))
-            .all()
-        )
-    ]
-    return _unique_user_ids(user_ids, exclude_user_id=exclude_user_id)
-
-
-def _warehouse_stage_conflict_ids(stage, *, include_legacy_permissions=False):
-    """Return users assigned to the other warehouse-review queues.
-
-    Explicit settings are the normal source of truth.  When an older setup
-    has not yet saved those settings, direct permissions are a safe migration
-    fallback, provided that a user is not already assigned to another
-    warehouse queue.
-    """
-    stage = (stage or "").strip().upper()
-    conflicts = set()
-    for other_stage, setting_key in WAREHOUSE_STAGE_ASSIGNMENT_SETTINGS.items():
-        if other_stage == stage:
-            continue
-        configured_user_id = _setting(setting_key)
-        if configured_user_id:
-            conflicts.add(configured_user_id)
-        if include_legacy_permissions:
-            permission = WAREHOUSE_STAGE_APPROVAL_PERMISSIONS[other_stage]
-            conflicts.update(_direct_permission_user_ids(permission))
-    return conflicts
+    return _unique_user_ids(
+        permission_user_ids(permission),
+        exclude_user_id=exclude_user_id,
+    )
 
 
 def _warehouse_stage_approver_ids(stage, exclude_user_id=None):
     """Resolve exactly the operational audience of one warehouse queue."""
     stage = (stage or "").strip().upper()
-    setting_key = WAREHOUSE_STAGE_ASSIGNMENT_SETTINGS.get(stage)
     permission = WAREHOUSE_STAGE_APPROVAL_PERMISSIONS.get(stage)
-    if not setting_key or not permission:
+    if not permission:
         return []
-
-    configured_user_id = _setting(setting_key)
-    if configured_user_id:
-        # A conflicting persisted setup should not silently send a request to
-        # the wrong queue.  The administrator can correct it in the settings
-        # screen, where duplicate warehouse assignments are rejected.
-        if configured_user_id in _warehouse_stage_conflict_ids(stage):
-            return []
-        return _unique_user_ids([configured_user_id], exclude_user_id=exclude_user_id)
-
-    # Compatibility for old installations that had only user permissions.
-    # Do not use User.has_perm here: it widens the queue to every global
-    # administrator.  Also do not reuse a person explicitly assigned to a
-    # different warehouse-review route.
-    conflict_ids = _warehouse_stage_conflict_ids(
-        stage,
-        include_legacy_permissions=True,
-    )
-    candidates = [
-        user_id
-        for user_id in _direct_permission_user_ids(permission)
-        if user_id not in conflict_ids
-    ]
-    return _unique_user_ids(candidates, exclude_user_id=exclude_user_id)
-
-
-def _user_has_permission_without_delegation(user, key):
-    """Check another user's permission without inheriting the current actor."""
-    try:
-        from flask import g, has_request_context
-
-        if not has_request_context():
-            return bool(user.has_perm(key))
-        marker = object()
-        effective_user = getattr(g, "effective_user", marker)
-        if effective_user is not marker:
-            delattr(g, "effective_user")
-        try:
-            return bool(user.has_perm(key))
-        finally:
-            if effective_user is not marker:
-                setattr(g, "effective_user", effective_user)
-    except Exception:
-        return False
+    return _direct_permission_user_ids(permission, exclude_user_id=exclude_user_id)
 
 
 def _compact_user_text(value):
@@ -452,64 +327,13 @@ def _initial_stage_for_route(route_type, exclude_user_id=None):
 
 
 def _hr_fallback_approver_ids(exclude_user_id=None):
-    """Resolve the HR director used when the warehouse stage has no delegate."""
-    configured = _unique_user_ids(
-        [_setting("INVENTORY_REQUEST_HR_FALLBACK_USER_ID")],
+    """Resolve the HR fallback only from explicit HR workflow permissions."""
+    approvers = set(_direct_permission_user_ids("HR_REQUESTS_APPROVE"))
+    viewers = set(_direct_permission_user_ids("HR_REQUESTS_VIEW_ALL"))
+    return _unique_user_ids(
+        approvers & viewers,
         exclude_user_id=exclude_user_id,
     )
-    if configured:
-        return configured
-
-    users = User.query.order_by(User.id.asc()).all()
-    title_markers = {
-        "مديرالشؤونالبشرية",
-        "مديرالمواردالبشرية",
-        "رئيسالمواردالبشرية",
-        "مديرالشؤونالإدارية",
-        "HRDIRECTOR",
-        "HUMANRESOURCESDIRECTOR",
-        "HUMANRESOURCESMANAGER",
-        "PERSONNELDIRECTOR",
-        "PERSONNELMANAGER",
-        "ADMINISTRATIVEAFFAIRSMANAGER",
-    }
-    title_candidates = [
-        user.id
-        for user in users
-        if any(
-            marker in _compact_user_text(getattr(user, "job_title", None))
-            for marker in title_markers
-        )
-    ]
-    if title_candidates:
-        return _unique_user_ids(title_candidates, exclude_user_id=exclude_user_id)
-
-    role_groups = (
-        {"HRDIRECTOR", "HUMANRESOURCESDIRECTOR"},
-        {"HRMANAGER", "HUMANRESOURCESMANAGER", "PERSONNELMANAGER"},
-        {"HRADMIN", "ADMINISTRATIVEAFFAIRSMANAGER"},
-        {"HR"},
-    )
-    for roles in role_groups:
-        candidates = [
-            user.id
-            for user in users
-            if _compact_user_text(getattr(user, "role", None)) in roles
-        ]
-        resolved = _unique_user_ids(candidates, exclude_user_id=exclude_user_id)
-        if resolved:
-            return resolved
-
-    # Last automatic fallback: a user explicitly entrusted with HR request
-    # review and visibility, without widening the route to every administrator.
-    candidates = [
-        user.id
-        for user in users
-        if user.id != exclude_user_id
-        and _user_has_permission_without_delegation(user, "HR_REQUESTS_APPROVE")
-        and _user_has_permission_without_delegation(user, "HR_REQUESTS_VIEW_ALL")
-    ]
-    return _unique_user_ids(candidates, exclude_user_id=exclude_user_id)
 
 
 def _warehouse_approver_ids(exclude_user_id=None):
@@ -518,27 +342,10 @@ def _warehouse_approver_ids(exclude_user_id=None):
 
 
 def _special_stage_approver_ids(stage, exclude_user_id=None):
-    """Resolve one dedicated special-route approval audience.
-
-    The selected account in settings is authoritative.  Legacy direct
-    permission assignments remain supported, but generic administrator access
-    is never used to infer a named business approver.
-    """
+    """Resolve one approval audience from its matching system permission."""
     stage = (stage or "").strip().upper()
-    if stage in WAREHOUSE_STAGE_ASSIGNMENT_SETTINGS:
-        return _warehouse_stage_approver_ids(stage, exclude_user_id)
-
-    configured = _setting(STAGE_ASSIGNMENT_SETTINGS.get(stage, ""))
-    if configured:
-        resolved = _unique_user_ids([configured], exclude_user_id=exclude_user_id)
-        if resolved:
-            return resolved
-
     permission = STAGE_APPROVAL_PERMISSIONS.get(stage)
-    candidates = _direct_permission_user_ids(permission, exclude_user_id=exclude_user_id)
-    if stage == STAGE_SECRETARY_GENERAL:
-        candidates.extend(secretary_general_user_ids())
-    return _unique_user_ids(candidates, exclude_user_id=exclude_user_id)
+    return _direct_permission_user_ids(permission, exclude_user_id=exclude_user_id)
 
 
 def _missing_route_stages(route_type, exclude_user_id=None):
@@ -551,13 +358,6 @@ def _missing_route_stages(route_type, exclude_user_id=None):
 
 def _warehouse_or_hr_stage(exclude_user_id=None):
     return "WAREHOUSE" if _warehouse_approver_ids(exclude_user_id) else "HR"
-
-
-def _is_system_admin(user):
-    try:
-        return bool(user.has_role("SUPER_ADMIN") or user.has_role("SUPERADMIN") or user.has_role("ADMIN"))
-    except Exception:
-        return (getattr(user, "role", "") or "").upper().replace("_", "") in {"SUPERADMIN", "ADMIN"}
 
 
 def _effective_approval_stage(row):
@@ -589,9 +389,6 @@ def _stage_approver_ids(row, stage):
 
 def _material_approval_stages_for_user(user):
     """Return the persisted stage values currently assigned to ``user``."""
-    if _is_system_admin(user):
-        return None
-
     try:
         user_id = int(getattr(user, "id", 0) or 0)
     except (TypeError, ValueError):
@@ -612,22 +409,13 @@ def _material_approval_stages_for_user(user):
 
 def _material_request_can_manage_for_user(user):
     """Resolve materials-request management without relying on current_user."""
-    configured_ids = {
-        _setting("INVENTORY_WAREHOUSE_MANAGER_USER_ID"),
-        *(_setting(setting_key) for setting_key in STAGE_ASSIGNMENT_SETTINGS.values()),
-    }
-    special_permissions = tuple(STAGE_APPROVAL_PERMISSIONS.values())
     try:
         user_id = int(getattr(user, "id", 0) or 0)
     except (TypeError, ValueError):
         user_id = 0
     return (
-        _is_system_admin(user)
-        or user_id in configured_ids
+        bool(_material_approval_stages_for_user(user))
         or user_id in _hr_fallback_approver_ids()
-        or user.has_perm("INVENTORY_REQUEST_APPROVE")
-        or any(user.has_perm(permission) for permission in special_permissions)
-        or user_id in _special_stage_approver_ids(STAGE_SECRETARY_GENERAL)
         or user.has_perm("STORE_MANAGE")
     )
 
@@ -713,10 +501,7 @@ def _material_request_approval_rows(status="SUBMITTED", user=None, *, can_view_a
         row.pending_with_name = "، ".join(names) if names else None
         row.can_material_process = bool(
             status_value == "SUBMITTED"
-            and (
-                _is_system_admin(selected_user)
-                or selected_user_id in approver_ids
-            )
+            and selected_user_id in approver_ids
         )
 
     return rows
@@ -782,20 +567,86 @@ def _recipient_ids(row):
     return _stage_approver_ids(row, _effective_approval_stage(row))
 
 
+def clear_stale_material_request_tasks():
+    """Hide pending-task notices from users no longer assigned to that stage."""
+    pending_rows = {
+        row.id: row
+        for row in InvEmployeeRequest.query.filter(
+            InvEmployeeRequest.status == "SUBMITTED"
+        ).all()
+    }
+    allowed_by_request = {
+        request_id: set(_recipient_ids(row))
+        for request_id, row in pending_rows.items()
+    }
+    task_markers = ("بانتظار متابعتك لدى", "يحتاج إعادة المتابعة لدى")
+    hidden_notifications = 0
+    hidden_notification_ids = []
+    for notification in Notification.query.filter(
+        Notification.link_url.like("%/inventory/employee-requests/%"),
+        Notification.is_visible.is_(True),
+    ).all():
+        if not any(marker in (notification.message or "") for marker in task_markers):
+            continue
+        match = re.search(r"/inventory/employee-requests/(\d+)", notification.link_url or "")
+        request_id = int(match.group(1)) if match else None
+        allowed_ids = allowed_by_request.get(request_id, set())
+        if notification.user_id not in allowed_ids:
+            notification.is_visible = False
+            hidden_notifications += 1
+            hidden_notification_ids.append(notification.id)
+
+    if hidden_notification_ids:
+        NotificationEmailDelivery.query.filter(
+            NotificationEmailDelivery.notification_id.in_(hidden_notification_ids),
+            NotificationEmailDelivery.status == "PENDING",
+        ).update(
+            {
+                NotificationEmailDelivery.status: "CANCELLED",
+                NotificationEmailDelivery.next_attempt_at: None,
+                NotificationEmailDelivery.last_error: "Approval permission was removed.",
+            },
+            synchronize_session=False,
+        )
+
+    messages = Message.query.filter(
+        Message.is_system_generated.is_(True),
+        Message.subject.like("طلب مواد #%"),
+    ).all()
+    message_request_ids = {}
+    for message in messages:
+        if not any(marker in (message.body or "") for marker in task_markers):
+            continue
+        match = re.match(r"طلب مواد #(\d+)", message.subject or "")
+        if not match:
+            continue
+        request_id = int(match.group(1))
+        message_request_ids[message.id] = request_id
+
+    hidden_recipients = 0
+    if message_request_ids:
+        for recipient in MessageRecipient.query.filter(
+            MessageRecipient.message_id.in_(message_request_ids),
+            MessageRecipient.is_deleted.is_(False),
+        ).all():
+            request_id = message_request_ids.get(recipient.message_id)
+            if recipient.recipient_user_id not in allowed_by_request.get(request_id, set()):
+                recipient.is_deleted = True
+                recipient.deleted_at = datetime.utcnow()
+                hidden_recipients += 1
+
+    return hidden_notifications + hidden_recipients
+
+
 def _can_process(row):
     if row.status != "SUBMITTED":
         return False
-    if _is_system_admin(current_user):
-        return True
     return current_user.id in _stage_approver_ids(row, _effective_approval_stage(row))
 
 
 def _processable_request_query():
     """Build the current user's task query without hydrating every request."""
     query = InvEmployeeRequest.query.filter(InvEmployeeRequest.status == "SUBMITTED")
-    if _is_system_admin(current_user):
-        return query
-
     allowed_stages = set()
     if current_user.id in _warehouse_approver_ids():
         allowed_stages.update({"WAREHOUSE", "MANAGER"})
@@ -989,7 +840,14 @@ def _replace_lines(row, requested_lines):
 
 
 def _route_configuration_error(route_type, requester_user_id):
-    """Describe any special-route roles that must be configured first."""
+    """Require an authorized receiver before a request can enter its route."""
+    if (route_type or ROUTE_NORMAL).upper() == ROUTE_NORMAL:
+        if (
+            _warehouse_approver_ids(exclude_user_id=requester_user_id)
+            or _hr_fallback_approver_ids(exclude_user_id=requester_user_id)
+        ):
+            return None
+        return "لا يمكن إرسال الطلب قبل منح صلاحية اعتماد طلبات المواد لمسؤول المستودع أو صلاحيات الاعتماد المطلوبة لبديل الشؤون البشرية."
     missing = _missing_route_stages(route_type, exclude_user_id=requester_user_id)
     if not missing:
         return None
@@ -1187,119 +1045,39 @@ def _create_issue_vouchers(row, *, validated=False):
             line.issue_voucher_id = voucher.id
 
 
-@portal_bp.route("/admin/inventory-request-settings", methods=["GET", "POST"])
+@portal_bp.route("/admin/inventory-request-settings")
 @login_required
 @perm_required("PORTAL_ADMIN_PERMISSIONS_MANAGE")
 def inventory_request_settings():
-    assignment_fields = (
-        (
-            "warehouse_manager_user_id",
-            "INVENTORY_WAREHOUSE_MANAGER_USER_ID",
-            "INVENTORY_REQUEST_APPROVE",
-            "مدير المستودع",
-        ),
-        (
-            "tech_warehouse_manager_user_id",
-            "INVENTORY_TECH_WAREHOUSE_MANAGER_USER_ID",
-            "INVENTORY_TECH_WAREHOUSE_APPROVE",
-            "مدير المستودع التكنولوجي",
-        ),
-        (
-            "admin_maintenance_user_id",
-            "INVENTORY_ADMIN_MAINTENANCE_USER_ID",
-            "INVENTORY_ADMIN_MAINTENANCE_APPROVE",
-            "مسؤول المستودع الإداري للصيانة والأثاث",
-        ),
-        (
-            "tech_director_user_id",
-            "INVENTORY_TECH_DIRECTOR_USER_ID",
-            "INVENTORY_TECH_DIRECTOR_APPROVE",
-            "مدير عام الإدارة العامة للتكنولوجيا والمطبوعات",
-        ),
-        (
-            "admin_finance_director_user_id",
-            "INVENTORY_ADMIN_FINANCE_DIRECTOR_USER_ID",
-            "INVENTORY_ADMIN_FINANCE_DIRECTOR_APPROVE",
-            "مدير عام الشؤون الإدارية والمالية",
-        ),
-        (
-            "secretary_general_user_id",
-            "INVENTORY_SECRETARY_GENERAL_USER_ID",
-            "INVENTORY_SECRETARY_GENERAL_APPROVE",
-            "الأمين العام",
-        ),
-    )
-    users = User.query.order_by(User.name.asc(), User.email.asc()).all()
-    valid_user_ids = {str(user.id) for user in users}
-    if request.method == "POST":
-        hr_fallback_user_id = request.form.get("hr_fallback_user_id") or ""
-        if hr_fallback_user_id and hr_fallback_user_id not in valid_user_ids:
-            flash("اختر مستخدمًا صالحًا لمدير الشؤون البشرية البديل.", "warning")
-            return redirect(url_for("portal.inventory_request_settings"))
-        values = {}
-        for field_name, setting_key, _permission, label in assignment_fields:
-            value = request.form.get(field_name) or ""
-            if value and value not in valid_user_ids:
-                flash(f"اختر مستخدمًا صالحًا لـ {label}.", "warning")
-                return redirect(url_for("portal.inventory_request_settings"))
-            values[field_name] = value
-
-        warehouse_assignment_ids = [
-            values[field_name]
-            for field_name in WAREHOUSE_ASSIGNMENT_FORM_STAGES
-            if values.get(field_name)
-        ]
-        if len(warehouse_assignment_ids) != len(set(warehouse_assignment_ids)):
-            flash(
-                "لا يجوز تعيين الحساب نفسه للمستودع العادي أو التكنولوجي أو الصيانة/الأثاث. اختر مسؤولاً مختلفاً لكل مسار.",
-                "warning",
-            )
-            return redirect(url_for("portal.inventory_request_settings"))
-
-        for field_name, setting_key, _permission, _label in assignment_fields:
-            _set_setting(setting_key, values[field_name])
-        warehouse_manager_id = values["warehouse_manager_user_id"]
-        _set_setting("INVENTORY_REQUEST_HR_FALLBACK_USER_ID", hr_fallback_user_id)
-        for field_name, _setting_key, permission, _label in assignment_fields:
-            user_id = values[field_name]
-            _grant_permission(int(user_id) if user_id.isdigit() else None, permission)
-        _grant_permission(int(warehouse_manager_id) if warehouse_manager_id.isdigit() else None, "PORTAL_REPORTS_READ")
-        db.session.commit()
-        flash("تم حفظ مسؤولي مسارات اعتماد طلبات المواد.", "success")
-        return redirect(url_for("portal.inventory_request_settings"))
-
-    warehouse_assignment_ids = {
-        stage: _setting(setting_key)
-        for stage, setting_key in WAREHOUSE_STAGE_ASSIGNMENT_SETTINGS.items()
+    user_ids_by_stage = {
+        "WAREHOUSE": _warehouse_approver_ids(),
+        "HR": _hr_fallback_approver_ids(),
+        **{
+            stage: _special_stage_approver_ids(stage)
+            for stage in STAGE_APPROVAL_PERMISSIONS
+        },
     }
-
-    def _warehouse_assignment_candidates(stage):
-        assigned_elsewhere = {
-            user_id
-            for other_stage, user_id in warehouse_assignment_ids.items()
-            if other_stage != stage and user_id
+    all_user_ids = {user_id for values in user_ids_by_stage.values() for user_id in values}
+    users_by_id = {
+        user.id: user
+        for user in User.query.filter(User.id.in_(all_user_ids)).all()
+    } if all_user_ids else {}
+    route_assignments = [
+        {
+            "stage": stage,
+            "label": STAGES.get(stage, stage),
+            "permission": (
+                WAREHOUSE_STAGE_APPROVAL_PERMISSIONS.get(stage)
+                or STAGE_APPROVAL_PERMISSIONS.get(stage)
+                or "HR_REQUESTS_APPROVE + HR_REQUESTS_VIEW_ALL"
+            ),
+            "users": [users_by_id[user_id] for user_id in user_ids if user_id in users_by_id],
         }
-        return [user for user in users if user.id not in assigned_elsewhere]
-
-    assigned_warehouse_user_ids = [
-        user_id for user_id in warehouse_assignment_ids.values() if user_id
+        for stage, user_ids in user_ids_by_stage.items()
     ]
     return render_template(
         "portal/inventory/request_settings.html",
-        users=users,
-        warehouse_manager_id=_setting("INVENTORY_WAREHOUSE_MANAGER_USER_ID"),
-        hr_fallback_user_id=_setting("INVENTORY_REQUEST_HR_FALLBACK_USER_ID"),
-        tech_warehouse_manager_user_id=_setting("INVENTORY_TECH_WAREHOUSE_MANAGER_USER_ID"),
-        admin_maintenance_user_id=_setting("INVENTORY_ADMIN_MAINTENANCE_USER_ID"),
-        tech_director_user_id=_setting("INVENTORY_TECH_DIRECTOR_USER_ID"),
-        admin_finance_director_user_id=_setting("INVENTORY_ADMIN_FINANCE_DIRECTOR_USER_ID"),
-        secretary_general_user_id=_setting("INVENTORY_SECRETARY_GENERAL_USER_ID"),
-        warehouse_manager_users=_warehouse_assignment_candidates("WAREHOUSE"),
-        tech_warehouse_manager_users=_warehouse_assignment_candidates(STAGE_TECH_WAREHOUSE),
-        admin_maintenance_users=_warehouse_assignment_candidates(STAGE_ADMIN_MAINTENANCE),
-        warehouse_assignment_has_conflict=(
-            len(assigned_warehouse_user_ids) != len(set(assigned_warehouse_user_ids))
-        ),
+        route_assignments=route_assignments,
     )
 
 

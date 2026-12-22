@@ -217,7 +217,7 @@ PERMS: Dict[str, List[PermDef]] = {
     "المستودع": [
         PermDef("STORE_READ", "عرض المستودع", "عرض ملفات المستودع.", module="STORE"),
         PermDef("STORE_MANAGE", "إدارة المستودع", "رفع/حذف/تنظيم ملفات المستودع.", module="STORE"),
-        PermDef("INVENTORY_REQUEST_APPROVE", "مدير المستودع – اعتماد طلبات المواد", "عرض ومتابعة واعتماد طلبات مواد الموظفين في مرحلة المستودع.", module="INVENTORY_REQUESTS"),
+        PermDef("INVENTORY_REQUEST_APPROVE", "مدير المستودع – اعتماد طلبات المواد", "اعتماد طلبات مواد الموظفين في مرحلة المستودع. صلاحية فردية لحساب واحد؛ نقلها إلى حساب يسحبها من الحساب السابق.", module="INVENTORY_REQUESTS", user_only=True),
         PermDef("INVENTORY_TECH_WAREHOUSE_APPROVE", "مدير المستودع التكنولوجي", "مراجعة وتجهيز طلبات الحاسوب والبرامج والأجهزة الإلكترونية قبل إحالتها للاعتمادات التالية.", module="INVENTORY_REQUESTS"),
         PermDef("INVENTORY_ADMIN_MAINTENANCE_APPROVE", "مسؤول المستودع الإداري للصيانة والأثاث", "مراجعة وتجهيز طلبات الأثاث والصيانة قبل إحالتها للاعتماد النهائي.", module="INVENTORY_REQUESTS"),
         PermDef("INVENTORY_TECH_DIRECTOR_APPROVE", "مدير عام الإدارة العامة للتكنولوجيا والمطبوعات", "اعتماد طلبات التكنولوجيا والإلكترونيات بعد مراجعة المستودع التكنولوجي.", module="INVENTORY_REQUESTS"),
@@ -235,7 +235,7 @@ PERMS: Dict[str, List[PermDef]] = {
         PermDef("TRANSPORT_APPROVE", "اعتماد أذون الحركة", "اعتماد/رفض أذون الحركة.", module="TRANSPORT_APPROVE"),
         PermDef("TRANSPORT_REQUEST", "طلب حركة", "إنشاء طلب حركة شخصي من منطقة إلى منطقة.", module="TRANSPORT_REQUEST"),
         PermDef("TRANSPORT_MANAGER_APPROVE", "مسؤول الحركة والنقل", "اعتماد طلبات الحركة نهائيًا وتعيين السيارة والسائق.", module="TRANSPORT_APPROVE"),
-        PermDef("TRANSPORT_DIRECTOR_APPROVE", "مدير النقل البديل", "اعتماد طلبات الحركة وتعيين السائق عند غياب مسؤول الحركة والنقل.", module="TRANSPORT_APPROVE"),
+        PermDef("TRANSPORT_DIRECTOR_APPROVE", "مدير النقل البديل", "اعتماد طلبات الحركة وتعيين السيارة والسائق.", module="TRANSPORT_APPROVE"),
         PermDef("TRANSPORT_ADMIN_APPROVE", "مدير الشؤون الإدارية", "الاطلاع على طلبات الحركة المعتمدة بعد اعتماد مسؤول الحركة والنقل.", module="TRANSPORT_APPROVE"),
         PermDef("TRANSPORT_TRACKING_READ", "عرض التتبع", "عرض مسارات/نقاط التتبع (عند تفعيلها).", module="TRANSPORT_TRACK"),
         PermDef("TRANSPORT_TRACKING_MANAGE", "إعدادات التتبع", "إعداد التكامل مع أجهزة تتبع المركبات (الخيار C).", module="TRANSPORT_TRACK"),

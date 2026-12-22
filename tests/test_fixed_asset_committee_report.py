@@ -17,7 +17,9 @@ from models import (
     InvItem,
     InvItemCategory,
     InvRoom,
+    Notification,
     User,
+    UserPermission,
 )
 from services.asset_custody import (
     get_or_create_committee_report,
@@ -50,6 +52,12 @@ class FixedAssetCommitteeReportTests(unittest.TestCase):
             password_hash="unused",
         )
         db.session.add_all([self.employee, self.secretary])
+        db.session.flush()
+        db.session.add(UserPermission(
+            user_id=self.secretary.id,
+            key="INVENTORY_FIXED_ASSET_REPORT_APPROVE",
+            is_allowed=True,
+        ))
         db.session.commit()
         self.login(self.admin)
 
@@ -338,6 +346,38 @@ class FixedAssetCommitteeReportTests(unittest.TestCase):
         self.assertEqual(pdf.status_code, 200)
         self.assertEqual(pdf.mimetype, "application/pdf")
         self.assertTrue(pdf.data.startswith(b"%PDF"))
+
+    def test_report_notification_goes_only_to_permission_holders(self):
+        cycle, _asset, doc = self.send_one()
+        role_only_secretary = User(
+            email="role-only-secretary@example.test",
+            name="أمين عام بلا صلاحية التقرير",
+            role="SECRETARY_GENERAL",
+            password_hash="unused",
+        )
+        db.session.add(role_only_secretary)
+        db.session.flush()
+        review_inventory_document(doc, self.employee.id, "ACCEPT", "تمت المطابقة")
+        report = get_or_create_committee_report(cycle, self.admin.id)
+        submit_committee_report(report, self.admin.id)
+        db.session.commit()
+
+        recipients = [
+            item.user_id
+            for item in Notification.query.filter_by(
+                target_type="INV_FIXED_ASSET_COMMITTEE_REPORT",
+                target_id=report.id,
+            ).all()
+        ]
+        self.assertEqual(recipients, [self.secretary.id])
+
+        self.login(role_only_secretary)
+        denied = self.client.post(
+            f"/portal/inventory/fixed-assets/cycles/{cycle.id}/committee-report",
+            data={"action": "approve", "secretary_note": "اعتماد"},
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(report.status, "SUBMITTED")
 
     def test_manual_previous_lines_are_saved_for_variance_report(self):
         cycle, asset, doc = self.send_one()

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import mimetypes
 import os
+import re
 import uuid
-import json
 from datetime import date, datetime, time, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -11,13 +11,13 @@ from typing import Optional
 
 from flask import abort, current_app, flash, redirect, render_template, request, send_file, url_for
 from flask_login import login_required, current_user
-from sqlalchemy import inspect, or_
+from sqlalchemy import and_, inspect, or_
 
 from . import portal_bp
 from extensions import db
 from utils.perms import perm_required
 from utils.permissions import get_authorization_user, get_effective_user
-from utils.role_codes import canonical_role_key
+from utils.permission_assignments import permission_user_ids, user_has_explicit_permission
 from services.transport_forms import (
     build_maintenance_request_pdf,
     build_movement_permit_pdf,
@@ -28,7 +28,6 @@ from services.transport_docx_forms import (
     build_movement_permit_docx,
     build_vehicle_license_docx,
 )
-from services.hr_request_workflow import resolve_responsible_managers
 from models import (
     TransportVehicle,
     TransportDriver,
@@ -45,14 +44,12 @@ from models import (
     SystemSetting,
     AuditLog,
     EmployeeFile,
-    Role,
-    RolePermission,
     User,
     TransportPermitAction,
     Notification,
+    NotificationEmailDelivery,
     Message,
     MessageRecipient,
-    UserPermission,
 )
 
 
@@ -181,39 +178,7 @@ def _movement_actor() -> User:
 
 
 def _assigned_transport_approver_ids(permission: str) -> list[int]:
-    permission = (permission or "").strip().upper()
-    if not permission:
-        return []
-
-    recipient_ids = {
-        item.user_id
-        for item in UserPermission.query.filter(
-            db.func.upper(UserPermission.key) == permission,
-            UserPermission.is_allowed.is_(True),
-        ).all()
-    }
-    granted_role_keys = {
-        canonical_role_key(item.role)
-        for item in RolePermission.query.filter(
-            db.func.upper(RolePermission.permission) == permission,
-        ).all()
-        if canonical_role_key(item.role)
-    }
-    if granted_role_keys:
-        for role in Role.query.all():
-            role_keys = {
-                canonical_role_key(value)
-                for value in (role.code, role.name_ar, role.name_en)
-                if canonical_role_key(value)
-            }
-            if role_keys & granted_role_keys:
-                granted_role_keys.update(role_keys)
-        recipient_ids.update(
-            user_id
-            for user_id, user_role in db.session.query(User.id, User.role).all()
-            if canonical_role_key(user_role) in granted_role_keys
-        )
-    return sorted(recipient_ids)
+    return permission_user_ids(permission)
 
 
 def _has_transport_permission(actor: User, permission: str) -> bool:
@@ -238,29 +203,9 @@ def _has_transport_permission(actor: User, permission: str) -> bool:
     return bool(actor_id and actor_id in _assigned_transport_approver_ids(permission))
 
 
-def _has_transport_manager() -> bool:
-    configured_id = _to_int(_get_setting("TRANSPORT_MANAGER_USER_ID"))
-    return (
-        bool(configured_id)
-        or bool(_assigned_transport_approver_ids("TRANSPORT_MANAGER_APPROVE"))
-        or bool(_assigned_transport_approver_ids("TRANSPORT_UPDATE"))
-    )
-
-
-def _movement_manager_ids(row: TransportPermit) -> list[int]:
-    """Return the frozen responsible-manager snapshot for a permit."""
-    raw = (getattr(row, "manager_user_ids", None) or "").strip()
-    values = []
-    if raw:
-        try:
-            parsed = json.loads(raw)
-            parsed = parsed if isinstance(parsed, list) else [parsed]
-            values = [int(value) for value in parsed if str(value).strip().isdigit()]
-        except (TypeError, ValueError, json.JSONDecodeError):
-            values = [int(value.strip()) for value in raw.split(",") if value.strip().isdigit()]
-    if not values and getattr(row, "manager_user_id", None):
-        values = [int(row.manager_user_id)]
-    return list(dict.fromkeys(values))
+def _has_assigned_transport_permission(actor: User, permission: str) -> bool:
+    """Check the specific stored grant without the global admin shortcut."""
+    return user_has_explicit_permission(actor, permission)
 
 
 def _can_process_movement(row: TransportPermit) -> bool:
@@ -273,7 +218,7 @@ def _can_process_movement(row: TransportPermit) -> bool:
     # assigned to that role can process every submitted permit, including one
     # they created themselves.  Other approval permissions still cannot
     # approve the requester's own permit.
-    transport_manager_approver = _has_transport_permission(
+    transport_manager_approver = _has_assigned_transport_permission(
         actor, "TRANSPORT_MANAGER_APPROVE"
     )
     if row.requester_user_id == actor.id and not transport_manager_approver:
@@ -286,19 +231,16 @@ def _can_process_movement(row: TransportPermit) -> bool:
         return True
 
     if row.approval_stage in {"MANAGER", "TRANSPORT"}:
-        # The direct manager is an information recipient only.  MANAGER is
-        # retained for legacy rows, but legacy requests are evaluated against
-        # the operational movement rules so they do not remain blocked.
-        configured_manager = _to_int(_get_setting("TRANSPORT_MANAGER_USER_ID"))
-        configured_director = _to_int(_get_setting("TRANSPORT_DIRECTOR_USER_ID"))
-        return actor.id == configured_manager or (
-            not configured_manager and actor.id == configured_director
-        ) or _has_transport_permission(actor, "TRANSPORT_MANAGER_APPROVE") or _has_transport_permission(actor, "TRANSPORT_UPDATE") or (
-            not _has_transport_manager() and _has_transport_permission(actor, "TRANSPORT_DIRECTOR_APPROVE")
-        ) or _has_transport_permission(actor, "TRANSPORT_APPROVE")
+        return any(
+            _has_assigned_transport_permission(actor, permission)
+            for permission in (
+                "TRANSPORT_MANAGER_APPROVE",
+                "TRANSPORT_DIRECTOR_APPROVE",
+                "TRANSPORT_APPROVE",
+            )
+        )
     if row.approval_stage == "ADMIN":
-        configured_admin = _to_int(_get_setting("TRANSPORT_ADMIN_USER_ID"))
-        return actor.id == configured_admin or _has_transport_permission(actor, "TRANSPORT_ADMIN_APPROVE") or _has_transport_permission(actor, "TRANSPORT_APPROVE")
+        return _has_assigned_transport_permission(actor, "TRANSPORT_APPROVE")
     return False
 
 
@@ -306,25 +248,13 @@ def _can_edit_movement(row: TransportPermit) -> bool:
     actor = _movement_actor()
     if row.status not in ("DRAFT", "SUBMITTED"):
         return False
-    configured_ids = {
-        _to_int(_get_setting("TRANSPORT_MANAGER_USER_ID")),
-        _to_int(_get_setting("TRANSPORT_DIRECTOR_USER_ID")),
-        _to_int(_get_setting("TRANSPORT_ADMIN_USER_ID")),
-    }
-    return row.requester_user_id == actor.id or actor.id in configured_ids or _has_transport_permission(actor, "TRANSPORT_UPDATE") or _has_transport_permission(actor, "TRANSPORT_APPROVE")
+    return row.requester_user_id == actor.id or _has_transport_permission(actor, "TRANSPORT_UPDATE") or _has_transport_permission(actor, "TRANSPORT_APPROVE")
 
 
 def _can_view_movement(row: TransportPermit) -> bool:
     actor = _movement_actor()
-    configured_ids = {
-        _to_int(_get_setting("TRANSPORT_MANAGER_USER_ID")),
-        _to_int(_get_setting("TRANSPORT_DIRECTOR_USER_ID")),
-        _to_int(_get_setting("TRANSPORT_ADMIN_USER_ID")),
-    }
     if (
-        actor.id in configured_ids
-        or actor.id in _movement_manager_ids(row)
-        or row.approver_user_id == actor.id
+        row.approver_user_id == actor.id
     ):
         return True
     return any(action.actor_user_id == actor.id for action in row.actions or [])
@@ -332,14 +262,8 @@ def _can_view_movement(row: TransportPermit) -> bool:
 
 def _can_read_movement_requests() -> bool:
     actor = _movement_actor()
-    configured_ids = {
-        _to_int(_get_setting("TRANSPORT_MANAGER_USER_ID")),
-        _to_int(_get_setting("TRANSPORT_DIRECTOR_USER_ID")),
-        _to_int(_get_setting("TRANSPORT_ADMIN_USER_ID")),
-    }
     return (
-        actor.id in configured_ids
-        or _has_transport_permission(actor, "TRANSPORT_READ")
+        _has_transport_permission(actor, "TRANSPORT_READ")
         or _has_transport_permission(actor, "TRANSPORT_APPROVE")
         or _has_transport_permission(actor, "TRANSPORT_MANAGER_APPROVE")
         or _has_transport_permission(actor, "TRANSPORT_DIRECTOR_APPROVE")
@@ -383,38 +307,95 @@ def _latest_movement_approval_by_current_user(row: TransportPermit):
 
 def _movement_recipient_ids(row: TransportPermit) -> list[int]:
     if row.approval_stage in {"MANAGER", "TRANSPORT"}:
-        # MANAGER is kept here only for old submitted rows.  New rows skip
-        # that stage and go straight to the operational movement team.
-        configured_manager = _to_int(_get_setting("TRANSPORT_MANAGER_USER_ID"))
-        configured_director = _to_int(_get_setting("TRANSPORT_DIRECTOR_USER_ID"))
-        if configured_manager:
-            return [configured_manager]
-        if configured_director:
-            return [configured_director]
-        manager_ids = _assigned_transport_approver_ids("TRANSPORT_MANAGER_APPROVE")
-        if manager_ids:
-            return manager_ids
-        legacy_manager_ids = _assigned_transport_approver_ids("TRANSPORT_UPDATE")
-        if legacy_manager_ids:
-            return legacy_manager_ids
-        return _assigned_transport_approver_ids("TRANSPORT_DIRECTOR_APPROVE")
-    elif row.approval_stage in {"ADMIN", "ADMIN_INFO"}:
-        configured_admin = _to_int(_get_setting("TRANSPORT_ADMIN_USER_ID"))
-        if configured_admin:
-            return [configured_admin]
+        return sorted({
+            user_id
+            for permission in (
+                "TRANSPORT_MANAGER_APPROVE",
+                "TRANSPORT_DIRECTOR_APPROVE",
+                "TRANSPORT_APPROVE",
+            )
+            for user_id in _assigned_transport_approver_ids(permission)
+        })
+    elif row.approval_stage == "ADMIN_INFO":
         return _assigned_transport_approver_ids("TRANSPORT_ADMIN_APPROVE")
+    elif row.approval_stage == "ADMIN":
+        return _assigned_transport_approver_ids("TRANSPORT_APPROVE")
     else:
         return []
 
 
-def _grant_transport_report_access(user_id: int | None) -> None:
-    if not user_id:
-        return
-    permission = UserPermission.query.filter_by(user_id=user_id, key="PORTAL_REPORTS_READ").first()
-    if permission:
-        permission.is_allowed = True
-    else:
-        db.session.add(UserPermission(user_id=user_id, key="PORTAL_REPORTS_READ", is_allowed=True))
+def clear_stale_transport_approval_tasks() -> int:
+    """Hide old transport task notices from users without the current grant."""
+    permits = {
+        row.id: row
+        for row in TransportPermit.query.filter(
+            or_(
+                TransportPermit.status == "SUBMITTED",
+                and_(
+                    TransportPermit.status == "APPROVED",
+                    TransportPermit.approval_stage == "ADMIN_INFO",
+                ),
+            )
+        ).all()
+    }
+    allowed_by_permit = {}
+    for permit_id, row in permits.items():
+        allowed = set(_movement_recipient_ids(row))
+        allowed.add(row.requester_user_id)
+        allowed_by_permit[permit_id] = allowed
+
+    notice_markers = ("بانتظار إجراءك لدى", "للاطلاع فقط", "تم اعتماد طلب الحركة")
+    hidden = 0
+    hidden_notification_ids = []
+    for notification in Notification.query.filter(
+        Notification.target_type == "TRANSPORT_PERMIT",
+        Notification.is_visible.is_(True),
+    ).all():
+        if not any(marker in (notification.message or "") for marker in notice_markers):
+            continue
+        permit_id = notification.target_id
+        allowed = allowed_by_permit.get(permit_id, set())
+        if notification.user_id not in allowed:
+            notification.is_visible = False
+            hidden += 1
+            hidden_notification_ids.append(notification.id)
+
+    if hidden_notification_ids:
+        NotificationEmailDelivery.query.filter(
+            NotificationEmailDelivery.notification_id.in_(hidden_notification_ids),
+            NotificationEmailDelivery.status == "PENDING",
+        ).update(
+            {
+                NotificationEmailDelivery.status: "CANCELLED",
+                NotificationEmailDelivery.next_attempt_at: None,
+                NotificationEmailDelivery.last_error: "Approval permission was removed.",
+            },
+            synchronize_session=False,
+        )
+
+    messages = Message.query.filter(
+        Message.is_system_generated.is_(True),
+        Message.subject.like("%طلب حركة #%"),
+    ).all()
+    message_permit_ids = {}
+    for message in messages:
+        if not any(marker in (message.body or "") for marker in notice_markers):
+            continue
+        match = re.search(r"طلب حركة #(\d+)", message.subject or message.body or "")
+        if match:
+            message_permit_ids[message.id] = int(match.group(1))
+
+    if message_permit_ids:
+        for recipient in MessageRecipient.query.filter(
+            MessageRecipient.message_id.in_(message_permit_ids),
+            MessageRecipient.is_deleted.is_(False),
+        ).all():
+            permit_id = message_permit_ids[recipient.message_id]
+            if recipient.recipient_user_id not in allowed_by_permit.get(permit_id, set()):
+                recipient.is_deleted = True
+                recipient.deleted_at = datetime.utcnow()
+                hidden += 1
+    return hidden
 
 
 def _license_expiry_window(today: date | None = None) -> tuple[str, str]:
@@ -596,27 +577,30 @@ def _save_transport_forms_letterhead(upload) -> tuple[Path, Path | None]:
     return saved_path, old_path
 
 
-@portal_bp.route("/admin/transport-approval-settings", methods=["GET", "POST"])
+@portal_bp.route("/admin/transport-approval-settings")
 @login_required
 @perm_required("PORTAL_ADMIN_PERMISSIONS_MANAGE")
 def transport_approval_settings():
-    if request.method == "POST":
-        _set_setting("TRANSPORT_MANAGER_USER_ID", request.form.get("transport_manager_user_id") or "")
-        _set_setting("TRANSPORT_DIRECTOR_USER_ID", request.form.get("transport_director_user_id") or "")
-        _set_setting("TRANSPORT_ADMIN_USER_ID", request.form.get("transport_admin_user_id") or "")
-        _grant_transport_report_access(_to_int(request.form.get("transport_manager_user_id") or ""))
-        _grant_transport_report_access(_to_int(request.form.get("transport_admin_user_id") or ""))
-        db.session.commit()
-        flash("تم حفظ مسؤولي اعتماد طلبات الحركة.", "success")
-        return redirect(url_for("portal.transport_approval_settings"))
-
-    users = User.query.order_by(User.name.asc(), User.email.asc()).all()
+    permission_keys = {
+        "manager": "TRANSPORT_MANAGER_APPROVE",
+        "alternate": "TRANSPORT_DIRECTOR_APPROVE",
+        "admin": "TRANSPORT_ADMIN_APPROVE",
+    }
+    user_ids_by_role = {
+        role: _assigned_transport_approver_ids(permission)
+        for role, permission in permission_keys.items()
+    }
+    all_user_ids = {user_id for user_ids in user_ids_by_role.values() for user_id in user_ids}
+    users_by_id = {
+        user.id: user
+        for user in User.query.filter(User.id.in_(all_user_ids)).all()
+    } if all_user_ids else {}
     return render_template(
         "portal/transport/approval_settings.html",
-        users=users,
-        transport_manager_user_id=_to_int(_get_setting("TRANSPORT_MANAGER_USER_ID")),
-        transport_director_user_id=_to_int(_get_setting("TRANSPORT_DIRECTOR_USER_ID")),
-        transport_admin_user_id=_to_int(_get_setting("TRANSPORT_ADMIN_USER_ID")),
+        approvers_by_role={
+            role: [users_by_id[user_id] for user_id in user_ids if user_id in users_by_id]
+            for role, user_ids in user_ids_by_role.items()
+        },
     )
 
 
@@ -941,25 +925,6 @@ def _send_movement_alert(
 def _notify_next_movement_stage(row: TransportPermit) -> None:
     stage_name = _MOVEMENT_STAGES.get(row.approval_stage, row.approval_stage)
     _send_movement_alert(row, _movement_recipient_ids(row), f"طلب الحركة #{row.id} بانتظار إجراءك لدى {stage_name}.")
-
-
-def _notify_direct_managers_for_review(row: TransportPermit, manager_ids: list[int]) -> None:
-    """Notify responsible managers that a movement request is view-only."""
-    if not manager_ids:
-        return
-    from services.notification_email import TRANSPORT_MOVEMENT_EMAIL_MODE
-
-    _send_movement_alert(
-        row,
-        manager_ids,
-        (
-            f"تم إرسال طلب الحركة #{row.id} إليك للاطلاع فقط. "
-            "لا يتطلب منك اعتماد الطلب أو رفضه."
-        ),
-        subject=f"إشعار طلب حركة #{row.id} للاطلاع",
-        notification_type="TRANSPORT_MOVEMENT_INFO",
-        email_delivery_mode=TRANSPORT_MOVEMENT_EMAIL_MODE,
-    )
 
 
 # -------------------------
@@ -1501,16 +1466,6 @@ def transport_permit_new():
             flash("حدد منطقة الانطلاق والوصول.", "danger")
             return redirect(url_for("portal.transport_permit_new"))
 
-        employee = EmployeeFile.query.get(current_user.id)
-        responsible_managers = resolve_responsible_managers(current_user.id)
-        manager_ids = [
-            int(manager.id)
-            for manager in responsible_managers
-            if manager and int(manager.id) != int(current_user.id)
-        ]
-        manager_id = manager_ids[0] if manager_ids else None
-        # The direct manager is informed for visibility only.  Approval starts
-        # with the operational movement and transport team.
         stage = "TRANSPORT"
 
         row = TransportPermit(
@@ -1526,27 +1481,20 @@ def transport_permit_new():
             note=note,
             status="SUBMITTED",
             approval_stage=stage,
-            manager_user_id=manager_id,
-            manager_user_ids=json.dumps(manager_ids, separators=(",", ":")) if manager_ids else None,
             submitted_at=datetime.utcnow(),
         )
         db.session.add(row)
         db.session.flush()
+        if not _movement_recipient_ids(row):
+            db.session.rollback()
+            flash("لا توجد صلاحية اعتماد مفعّلة لاستلام طلبات الحركة.", "danger")
+            return redirect(url_for("portal.transport_permit_new"))
         _record_movement_action(row, "SUBMITTED", "تم إرسال طلب الحركة.")
-        _notify_direct_managers_for_review(row, manager_ids)
         _notify_next_movement_stage(row)
         _audit("TRANSPORT_PERMIT_CREATE", f"طلب إذن حركة: #{row.id}", target_type="TRANSPORT_PERMIT", target_id=row.id)
         db.session.commit()
 
-        flash(
-            "تم إرسال طلب الحركة إلى مسؤول الحركة والنقل"
-            + (
-                "، وتم إرسال تنبيه للمدير المباشر للاطلاع فقط عبر النظام والبريد."
-                if manager_ids
-                else "."
-            ),
-            "success",
-        )
+        flash("تم إرسال طلب الحركة إلى أصحاب صلاحيات الاعتماد في النظام.", "success")
         return redirect(url_for("portal.transport_permits"))
 
     return render_template(
@@ -1566,12 +1514,7 @@ def transport_permit_view(permit_id: int):
     if row.requester_user_id != actor.id and not can_manage and not _can_process_movement(row) and not _can_edit_movement(row) and not _can_view_movement(row):
         abort(403)
     can_approve = _can_process_movement(row)
-    is_manager_observer = (
-        row.status == "SUBMITTED"
-        and actor.id in _movement_manager_ids(row)
-        and not can_approve
-    )
-    is_transport_manager_approver = _has_transport_permission(actor, "TRANSPORT_MANAGER_APPROVE")
+    is_transport_manager_approver = _has_assigned_transport_permission(actor, "TRANSPORT_MANAGER_APPROVE")
     requires_transport_assignment = can_approve and (
         row.approval_stage in {"MANAGER", "TRANSPORT"} or is_transport_manager_approver
     )
@@ -1596,7 +1539,6 @@ def transport_permit_view(permit_id: int):
         stage_labels=_MOVEMENT_STAGES,
         current_user_approval=current_user_approval,
         requires_transport_assignment=requires_transport_assignment,
-        is_manager_observer=is_manager_observer,
     )
 
 
@@ -1606,7 +1548,7 @@ def transport_permit_action(permit_id: int):
     row = TransportPermit.query.get_or_404(permit_id)
     if not _can_process_movement(row):
         abort(403)
-    is_transport_manager_approver = _has_transport_permission(
+    is_transport_manager_approver = _has_assigned_transport_permission(
         _movement_actor(), "TRANSPORT_MANAGER_APPROVE"
     )
     requires_transport_assignment = row.approval_stage in {"MANAGER", "TRANSPORT"} or is_transport_manager_approver
@@ -1667,7 +1609,7 @@ def transport_permit_approve(permit_id: int):
     decision_note = (request.form.get("decision_note") or "").strip() or None
     approved_stage = row.approval_stage
     actor = _movement_actor()
-    transport_manager_finalizes = _has_transport_permission(actor, "TRANSPORT_MANAGER_APPROVE")
+    transport_manager_finalizes = _has_assigned_transport_permission(actor, "TRANSPORT_MANAGER_APPROVE")
     requires_transport_assignment = row.approval_stage in {"MANAGER", "TRANSPORT"} or transport_manager_finalizes
 
     # A holder of the explicit "مسؤول الحركة والنقل" permission is the
