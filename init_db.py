@@ -710,6 +710,14 @@ def init_database():
                         role=role_code,
                         permission="HR_LEAVE_APPROVED_DELETE",
                     ))
+                if not RolePermission.query.filter_by(
+                    role=role_code,
+                    permission="HR_ATTENDANCE_DELAY_JUSTIFICATION_DELETE",
+                ).first():
+                    db.session.add(RolePermission(
+                        role=role_code,
+                        permission="HR_ATTENDANCE_DELAY_JUSTIFICATION_DELETE",
+                    ))
 
             if not RolePermission.query.filter_by(
                 role="SUPER_ADMIN",

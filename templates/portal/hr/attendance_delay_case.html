@@ -8,6 +8,12 @@
     <div class="text-muted">مسار محمي للمشاركين المخولين، ومحادثته مرتبطة بهذه المعاملة.</div>
   </div>
   <div class="d-flex gap-2">
+    {% if can_delete_justification %}
+    <form method="post" action="{{ url_for('portal.hr_attendance_delay_justification_delete', case_id=case.id) }}" onsubmit="return confirm('هل تريد حذف تبرير التأخير ومعاملته ومرفقاته؟');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-outline-danger" type="submit"><i class="bi bi-trash3"></i> حذف التبرير</button>
+    </form>
+    {% endif %}
     {% if can_chat %}
     <form method="post" action="{{ url_for('chats.open_workflow_chat', request_id=request_row.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

@@ -124,6 +124,12 @@
             {{ responders|unique|join('، ') or '—' }}
           </td>
           <td class="text-nowrap">
+            {% if can_delete_justification %}
+            <form method="post" class="d-inline" action="{{ url_for('portal.hr_attendance_delay_justification_delete', case_id=row.case_id) }}" onsubmit="return confirm('هل تريد حذف تبرير التأخير ومعاملته ومرفقاته؟');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-sm btn-outline-danger" type="submit"><i class="bi bi-trash3"></i> حذف التبرير</button>
+            </form>
+            {% endif %}
             <a class="btn btn-sm btn-outline-primary" href="{{ url_for('portal.hr_attendance_delay_case', case_id=row.case_id) }}">
               <i class="bi bi-box-arrow-up-left"></i> فتح الإشعار
             </a>

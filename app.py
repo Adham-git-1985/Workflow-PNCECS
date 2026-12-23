@@ -2349,6 +2349,32 @@ def _ensure_runtime_schema():
                 except Exception:
                     pass
 
+            # Attendance-delay justification deletion is a dedicated
+            # capability, granted by default only to system administrators.
+            try:
+                from sqlalchemy import func
+                from models import RolePermission
+
+                perm = "HR_ATTENDANCE_DELAY_JUSTIFICATION_DELETE"
+                changed = 0
+                for role_code in ("ADMIN", "SUPER_ADMIN"):
+                    exists = (
+                        RolePermission.query
+                        .filter(func.lower(RolePermission.role) == role_code.lower())
+                        .filter(RolePermission.permission == perm)
+                        .first()
+                    )
+                    if not exists:
+                        db.session.add(RolePermission(role=role_code, permission=perm))
+                        changed += 1
+                if changed:
+                    db.session.commit()
+            except Exception:
+                try:
+                    db.session.rollback()
+                except Exception:
+                    pass
+
             try:
                 from sqlalchemy import func
                 from models import RolePermission

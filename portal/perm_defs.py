@@ -172,6 +172,12 @@ PERMS: Dict[str, List[PermDef]] = {
         ),
         PermDef("HR_ATTENDANCE_READ", "عرض الدوام", "عرض دفعات/أحداث الدوام وتقاريرها.", module="HR_ATTENDANCE"),
         PermDef(
+            "HR_ATTENDANCE_DELAY_JUSTIFICATION_DELETE",
+            "حذف تبريرات التأخير",
+            "حذف معاملة تبرير التأخير ومرفقاتها المرتبطة.",
+            module="HR_ATTENDANCE",
+        ),
+        PermDef(
             "HR_ATTENDANCE_DELAY_ADMIN_ACTION",
             "اتخاذ إجراء إشعارات تأخير الدوام",
             "صلاحية فردية لمشاهدة إشعارات تأخير الدوام المحالة واتخاذ الإجراء الإداري عليها، بما في ذلك التوجيهات الصادرة سابقًا.",

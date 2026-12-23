@@ -250,13 +250,17 @@ from models import (
     HRAttendanceEmailReportDelivery,
     SystemSetting,
     ArchivedFile,
+    Approval,
+    ChatConversation,
     RequestAttachment,
+    RequestEscalation,
     WorkflowRequest,
     WorkflowRequestView,
     UserCalendarEvent,
     WorkflowInstance,
     WorkflowInstanceStep,
     WorkflowStepTask,
+    WorkflowTaskEmailDelivery,
     WorkflowTemplate,
     WorkflowTemplateStep,
     RequestType,
@@ -296,6 +300,7 @@ from models import (
     Role,
     RolePermission,
     Notification,
+    NotificationEmailDelivery,
     Message,
     MessageRecipient,
     HRSSWorkflowDefinition,
@@ -561,6 +566,7 @@ HR_ATTENDANCE_DEDUCTIONS_MANAGE = "HR_ATTENDANCE_DEDUCTIONS_MANAGE"
 # take over an already directed delay notice without changing the Secretary
 # General's historical assignment record.
 HR_ATTENDANCE_DELAY_ADMIN_ACTION = "HR_ATTENDANCE_DELAY_ADMIN_ACTION"
+HR_ATTENDANCE_DELAY_JUSTIFICATION_DELETE = "HR_ATTENDANCE_DELAY_JUSTIFICATION_DELETE"
 
 
 # Backward-compat variable names (some decorators use the full names)
@@ -14024,6 +14030,254 @@ def _attendance_delay_case_audit(
     )
 
 
+def _attendance_delay_request_has_external_links(request_id: int, case_id: int) -> bool:
+    """Fail closed if another feature also owns the workflow request."""
+    managed_tables = {
+        "workflow_request_attachments",
+        "workflow_request_views",
+        "workflow_instances",
+        "workflow_instance_steps",
+        "workflow_step_tasks",
+        "workflow_task_email_deliveries",
+        "approval",
+        "audit_log",
+        "request_escalation",
+        "user_calendar_events",
+        "chat_conversation",
+    }
+    try:
+        for table in db.metadata.tables.values():
+            for column in table.columns:
+                if not any(
+                    foreign_key.target_fullname == "workflow_request.id"
+                    for foreign_key in column.foreign_keys
+                ):
+                    continue
+                if table.name in managed_tables:
+                    continue
+                query = db.session.query(func.count()).select_from(table).filter(
+                    column == int(request_id)
+                )
+                if table.name == "workflow_request":
+                    query = query.filter(table.c.id != int(request_id))
+                elif table.name == "hr_attendance_delay_request":
+                    query = query.filter(table.c.id != int(case_id))
+                if query.scalar():
+                    return True
+    except Exception:
+        current_app.logger.exception(
+            "Unable to verify external references for attendance delay request %s",
+            request_id,
+        )
+        return True
+    return False
+
+
+def _attendance_delay_archive_file_has_other_references(
+    archived_file_id: int,
+    *,
+    request_id: int,
+    case_id: int,
+) -> bool:
+    """Keep an archive item active if another record still points to it."""
+    try:
+        for table in db.metadata.tables.values():
+            for column in table.columns:
+                if not any(
+                    foreign_key.target_fullname == "archived_file.id"
+                    for foreign_key in column.foreign_keys
+                ):
+                    continue
+                query = db.session.query(func.count()).select_from(table).filter(
+                    column == int(archived_file_id)
+                )
+                if table.name == "workflow_request_attachments":
+                    query = query.filter(table.c.request_id != int(request_id))
+                elif table.name == "hr_attendance_delay_request":
+                    query = query.filter(table.c.id != int(case_id))
+                if query.scalar():
+                    return True
+    except Exception:
+        current_app.logger.exception(
+            "Unable to verify other references for archived file %s",
+            archived_file_id,
+        )
+        return True
+    return False
+
+
+@portal_bp.route('/hr/attendance/delay/<int:case_id>/delete', methods=['POST'])
+@login_required
+@_perm(HR_ATTENDANCE_DELAY_JUSTIFICATION_DELETE)
+def hr_attendance_delay_justification_delete(case_id):
+    """Delete a delay-justification record and its dedicated workflow data."""
+    delay_case = HRAttendanceDelayRequest.query.get_or_404(case_id)
+    workflow_request = db.session.get(WorkflowRequest, delay_case.workflow_request_id)
+    if not workflow_request:
+        abort(404)
+
+    request_id = int(workflow_request.id)
+    case_id = int(delay_case.id)
+    if _attendance_delay_request_has_external_links(request_id, case_id):
+        flash(
+            "لا يمكن حذف التبرير لارتباط طلبه بسجلات أخرى. راجع مسؤول النظام.",
+            "danger",
+        )
+        return redirect(url_for('portal.hr_report_attendance_delay_workflow'))
+
+    archived_file_ids = {
+        int(value)
+        for value in (
+            delay_case.notice_archived_file_id,
+            delay_case.blank_justification_archived_file_id,
+            delay_case.completed_justification_archived_file_id,
+        )
+        if value
+    }
+    archived_file_ids.update(
+        int(archived_file_id)
+        for (archived_file_id,) in db.session.query(RequestAttachment.archived_file_id)
+        .filter(RequestAttachment.request_id == request_id)
+        .all()
+        if archived_file_id
+    )
+
+    try:
+        notification_query = Notification.query.filter(
+            or_(
+                and_(
+                    Notification.target_type == "HRAttendanceDelayRequest",
+                    Notification.target_id == case_id,
+                ),
+                and_(
+                    Notification.target_type == "WorkflowRequest",
+                    Notification.target_id == request_id,
+                ),
+            )
+        )
+        notification_ids = [
+            int(notification_id)
+            for (notification_id,) in notification_query.with_entities(Notification.id).all()
+            if notification_id
+        ]
+        if notification_ids:
+            NotificationEmailDelivery.query.filter(
+                NotificationEmailDelivery.notification_id.in_(notification_ids)
+            ).delete(synchronize_session=False)
+            notification_query.delete(synchronize_session=False)
+
+        # Preserve audit entries, but detach them from the workflow request so
+        # its foreign key can be removed. The final delete event is recorded
+        # below against the delay-case identifier.
+        AuditLog.query.filter(AuditLog.request_id == request_id).update(
+            {
+                AuditLog.request_id: None,
+                AuditLog.target_type: "HRAttendanceDelayRequest",
+                AuditLog.target_id: case_id,
+            },
+            synchronize_session=False,
+        )
+        UserCalendarEvent.query.filter(
+            UserCalendarEvent.workflow_request_id == request_id,
+        ).update(
+            {
+                UserCalendarEvent.workflow_request_id: None,
+                UserCalendarEvent.workflow_step_order: None,
+            },
+            synchronize_session=False,
+        )
+        # Keep private conversation history while detaching it from the
+        # deleted workflow request.
+        ChatConversation.query.filter(
+            ChatConversation.workflow_request_id == request_id,
+        ).update(
+            {ChatConversation.workflow_request_id: None},
+            synchronize_session=False,
+        )
+
+        WorkflowTaskEmailDelivery.query.filter_by(request_id=request_id).delete(
+            synchronize_session=False
+        )
+        WorkflowStepTask.query.filter_by(request_id=request_id).delete(
+            synchronize_session=False
+        )
+        Approval.query.filter_by(request_id=request_id).delete(synchronize_session=False)
+        RequestEscalation.query.filter_by(request_id=request_id).delete(
+            synchronize_session=False
+        )
+        WorkflowRequestView.query.filter_by(request_id=request_id).delete(
+            synchronize_session=False
+        )
+        RequestAttachment.query.filter_by(request_id=request_id).delete(
+            synchronize_session=False
+        )
+
+        instance = WorkflowInstance.query.filter_by(request_id=request_id).first()
+        if instance:
+            WorkflowTaskEmailDelivery.query.filter_by(instance_id=instance.id).delete(
+                synchronize_session=False
+            )
+            WorkflowStepTask.query.filter_by(instance_id=instance.id).delete(
+                synchronize_session=False
+            )
+            WorkflowInstanceStep.query.filter_by(instance_id=instance.id).delete(
+                synchronize_session=False
+            )
+            db.session.delete(instance)
+
+        HRDisciplinaryCase.query.filter_by(
+            attendance_delay_case_id=case_id,
+        ).update(
+            {HRDisciplinaryCase.attendance_delay_case_id: None},
+            synchronize_session=False,
+        )
+
+        db.session.delete(delay_case)
+        db.session.delete(workflow_request)
+        db.session.flush()
+
+        for archived_file_id in sorted(archived_file_ids):
+            if _attendance_delay_archive_file_has_other_references(
+                archived_file_id,
+                request_id=request_id,
+                case_id=case_id,
+            ):
+                continue
+            archived = db.session.get(ArchivedFile, archived_file_id)
+            if archived and not archived.is_deleted:
+                archived.is_deleted = True
+                archived.deleted_at = datetime.utcnow()
+                archived.deleted_by = int(current_user.id)
+
+        db.session.add(
+            AuditLog(
+                request_id=None,
+                user_id=current_user.id,
+                action=HR_ATTENDANCE_DELAY_JUSTIFICATION_DELETE,
+                target_type="HRAttendanceDelayRequest",
+                target_id=case_id,
+                note=(
+                    f"Deleted delay justification #{case_id}; "
+                    f"workflow_request_id={request_id}; "
+                    f"employee_id={delay_case.employee_id}; day={delay_case.delay_day}"
+                ),
+                created_at=datetime.utcnow(),
+            )
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception(
+            "Failed to delete attendance delay justification %s",
+            case_id,
+        )
+        flash("تعذّر حذف تبرير التأخير.", "danger")
+        return redirect(url_for('portal.hr_report_attendance_delay_workflow'))
+
+    flash("تم حذف تبرير التأخير ومرفقاته.", "success")
+    return redirect(url_for('portal.hr_report_attendance_delay_workflow'))
+
+
 @portal_bp.route('/hr/attendance/delay/<int:case_id>/attachments/<int:file_id>/download')
 @login_required
 def hr_attendance_delay_attachment_download(case_id, file_id):
@@ -14165,6 +14419,9 @@ def hr_attendance_delay_case(case_id):
         can_manage_quick_endorsements=can_manage_quick_endorsements,
         chat_enabled=chat_enabled,
         can_chat=can_chat,
+        can_delete_justification=current_user.has_perm(
+            HR_ATTENDANCE_DELAY_JUSTIFICATION_DELETE
+        ),
         secretary_ids=attendance_delay_secretary_user_ids(),
         admin_finance_users=attendance_delay_admin_finance_users(),
         can_employee=(
@@ -14202,6 +14459,9 @@ def hr_report_attendance_delay_workflow():
         selected_status=(request.args.get("status") or "").strip().upper(),
         selected_response_state=(request.args.get("response_state") or "").strip().upper(),
         report_title=ATTENDANCE_DELAY_REPORT_TITLE,
+        can_delete_justification=current_user.has_perm(
+            HR_ATTENDANCE_DELAY_JUSTIFICATION_DELETE
+        ),
     )
 
 
