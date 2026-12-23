@@ -26068,6 +26068,7 @@ def _attendance_schedule_super_admin_publish(
     *,
     manager: User | None = None,
     general_director: User | None = None,
+    change_scope: str = ATTENDANCE_SCHEDULE_DEFAULT_CHANGE_SCOPE,
     now: datetime | None = None,
 ) -> HRAttendanceSchedulePlan:
     """Apply the posted recurring pattern directly for one employee.
@@ -26092,7 +26093,6 @@ def _attendance_schedule_super_admin_publish(
     if latest and latest.status in ATTENDANCE_SCHEDULE_PUBLISHED_STATUSES:
         plan = _attendance_schedule_fork_plan(latest, actor_id, "SUPER_ADMIN")
         plan.request_type = "BASELINE"
-        plan.change_scope = ATTENDANCE_SCHEDULE_DEFAULT_CHANGE_SCOPE
         plan.employee_note = None
         plan.manager_note = None
     elif open_change_request:
@@ -26113,6 +26113,8 @@ def _attendance_schedule_super_admin_publish(
             source_plan=published,
         )
 
+    if (getattr(plan, "request_type", None) or "BASELINE").upper() != "CHANGE_REQUEST":
+        plan.change_scope = _attendance_schedule_scope_value(change_scope)
     plan.manager_user_id = manager.id if manager else None
     plan.general_director_user_id = general_director.id if general_director else None
     _attendance_schedule_apply_form(plan, period_start, actor_id, "SUPER_ADMIN")
@@ -26355,12 +26357,12 @@ def hr_work_schedule():
     target_is_visible_report = int(target_user.id) in report_ids
     if is_super_admin:
         editor_mode = "SUPER_ADMIN"
+    elif int(target_user.id) == int(current_user.id) and is_hr_manager:
+        # HR administrators can manage their own schedule from this page too.
+        editor_mode = "HR"
     elif int(target_user.id) == int(current_user.id):
-        # An employee must keep the self-service schedule workflow even when
-        # they also have Administrative Affairs/HR permissions.  Otherwise
-        # the HR editor hides the weekly/permanent change scope and the
-        # employee note, and the employee cannot submit a request for their
-        # own schedule.
+        # Employees view their schedule here; schedule change requests use the
+        # separate workflow request form.
         editor_mode = "EMPLOYEE"
     elif review_stage == "MANAGER":
         editor_mode = "MANAGER"
@@ -26469,21 +26471,8 @@ def hr_work_schedule():
         is_change_request
         and plan.status in _ATTENDANCE_SCHEDULE_CANCELABLE_CHANGE_REQUEST_STATUSES
     )
-    employee_schedule_change_allowed = _attendance_schedule_employee_can_request(target_user)
-    employee_can_request = (
-        editor_mode == "EMPLOYEE"
-        and employee_schedule_change_allowed
-        and (
-            not plan
-            or plan.status in (ATTENDANCE_SCHEDULE_PUBLISHED_STATUSES | {"REJECTED", "CANCELLED"})
-            or (is_change_request and plan.status == "DRAFT")
-        )
-    )
-    employee_can_cancel = bool(
-        editor_mode == "EMPLOYEE"
-        and employee_schedule_change_allowed
-        and employee_change_request_is_open
-    )
+    # This page is for direct HR/super-admin editing. Employees use the
+    # workflow request path for schedule changes.
     active_plan_for_view = (
         plan
         if plan and (
@@ -26495,7 +26484,6 @@ def hr_work_schedule():
     can_edit_days = bool(
         is_super_admin
         or editor_mode == "HR"
-        or (editor_mode == "EMPLOYEE" and employee_can_request)
     )
     can_take_action = editor_mode in {
         "SUPER_ADMIN",
@@ -26522,11 +26510,8 @@ def hr_work_schedule():
         change_scope_meta=_ATTENDANCE_SCHEDULE_CHANGE_SCOPE_META,
         day_meta=_ATTENDANCE_SCHEDULE_DAY_META,
         editor_mode=editor_mode,
-        can_edit=can_take_action or employee_can_request or employee_can_cancel,
+        can_edit=can_take_action,
         can_edit_days=can_edit_days,
-        employee_can_request=employee_can_request,
-        employee_can_cancel=employee_can_cancel,
-        employee_schedule_change_allowed=employee_schedule_change_allowed,
         employee_change_request_is_open=employee_change_request_is_open,
         active_plan_for_view=active_plan_for_view,
         is_hr_manager=is_hr_manager,
@@ -26605,7 +26590,6 @@ def _attendance_schedule_update_weekly_workflow():
     visible_report_ids = {int(user.id) for user in visible_reports}
     is_super_admin = _attendance_schedule_is_super_admin()
     is_hr_manager = _attendance_schedule_is_hr_manager()
-    employee_schedule_change_allowed = _attendance_schedule_employee_can_request(target_user)
     can_edit_past_days = _attendance_schedule_can_edit_past_days()
     is_final_approver = _attendance_schedule_is_final_approver()
     is_general_director = _attendance_schedule_is_general_director()
@@ -26613,16 +26597,11 @@ def _attendance_schedule_update_weekly_workflow():
     if is_super_admin:
         editor_mode = "SUPER_ADMIN"
         allowed_actions = {"super_publish", "hr_publish", "final_approve", "final_reject"}
+    elif int(target_user.id) == int(current_user.id) and is_hr_manager:
+        editor_mode = "HR"
+        allowed_actions = {"hr_save", "hr_publish"}
     elif int(target_user.id) == int(current_user.id):
-        # Keep self-service requests separate from the HR administration mode.
-        # This is important for users such as Administrative Affairs staff
-        # who are also regular employees of the organization.
-        editor_mode = "EMPLOYEE"
-        allowed_actions = (
-            {"request_change", "cancel_change"}
-            if employee_schedule_change_allowed
-            else set()
-        )
+        abort(403)
     elif review_stage == "MANAGER":
         editor_mode = "MANAGER"
         allowed_actions = {"manager_approve", "manager_reject"}
@@ -26647,6 +26626,14 @@ def _attendance_schedule_update_weekly_workflow():
     action = (request.form.get("action") or "").strip()
     if action not in allowed_actions:
         abort(403)
+    requested_change_scope = ATTENDANCE_SCHEDULE_DEFAULT_CHANGE_SCOPE
+    if action in {"super_publish", "hr_save", "hr_publish"}:
+        try:
+            requested_change_scope = _attendance_schedule_scope_value(
+                request.form.get("change_scope")
+            )
+        except ValueError:
+            abort(400)
 
     posted_plan_id = (request.form.get("plan_id") or "").strip()
     if posted_plan_id and latest and int(posted_plan_id) != int(latest.id):
@@ -26677,125 +26664,6 @@ def _attendance_schedule_update_weekly_workflow():
                     f"{dates_text}. يقتصر ذلك على الأدمن والسوبر أدمن."
                 )
 
-        if editor_mode == "EMPLOYEE":
-            latest_is_change_request = bool(
-                latest
-                and (getattr(latest, "request_type", None) or "").upper()
-                == "CHANGE_REQUEST"
-            )
-            if action == "cancel_change":
-                if not (
-                    latest_is_change_request
-                    and latest.status in _ATTENDANCE_SCHEDULE_CANCELABLE_CHANGE_REQUEST_STATUSES
-                ):
-                    raise ValueError("لا يوجد طلب تغيير مفتوح يمكن إلغاؤه.")
-                plan = latest
-                plan.status = "CANCELLED"
-                plan.updated_at = now
-                plan.updated_by_id = current_user.id
-                notify_attendance_schedule_stakeholders(
-                    target_user,
-                    f"ألغى الموظف {target_user.full_name} طلب تغيير جدول الدوام.",
-                    level="WARNING",
-                    link_url=notification_link,
-                    manager=manager,
-                    include_general_director=True,
-                    include_hr=True,
-                )
-                _portal_audit(
-                    "HR_ATTENDANCE_SCHEDULE_CHANGE_REQUEST_CANCEL",
-                    f"user_id={target_user.id}; period={period_start_text}; version={plan.version_no}",
-                    target_type="HR_ATTENDANCE_SCHEDULE_PLAN",
-                    target_id=plan.id,
-                )
-                db.session.commit()
-                flash("تم إلغاء طلب تغيير جدول الدوام. لم يتغير جدول الدوام الفعّال.", "success")
-                return redirect(url_for("portal.hr_work_schedule", start=period_start_text))
-
-            if (
-                latest_is_change_request
-                and latest.status in _ATTENDANCE_SCHEDULE_CANCELABLE_CHANGE_REQUEST_STATUSES
-                and latest.status != "DRAFT"
-            ):
-                raise ValueError(
-                    "يوجد طلب تغيير قيد الاعتماد لهذه الفترة. يمكنك إلغاؤه ثم إنشاء طلب جديد."
-                )
-
-            note = (request.form.get("employee_note") or "").strip()
-            if not note:
-                raise ValueError("يرجى توضيح التغيير المطلوب في طلب تغيير جدول الدوام.")
-            change_scope = _attendance_schedule_scope_value(
-                request.form.get("change_scope")
-            )
-            if latest_is_change_request and latest.status == "DRAFT":
-                plan = latest
-            else:
-                published = _attendance_schedule_effective_plan(
-                    target_user.id,
-                    period_start_text,
-                    final_only=True,
-                )
-                plan = _attendance_schedule_create_plan(
-                    target_user,
-                    period_start,
-                    int(current_user.id),
-                    request_type="CHANGE_REQUEST",
-                    change_scope=change_scope,
-                    source_plan=published,
-                )
-            plan.request_type = "CHANGE_REQUEST"
-            plan.change_scope = change_scope
-            plan.employee_note = note[:4000]
-            plan.manager_user_id = manager.id if manager else None
-            plan.general_director_user_id = general_director.id if general_director else None
-            changed = _attendance_schedule_apply_form(
-                plan,
-                period_start,
-                int(current_user.id),
-                "EMPLOYEE",
-            )
-            if not changed:
-                raise ValueError(
-                    "يرجى تعديل يوم واحد أو وقت دوام واحد على الأقل داخل الطلب المقترح."
-                )
-            if not manager:
-                plan.status = "DRAFT"
-                db.session.commit()
-                flash("تم حفظ الطلب، لكن لا يوجد مدير مباشر محدد للموظف.", "warning")
-                return redirect(url_for("portal.hr_work_schedule", start=period_start_text))
-            plan.status = "SUBMITTED"
-            plan.submitted_at = now
-            plan.manager_approved_at = None
-            plan.manager_approved_by_id = None
-            plan.general_director_approved_at = None
-            plan.general_director_approved_by_id = None
-            plan.final_approved_at = None
-            plan.final_approved_by_id = None
-            plan.updated_at = now
-            plan.updated_by_id = current_user.id
-            notify_attendance_schedule_stakeholders(
-                target_user,
-                f"تم تقديم طلب تغيير جدول دوام {target_user.full_name}، وهو بانتظار اعتماد المدير ثم المدير العام والأمين العام.",
-                level="INFO",
-                link_url=notification_link,
-                manager=manager,
-                include_general_director=True,
-                include_hr=True,
-            )
-            _portal_audit(
-                "HR_ATTENDANCE_SCHEDULE_CHANGE_REQUEST",
-                f"user_id={target_user.id}; period={period_start_text}; version={plan.version_no}",
-                target_type="HR_ATTENDANCE_SCHEDULE_PLAN",
-                target_id=plan.id,
-            )
-            db.session.commit()
-            flash(
-                "تم إنشاء طلب تغيير جدول الدوام وإرساله للاعتماد. "
-                "التغيير غير نافذ ولن يؤثر في جدولك قبل اعتماد الأمين العام.",
-                "success",
-            )
-            return redirect(url_for("portal.hr_work_schedule", start=period_start_text))
-
         if editor_mode == "SUPER_ADMIN" and action in {"super_publish", "hr_publish"}:
             plan = _attendance_schedule_super_admin_publish(
                 target_user,
@@ -26803,6 +26671,7 @@ def _attendance_schedule_update_weekly_workflow():
                 int(current_user.id),
                 manager=manager,
                 general_director=general_director,
+                change_scope=requested_change_scope,
                 now=now,
             )
             notify_attendance_schedule_stakeholders(
@@ -26859,6 +26728,8 @@ def _attendance_schedule_update_weekly_workflow():
                 plan.manager_user_id = manager.id
             if general_director:
                 plan.general_director_user_id = general_director.id
+            if (getattr(plan, "request_type", None) or "BASELINE").upper() != "CHANGE_REQUEST":
+                plan.change_scope = requested_change_scope
             changed = _attendance_schedule_apply_form(
                 plan,
                 period_start,
@@ -27086,6 +26957,10 @@ def hr_work_schedule_super_admin_publish_batch():
 
     period_start = _parse_yyyy_mm_dd(request.form.get("period_start")) or _attendance_schedule_today()
     period_start_text = period_start.isoformat()
+    try:
+        change_scope = _attendance_schedule_scope_value(request.form.get("change_scope"))
+    except ValueError:
+        abort(400)
     raw_user_ids = request.form.getlist("target_user_ids")
     selected_user_ids = []
     seen_user_ids = set()
@@ -27133,6 +27008,7 @@ def hr_work_schedule_super_admin_publish_batch():
                 int(current_user.id),
                 manager=manager,
                 general_director=general_director,
+                change_scope=change_scope,
                 now=now,
             )
             published.append((target_user, plan, manager))

@@ -147,12 +147,9 @@
 {% elif editor_mode == 'HR' %}
   {% set ws_task_title = 'أدخل ساعات الدوام ثم احفظ أو انشر الجدول.' %}
   {% set ws_task_text = 'يبقى الجدول السابق نافذًا حتى نشر التغيير.' %}
-{% elif editor_mode == 'EMPLOYEE' and employee_can_request %}
-  {% set ws_task_title = 'عدّل ما تريد تغييره ثم أرسل الطلب.' %}
-  {% set ws_task_text = 'اكتب سببًا مختصرًا؛ يبقى جدولك الحالي نافذًا حتى الاعتماد النهائي.' %}
-{% elif editor_mode == 'EMPLOYEE' and employee_can_cancel %}
-  {% set ws_task_title = 'طلبك قيد الاعتماد.' %}
-  {% set ws_task_text = 'يمكنك إلغاء الطلب ما دام لم يُعتمد نهائيًا.' %}
+{% elif editor_mode == 'EMPLOYEE' %}
+  {% set ws_task_title = 'اعرض جدولك من هنا.' %}
+  {% set ws_task_text = 'لتقديم تعديل جدول الدوام، استخدم مسار تعديل الدوام في الطلبات.' %}
 {% elif editor_mode in ['MANAGER', 'GENERAL_DIRECTOR', 'SECRETARY_GENERAL'] and plan %}
   {% set ws_task_title = 'راجع التغيير ثم اختر اعتماد أو رفض.' %}
   {% set ws_task_text = 'التغيير لا يصبح نافذًا قبل اكتمال الاعتماد النهائي.' %}
@@ -192,8 +189,8 @@
 
   {% if plan_is_change_request and plan.status not in ['FINAL_APPROVED', 'REJECTED', 'CANCELLED'] and editor_mode != 'EMPLOYEE' %}
   <div class="ws-notice ws-notice--warning mb-3"><i class="bi bi-exclamation-triangle"></i><div><strong>طلب تغيير غير نافذ.</strong><span>يبقى آخر جدول معتمد ساريًا حتى الاعتماد النهائي.</span></div></div>
-  {% elif editor_mode == 'EMPLOYEE' and not employee_schedule_change_allowed %}
-  <div class="ws-notice ws-notice--info mb-3"><i class="bi bi-info-circle"></i><div><strong>العرض فقط.</strong><span>لا تملك صلاحية طلب تغيير جدول الدوام.</span></div></div>
+  {% elif editor_mode == 'EMPLOYEE' %}
+  <div class="ws-notice ws-notice--info mb-3"><i class="bi bi-info-circle"></i><div><strong>العرض فقط.</strong><span>تقديم طلب تعديل جدول الدوام يتم من مسار الطلبات.</span> <a class="fw-bold" href="{{ url_for('workflow.new_request') }}">فتح مسار تعديل الدوام</a></div></div>
   {% endif %}
 
   <details class="ws-panel ws-secondary mb-3">
@@ -232,9 +229,9 @@
       <input type="hidden" name="period_start" value="{{ period_start.isoformat() }}">
       {% if plan %}<input type="hidden" name="plan_id" value="{{ plan.id }}">{% endif %}
 
-      {% if can_edit_days %}<div class="ws-inline-hint"><i class="bi bi-calendar-check"></i><span>يبدأ النفاذ من <strong>{{ period_start.strftime('%d/%m/%Y') }}</strong> ويستمر حتى اعتماد تغيير أحدث.</span></div>{% endif %}
+      {% if can_edit_days %}<div class="ws-inline-hint"><i class="bi bi-calendar-check"></i><span>تبدأ الفترة المختارة في <strong>{{ period_start.strftime('%d/%m/%Y') }}</strong>، وتحدد مدة التغيير أدناه.</span></div>{% endif %}
 
-      {% if editor_mode == 'EMPLOYEE' and employee_can_request %}
+      {% if editor_mode in ['HR', 'SUPER_ADMIN'] and not is_change_request %}
       <div class="ws-scope-control">
         <label for="changeScope">مدة التغيير</label>
         <select class="form-select" id="changeScope" name="change_scope" required>
@@ -278,9 +275,7 @@
       </div>
 
       <div class="ws-notes mt-3">
-        {% if editor_mode == 'EMPLOYEE' and employee_can_request %}
-        <div class="ws-note-field"><label for="employeeNote">سبب التغيير <span>مطلوب</span></label><textarea class="form-control" id="employeeNote" name="employee_note" rows="2" maxlength="4000" placeholder="اكتب السبب باختصار..." required>{{ plan.employee_note if is_change_request and plan.employee_note else '' }}</textarea></div>
-        {% elif plan and plan.employee_note %}
+        {% if plan and plan.employee_note %}
         <details class="ws-secondary"><summary>طلب الموظف / التوضيح</summary><div class="ws-day-extra-content">{{ plan.employee_note }}</div></details>
         {% endif %}
         {% if editor_mode in ['MANAGER','GENERAL_DIRECTOR','SECRETARY_GENERAL','SUPER_ADMIN'] and plan %}
@@ -300,9 +295,6 @@
           {% elif editor_mode == 'HR' %}
             <button class="btn btn-outline-secondary" name="action" value="hr_save" type="submit"><i class="bi bi-save"></i> حفظ المسودة</button>
             {% if not is_change_request %}<button class="btn btn-primary" name="action" value="hr_publish" type="submit"><i class="bi bi-patch-check"></i> اعتماد ونشر الجدول</button>{% endif %}
-          {% elif editor_mode == 'EMPLOYEE' %}
-            {% if employee_can_request %}<button class="btn btn-primary" name="action" value="request_change" type="submit"><i class="bi bi-send"></i> إرسال طلب تغيير الدوام</button>{% endif %}
-            {% if employee_can_cancel %}<button class="btn btn-outline-danger" name="action" value="cancel_change" type="submit" formnovalidate><i class="bi bi-x-circle"></i> إلغاء طلب التغيير</button>{% endif %}
           {% elif editor_mode == 'MANAGER' and plan and plan.status == 'SUBMITTED' %}
             <button class="btn btn-outline-danger" name="action" value="manager_reject" type="submit"><i class="bi bi-x-circle"></i> رفض الطلب</button><button class="btn btn-primary" name="action" value="manager_approve" type="submit"><i class="bi bi-check2"></i> اعتماد وإرسال للمدير العام</button>
           {% elif editor_mode == 'GENERAL_DIRECTOR' and plan and plan.status == 'MANAGER_APPROVED' %}
@@ -331,7 +323,7 @@
     <div class="d-flex flex-wrap justify-content-between gap-2 mb-3">
       <div>
         <h4 class="fw-bold mb-1"><i class="bi bi-shield-fill-check text-dark"></i> إدخال واعتماد مباشر للموظفين المختارين</h4>
-        <div class="text-muted small">اختر موظفًا أو أكثر ثم أدخل نمط الدوام الموحد. يبدأ نفاذه من التاريخ المختار للموظفين المحددين فقط، ويبقى ساريًا حتى تغيير أحدث؛ ولن تتغير جداول بقية الموظفين.</div>
+        <div class="text-muted small">اختر موظفًا أو أكثر ثم أدخل نمط الدوام الموحد. يُطبّق على الموظفين المحددين فقط وبحسب المدة المختارة؛ ولن تتغير جداول بقية الموظفين.</div>
       </div>
       <span class="badge text-bg-dark align-self-start">صلاحية السوبر أدمن</span>
     </div>
@@ -346,6 +338,13 @@
             {% for item in organization_cards %}<option value="{{ item.user.id }}">{{ item.user.full_name }}{% if item.user.job_title %} — {{ item.user.job_title }}{% endif %}</option>{% endfor %}
           </select>
           <div class="form-text">استخدم Ctrl أو ⌘ لاختيار أكثر من موظف، أو زر «تحديد الجميع».</div>
+          <label class="form-label fw-bold mt-3" for="superAdminBatchScope">مدة التغيير</label>
+          <select class="form-select" id="superAdminBatchScope" name="change_scope" required>
+            {% for value, scope_meta in change_scope_meta.items() %}
+            <option value="{{ value }}" {% if value == 'PERMANENT' %}selected{% endif %}>{{ scope_meta.label }}</option>
+            {% endfor %}
+          </select>
+          <div class="form-text">يطبّق النطاق المختار على جميع الموظفين المحددين.</div>
         </div>
         <div class="col-lg-6">
           <div class="alert alert-warning h-100 mb-0"><i class="bi bi-exclamation-triangle me-1"></i> النشر هنا نهائي وفوري. إذا كان لدى موظف مختار طلب تغيير مفتوح، يستطيع السوبر أدمن اعتماد محتواه أو تعديله ضمن الجدول المنشور مباشرةً.</div>
@@ -370,7 +369,7 @@
         </article>
         {% endfor %}
       </div>
-      <div class="ws-action-bar mt-3"><div><strong>نشر مباشر للموظفين المختارين</strong><div class="small text-muted">العملية تنشئ أو تحدّث نمط الدوام النافذ للموظفين المحددين في هذه القائمة فقط، ويستمر حتى تغيير أحدث.</div></div><button class="btn btn-success" type="submit"><i class="bi bi-shield-fill-check"></i> اعتماد ونشر للموظفين المختارين</button></div>
+      <div class="ws-action-bar mt-3"><div><strong>نشر مباشر للموظفين المختارين</strong><div class="small text-muted">العملية تنشئ أو تحدّث نمط الدوام للموظفين المحددين في هذه القائمة فقط، وتُطبّق المدة المختارة أعلاه.</div></div><button class="btn btn-success" type="submit"><i class="bi bi-shield-fill-check"></i> اعتماد ونشر للموظفين المختارين</button></div>
     </form>
   </section>
   {% endif %}
