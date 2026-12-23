@@ -4906,15 +4906,9 @@ def _meeting_access_condition(user_id: int):
 
 
 def _meeting_visible_query(query, user_id: int | None = None):
-    """Restrict meetings to their organizer and explicitly invited users."""
+    """Restrict meetings to their organizer, invitees, and system admins."""
     if user_id is None and _meeting_admin_view_allowed():
         return query
-    if user_id is None:
-        try:
-            if current_user.has_perm(PORTAL_MEETING_EDIT):
-                return query
-        except Exception:
-            pass
     uid = user_id if user_id is not None else getattr(current_user, "id", None)
     if not uid:
         return query.filter(PortalMeeting.id == -1)
@@ -4927,11 +4921,6 @@ def _meeting_can_access(row: PortalMeeting) -> bool:
     uid = getattr(current_user, "id", None)
     if not uid:
         return False
-    try:
-        if current_user.has_perm(PORTAL_MEETING_EDIT):
-            return True
-    except Exception:
-        pass
     if getattr(row, "created_by_user_id", None) == uid:
         return True
     try:
@@ -4961,11 +4950,6 @@ def _meeting_can_access_id(meeting_id: int, user_id: int | None = None) -> bool:
     uid = user_id if user_id is not None else getattr(current_user, "id", None)
     if not uid:
         return False
-    try:
-        if current_user.has_perm(PORTAL_MEETING_EDIT):
-            return True
-    except Exception:
-        pass
 
     return bool(
         db.session.query(PortalMeeting.id)
@@ -5018,20 +5002,16 @@ def _meeting_has_edit_permission(row: PortalMeeting, user_id: int | None = None)
         return False
     if getattr(row, "created_by_user_id", None) == uid:
         return True
-    try:
-        if current_user.has_perm(PORTAL_MEETING_EDIT):
-            return True
-    except Exception:
-        pass
+    if _meeting_admin_view_allowed():
+        return True
     return int(uid) in _meeting_edit_permission_user_ids(row)
 
 
 def _meeting_can_manage(row: PortalMeeting) -> bool:
     """Return whether the current user may edit this meeting.
 
-    The organizer is granted the meeting-scoped permission automatically.  A
-    direct ``PORTAL_MEETING_EDIT`` permission remains a global fallback for
-    administrators who need to audit or correct any meeting they can open.
+    The organizer and users with a meeting-scoped permission may edit it.
+    System administrators may audit and correct any meeting.
     """
     return bool(_meeting_has_edit_permission(row))
 
